@@ -528,6 +528,11 @@ void testCommandParser()
     require(parseCommand("  stop   12 ").kind == Command::Kind::Stop, "whitespace is tolerated");
     require(parseCommand("restart 1").kind == Command::Kind::Restart, "restart");
     require(parseCommand("stoy on").toggle == Command::Toggle::On, "stoy on");
+    require(parseCommand("stoy on lcd").style == "lcd" && parseCommand("stoy toggle cracked").style == "cracked" &&
+                parseCommand("stoy on").style.empty(),
+            "stoy on|toggle takes a look");
+    require(parseCommand("stoy on broken").kind == Command::Kind::Invalid && parseCommand("stoy off lcd").kind == Command::Kind::Invalid,
+            "stoy refuses unknown looks, and off takes none");
     require(parseCommand("stoy toggle").toggle == Command::Toggle::Flip, "stoy toggle");
     require(parseCommand("quit").kind == Command::Kind::Quit, "quit");
     require(parseCommand("status").kind == Command::Kind::Report, "status");
@@ -1125,6 +1130,16 @@ void testPngDecoder()
 
 void testImageScaleAndNoise()
 {
+    {
+        const auto lcd = image::brokenLcd(320, 200, 3), glass = image::crackedGlass(320, 200, 3);
+        require(lcd.size() == 320u * 200 * 4 && glass.size() == lcd.size() && lcd != glass &&
+                    image::brokenLcd(320, 200, 3) == lcd && image::brokenLcd(1, 1, 9).size() == 4,
+                "stoy looks: whole-screen pictures, the same for the same seed, tiny sizes work");
+        image::StoyStyle s{};
+        require(image::parseStoyStyle("lcd", &s) && s == image::StoyStyle::Lcd && !image::parseStoyStyle("x", &s) &&
+                    std::string(image::stoyStyleName(image::StoyStyle::Cracked)) == "cracked",
+                "stoy looks: names");
+    }
     image::Rgba img;
     img.width = 4;
     img.height = 2;

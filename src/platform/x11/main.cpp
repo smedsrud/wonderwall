@@ -362,8 +362,37 @@ void applyGeometry(const Client &client)
     sendConfigureNotify(client.window, r);
 }
 
+Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc);
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on lcd" changes it
+
+// The broken-screen looks: one still picture of the whole screen, made the
+// first time it is shown.
+void drawStoyPicture()
+{
+    static Pixmap picture = None;
+    static ww::image::StoyStyle made = ww::image::StoyStyle::Static;
+    if (picture == None || made != stoyStyle) {
+        if (picture != None)
+            XFreePixmap(dpy, picture);
+        GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
+        const auto seed = static_cast<std::uint32_t>(std::rand());
+        picture = pixmapFromBgra(stoyStyle == ww::image::StoyStyle::Lcd ? ww::image::brokenLcd(screenW, screenH, seed)
+                                                                        : ww::image::crackedGlass(screenW, screenH, seed),
+                                 screenW, screenH, gc);
+        XFreeGC(dpy, gc);
+        made = stoyStyle;
+    }
+    GC gc = XCreateGC(dpy, stoyMask, 0, nullptr);
+    XCopyArea(dpy, picture, stoyMask, gc, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0, 0);
+    XFreeGC(dpy, gc);
+}
+
 void drawStoy()
 {
+    if (stoyOn && stoyStyle != ww::image::StoyStyle::Static) {
+        drawStoyPicture();
+        return;
+    }
     if (!stoyOn || stoyTiles.empty() || !stoyGc)
         return;
     XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
@@ -798,7 +827,7 @@ void runTimers()
 {
     const auto now = Clock::now();
     static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
-    if (stoyOn && now >= nextStoy) { // about 15 frames a second
+    if (stoyOn && stoyStyle == ww::image::StoyStyle::Static && now >= nextStoy) { // about 15 frames a second
         drawStoy();
         nextStoy = now + std::chrono::milliseconds(66);
     }
@@ -845,7 +874,7 @@ void writeStatus()
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
+    std::fprintf(file, "stoy %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
     std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
     if (admin.open && admin.view) {
         // Geometry of the Admin View controls, for automated tests and support.
@@ -882,6 +911,8 @@ bool handleCommand(const std::string &line)
     case ww::Command::Kind::Quit:
         return false;
     case ww::Command::Kind::Stoy:
+        if (!command.style.empty() && ww::image::parseStoyStyle(command.style, &stoyStyle) && stoyOn)
+            drawStoy(); // already on: show the new look now
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         return true;
@@ -1533,7 +1564,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle, quit)\n"
+                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|lcd|cracked], quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }

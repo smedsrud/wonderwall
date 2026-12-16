@@ -81,6 +81,7 @@ std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on lcd" changes it
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
@@ -938,26 +939,47 @@ static std::unique_ptr<ww::AdminView> adminView;
 @implementation StoyView {
     std::vector<CGImageRef> tiles_;
     std::size_t frame_;
+    CGImageRef picture_; // the broken-screen looks: one picture of the whole screen
+    ww::image::StoyStyle pictureStyle_;
+}
+
+// B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
+static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, int h)
+{
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CFDataRef data = CFDataCreate(nullptr, pixels.data(), static_cast<CFIndex>(pixels.size())); // copies
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGImageRef image = CGImageCreate(static_cast<std::size_t>(w), static_cast<std::size_t>(h), 8, 32,
+                                     static_cast<std::size_t>(w) * 4, space,
+                                     static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst), provider, nullptr,
+                                     false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    CGColorSpaceRelease(space);
+    return image;
 }
 
 - (void)makeTiles
 {
-    const int size = 256;
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     for (std::uint32_t seed = 1; seed <= 6; ++seed) {
-        const auto pixels = ww::image::noiseTile(size, seed * 2654435761u, 2);
-        CFDataRef data = CFDataCreate(nullptr, pixels.data(), static_cast<CFIndex>(pixels.size())); // copies
-        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
-        // B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
-        CGImageRef image = CGImageCreate(size, size, 8, 32, size * 4, space,
-                                         static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst), provider, nullptr,
-                                         false, kCGRenderingIntentDefault);
-        CGDataProviderRelease(provider);
-        CFRelease(data);
-        if (image)
+        if (CGImageRef image = imageFromBgra(ww::image::noiseTile(256, seed * 2654435761u, 2), 256, 256))
             tiles_.push_back(image);
     }
-    CGColorSpaceRelease(space);
+}
+
+- (void)makePicture
+{
+    if (picture_ && pictureStyle_ == stoyStyle)
+        return;
+    if (picture_)
+        CGImageRelease(picture_);
+    const CGFloat scale = self.window ? self.window.backingScaleFactor : 2; // sharp on Retina
+    const int w = static_cast<int>(self.bounds.size.width * scale), h = static_cast<int>(self.bounds.size.height * scale);
+    const std::uint32_t seed = arc4random();
+    picture_ = imageFromBgra(stoyStyle == ww::image::StoyStyle::Lcd ? ww::image::brokenLcd(w, h, seed)
+                                                                    : ww::image::crackedGlass(w, h, seed),
+                             w, h);
+    pictureStyle_ = stoyStyle;
 }
 
 - (void)setRunning:(BOOL)running
@@ -966,6 +988,11 @@ static std::unique_ptr<ww::AdminView> adminView;
     self.timer = nil;
     if (!running)
         return;
+    if (stoyStyle != ww::image::StoyStyle::Static) { // a still picture: no timer
+        [self makePicture];
+        [self setNeedsDisplay:YES];
+        return;
+    }
     if (tiles_.empty())
         [self makeTiles];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 15
@@ -987,6 +1014,10 @@ static std::unique_ptr<ww::AdminView> adminView;
 {
     (void)dirty;
     CGContextRef context = [NSGraphicsContext currentContext].CGContext;
+    if (stoyStyle != ww::image::StoyStyle::Static && picture_) {
+        CGContextDrawImage(context, self.bounds, picture_);
+        return;
+    }
     if (tiles_.empty()) {
         [NSColor.grayColor setFill];
         NSRectFill(self.bounds);
@@ -1538,6 +1569,11 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         switch (command.kind) {
         case ww::Command::Kind::Quit: [NSApp terminate:nil]; return;
         case ww::Command::Kind::Stoy:
+            if (!command.style.empty()) {
+                ww::image::parseStoyStyle(command.style, &stoyStyle);
+                if (stoyOn) // already on: show the new look now
+                    [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:YES];
+            }
             [self setStoy:command.toggle == ww::Command::Toggle::On ||
                           (command.toggle == ww::Command::Toggle::Flip && !stoyOn)];
             break;
@@ -1561,7 +1597,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource), problem.empty() ? "" : " error=\"",
                  problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
+    std::fprintf(file, "stoy %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
     std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
     std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
     for (const auto &cell : cells) {
@@ -1796,6 +1832,26 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         check(changed * 2 > samples, "STOY's static changes from frame to frame");
         [self setStoy:NO];
         check(!stoyOn && view.timer == nil, "STOY off stops the animation");
+        // The broken-screen looks: one still picture, in colour.
+        for (const auto style : {ww::image::StoyStyle::Lcd, ww::image::StoyStyle::Cracked}) {
+            stoyStyle = style;
+            [self setStoy:YES];
+            NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            int coloured = 0, bright = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 3)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 7) {
+                    NSUInteger p[4] = {};
+                    [rep getPixel:p atX:x y:y];
+                    coloured += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}) > 80 ? 1 : 0;
+                    bright += p[0] > 180 && p[1] > 180 && p[2] > 180 ? 1 : 0;
+                }
+            const bool lcd = style == ww::image::StoyStyle::Lcd;
+            check(view.timer == nil && (lcd ? coloured > 200 : bright > 50),
+                  lcd ? "STOY lcd shows a broken LCD (coloured lines, ink)" : "STOY cracked shows cracked glass");
+            [self setStoy:NO];
+        }
+        stoyStyle = ww::image::StoyStyle::Static;
     }
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
     std::fflush(stdout);
@@ -1833,7 +1889,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
-                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle, quit)\n"
+                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|lcd|cracked], quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }

@@ -561,4 +561,272 @@ std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain)
     return out;
 }
 
+bool parseStoyStyle(const std::string &name, StoyStyle *out)
+{
+    if (name == "static")
+        *out = StoyStyle::Static;
+    else if (name == "lcd")
+        *out = StoyStyle::Lcd;
+    else if (name == "cracked")
+        *out = StoyStyle::Cracked;
+    else
+        return false;
+    return true;
+}
+
+const char *stoyStyleName(StoyStyle style)
+{
+    switch (style) {
+    case StoyStyle::Lcd: return "lcd";
+    case StoyStyle::Cracked: return "cracked";
+    case StoyStyle::Static: break;
+    }
+    return "static";
+}
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+
+// The broken-screen pictures: a B,G,R,255 canvas with blending, lines and
+// a seeded random source, so the same seed gives the same picture.
+struct Canvas {
+    int w, h;
+    std::vector<std::uint8_t> px;
+    std::uint32_t state;
+
+    Canvas(int width, int height, std::uint32_t seed)
+        : w(std::max(1, width)), h(std::max(1, height)), px(sz(w) * sz(h) * 4, 255),
+          state(seed * 2654435761u + 0x9e3779b9u)
+    {
+        if (state == 0)
+            state = 1;
+    }
+    double random() // 0..1
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<double>(state) / 4294967296.0;
+    }
+    double between(double a, double b) { return a + (b - a) * random(); }
+    void set(int x, int y, double r, double g, double b)
+    {
+        std::uint8_t *p = px.data() + (sz(y) * sz(w) + sz(x)) * 4;
+        p[0] = static_cast<std::uint8_t>(std::clamp(b, 0.0, 255.0));
+        p[1] = static_cast<std::uint8_t>(std::clamp(g, 0.0, 255.0));
+        p[2] = static_cast<std::uint8_t>(std::clamp(r, 0.0, 255.0));
+    }
+    void blend(int x, int y, double r, double g, double b, double a)
+    {
+        if (x < 0 || y < 0 || x >= w || y >= h || a <= 0)
+            return;
+        a = std::min(a, 1.0);
+        const std::uint8_t *p = px.data() + (sz(y) * sz(w) + sz(x)) * 4;
+        set(x, y, p[2] + (r - p[2]) * a, p[1] + (g - p[1]) * a, p[0] + (b - p[0]) * a);
+    }
+    void line(double x0, double y0, double x1, double y1, double r, double g, double b, double a)
+    {
+        const int steps = static_cast<int>(std::max(std::abs(x1 - x0), std::abs(y1 - y0))) + 1;
+        for (int i = 0; i <= steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            blend(static_cast<int>(std::lround(x0 + (x1 - x0) * t)), static_cast<int>(std::lround(y0 + (y1 - y0) * t)),
+                  r, g, b, a);
+        }
+    }
+};
+
+// Hue 0..360 at full saturation, scaled by v (0..1), as r,g,b 0..255.
+std::array<double, 3> hue(double degrees, double v)
+{
+    const double hh = std::fmod(std::fmod(degrees, 360.0) + 360.0, 360.0) / 60.0;
+    const double x = 1 - std::abs(std::fmod(hh, 2.0) - 1);
+    std::array<double, 3> c{};
+    switch (static_cast<int>(hh)) {
+    case 0: c = {1, x, 0}; break;
+    case 1: c = {x, 1, 0}; break;
+    case 2: c = {0, 1, x}; break;
+    case 3: c = {0, x, 1}; break;
+    case 4: c = {x, 0, 1}; break;
+    default: c = {1, 0, x}; break;
+    }
+    return {c[0] * 255 * v, c[1] * 255 * v, c[2] * 255 * v};
+}
+
+// Liquid crystal leaking out: a black blot with a wobbly outline and a
+// rainbow edge that fades into the picture around it.
+void inkBlot(Canvas &c, double cx, double cy, double radius, double fringe)
+{
+    constexpr int kWaves = 14; // a few big lobes and many small ragged ones
+    double amp[kWaves], phase[kWaves];
+    for (int k = 0; k < kWaves; ++k) {
+        amp[k] = c.between(0.02, 0.15) / (1 + k * 0.7);
+        phase[k] = c.between(0, 2 * kPi);
+    }
+    const double reach = radius * 1.9;
+    const int x0 = std::max(0, static_cast<int>(cx - reach)), x1 = std::min(c.w - 1, static_cast<int>(cx + reach));
+    const int y0 = std::max(0, static_cast<int>(cy - reach)), y1 = std::min(c.h - 1, static_cast<int>(cy + reach));
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const double dx = x - cx, dy = y - cy;
+            const double angle = std::atan2(dy, dx);
+            double edge = 1;
+            for (int k = 0; k < kWaves; ++k)
+                edge += amp[k] * std::sin((k + 2) * angle + phase[k]);
+            const double band = 0.25 + 0.2 * std::sin(angle * 3 + phase[0]) * std::sin(angle * 7 + phase[1]);
+            const double d = std::sqrt(dx * dx + dy * dy) / (radius * edge);
+            if (d < 1) {
+                const double mottle = 6 + 8 * std::sin(x * 0.05 + std::sin(y * 0.07) * 3);
+                c.set(x, y, mottle * 0.6, mottle * 0.3, mottle);
+            } else if (d < 1 + band) {
+                const double t = (d - 1) / band;
+                const auto col = hue(290 - t * 300 + 60 * std::sin(angle * 9 + y * 0.02), 0.8);
+                c.blend(x, y, col[0], col[1], col[2], std::pow(1 - t, 1.3) * fringe);
+            }
+        }
+    }
+}
+} // namespace
+
+std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed)
+{
+    Canvas c(w, h, seed);
+    // The panel: backlit, a cold grey-blue, brighter across the middle.
+    for (int y = 0; y < c.h; ++y) {
+        const double v = 46 + 30 * std::sin(kPi * y / c.h);
+        for (int x = 0; x < c.w; ++x)
+            c.set(x, y, v * 0.78, v * 0.88, v);
+    }
+    // Dead rows and columns: thin coloured lines across the whole screen, a
+    // few bands of them side by side, and some columns from top to bottom.
+    static const double palette[][3] = {{255, 0, 200}, {0, 255, 255}, {40, 255, 60}, {255, 255, 255},
+                                        {255, 240, 0}, {60, 90, 255}, {255, 40, 40}};
+    const auto colour = [&]() { return palette[static_cast<int>(c.random() * 7) % 7]; };
+    const int lines = 8 + c.h / 45;
+    for (int i = 0; i < lines; ++i) {
+        const int y = static_cast<int>(c.random() * c.h), thick = c.random() < 0.75 ? 1 : 2 + static_cast<int>(c.random() * 2);
+        const double *col = colour();
+        const double a = c.between(0.55, 0.95);
+        for (int t = 0; t < thick; ++t)
+            c.line(0, y + t, c.w - 1, y + t, col[0], col[1], col[2], a);
+    }
+    for (int band = 0; band < 2; ++band) {
+        const int y = static_cast<int>(c.random() * c.h), rows = 6 + static_cast<int>(c.random() * 14);
+        for (int t = 0; t < rows; ++t) {
+            const auto col = hue(t * 47.0 + band * 120, 1);
+            c.line(0, y + t, c.w - 1, y + t, col[0], col[1], col[2], 0.8);
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        const int x = static_cast<int>(c.random() * c.w);
+        const double *col = colour();
+        c.line(x, 0, x, c.h - 1, col[0], col[1], col[2], 0.7);
+    }
+    // The blow on one side: a blot leaking from the edge, rows smeared out
+    // of it, and a few cracks.
+    const bool right = c.random() < 0.6;
+    const double cx = right ? c.w * c.between(0.88, 1.0) : c.w * c.between(0.0, 0.12);
+    const double cy = c.h * c.between(0.25, 0.75), radius = c.h * c.between(0.22, 0.34);
+    for (int i = 0; i < 14; ++i) {
+        const double y = cy + c.between(-radius, radius) * 0.8, length = c.w * c.between(0.15, 0.7);
+        for (int k = 0; k < static_cast<int>(length); ++k) {
+            const double x = right ? cx - k : cx + k;
+            c.blend(static_cast<int>(x), static_cast<int>(y), 0, 0, 0, 0.9 * (1 - k / length));
+        }
+    }
+    inkBlot(c, cx, cy, radius, 0.6);
+    for (int i = 0; i < 9; ++i) {
+        double x = cx, y = cy, angle = c.between(0, 2 * kPi);
+        const int steps = 6 + static_cast<int>(c.random() * 10);
+        for (int s = 0; s < steps; ++s) {
+            angle += c.between(-0.35, 0.35);
+            const double nx = x + std::cos(angle) * radius * 0.18, ny = y + std::sin(angle) * radius * 0.18;
+            c.line(x, y, nx, ny, 235, 240, 255, 0.55);
+            x = nx;
+            y = ny;
+        }
+    }
+    return std::move(c.px);
+}
+
+std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed)
+{
+    Canvas c(w, h, seed);
+    // A dark screen with a soft reflection running across it.
+    for (int y = 0; y < c.h; ++y) {
+        for (int x = 0; x < c.w; ++x) {
+            const double t = static_cast<double>(x) / c.w + static_cast<double>(y) / c.h;
+            const double v = 14 + 26 * std::max(0.0, 1 - std::abs(t - 0.75) * 2.2);
+            c.set(x, y, v * 0.9, v * 0.95, v * 1.1);
+        }
+    }
+    const double ix = c.w * c.between(0.28, 0.68), iy = c.h * c.between(0.3, 0.65);
+    const double unit = std::min(c.w, c.h);
+    inkBlot(c, ix, iy, unit * c.between(0.03, 0.05), 0.35); // the panel behind the glass leaks too
+    // Cracks: jagged rays from the impact to the edges, with branches. Each
+    // ray remembers its points so rings can join neighbouring rays.
+    const int rays = 14 + static_cast<int>(c.random() * 9);
+    std::vector<std::vector<std::array<double, 2>>> paths;
+    for (int r = 0; r < rays; ++r) {
+        double angle = (r + c.between(-0.3, 0.3)) * 2 * kPi / rays, x = ix, y = iy;
+        std::vector<std::array<double, 2>> path{{x, y}};
+        while (x > -10 && y > -10 && x < c.w + 10 && y < c.h + 10) {
+            angle += c.between(-0.16, 0.16);
+            const double step = unit * c.between(0.025, 0.06);
+            const double nx = x + std::cos(angle) * step, ny = y + std::sin(angle) * step;
+            const double dist = std::hypot(nx - ix, ny - iy) / unit;
+            const double a = std::max(0.35, 0.95 - dist * 0.5);
+            c.line(x + 1, y + 1, nx + 1, ny + 1, 0, 0, 0, a * 0.6); // shadow: the crack has depth
+            c.line(x, y, nx, ny, 225, 232, 240, a);
+            if (c.random() < 0.13) { // a branch
+                double bx = nx, by = ny, ba = angle + (c.random() < 0.5 ? -1 : 1) * c.between(0.35, 0.8);
+                const int steps = 3 + static_cast<int>(c.random() * 9);
+                for (int s = 0; s < steps; ++s) {
+                    ba += c.between(-0.2, 0.2);
+                    const double l = unit * c.between(0.015, 0.04);
+                    const double ex = bx + std::cos(ba) * l, ey = by + std::sin(ba) * l;
+                    c.line(bx, by, ex, ey, 215, 222, 232, a * 0.7);
+                    bx = ex;
+                    by = ey;
+                }
+            }
+            x = nx;
+            y = ny;
+            path.push_back({x, y});
+        }
+        paths.push_back(std::move(path));
+    }
+    // Rings: near the impact the glass breaks in circles between the rays.
+    const auto pointAt = [&](const std::vector<std::array<double, 2>> &path, double radius) {
+        for (const auto &p : path)
+            if (std::hypot(p[0] - ix, p[1] - iy) >= radius)
+                return p;
+        return path.back();
+    };
+    for (double radius : {0.035, 0.08, 0.14, 0.23, 0.36}) {
+        const double r = radius * unit * c.between(0.85, 1.15);
+        for (int k = 0; k < rays; ++k) {
+            if (c.random() < 0.3)
+                continue;
+            const auto a = pointAt(paths[sz(k)], r), b = pointAt(paths[sz((k + 1) % rays)], r);
+            const double mx = (a[0] + b[0]) / 2 + c.between(-3, 3), my = (a[1] + b[1]) / 2 + c.between(-3, 3);
+            c.line(a[0], a[1], mx, my, 215, 222, 232, 0.6);
+            c.line(mx, my, b[0], b[1], 215, 222, 232, 0.6);
+        }
+    }
+    // Crushed glass where it was hit: a bright spot full of tiny cracks.
+    const double crush = unit * 0.03;
+    for (int y = static_cast<int>(iy - crush * 2); y <= static_cast<int>(iy + crush * 2); ++y)
+        for (int x = static_cast<int>(ix - crush * 2); x <= static_cast<int>(ix + crush * 2); ++x) {
+            const double d = std::hypot(x - ix, y - iy) / (crush * 2);
+            if (d < 1)
+                c.blend(x, y, 230, 235, 240, (1 - d) * (1 - d) * 0.8);
+        }
+    for (int i = 0; i < 70; ++i) {
+        const double a = c.between(0, 2 * kPi), d = c.between(0, crush * 1.6), l = c.between(2, crush * 0.6);
+        const double x = ix + std::cos(a) * d, y = iy + std::sin(a) * d, b = c.between(0, 2 * kPi);
+        c.line(x, y, x + std::cos(b) * l, y + std::sin(b) * l, 250, 252, 255, 0.7);
+    }
+    return std::move(c.px);
+}
+
 } // namespace ww::image

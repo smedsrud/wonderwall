@@ -61,12 +61,17 @@ Command parseCommand(const std::string &line)
         return command;
     }
     if (verb == "stoy") {
-        if (words.size() != 2)
-            return error("usage: stoy on|off|toggle");
+        // An optional look: stoy on lcd, stoy toggle cracked.
+        const char *usage = "usage: stoy on|off|toggle [static|lcd|cracked]";
+        if (words.size() == 3 && words[1] != "off" &&
+            (words[2] == "static" || words[2] == "lcd" || words[2] == "cracked"))
+            command.style = words[2];
+        else if (words.size() != 2)
+            return error(usage);
         if (words[1] == "on") command.toggle = Command::Toggle::On;
         else if (words[1] == "off") command.toggle = Command::Toggle::Off;
         else if (words[1] == "toggle") command.toggle = Command::Toggle::Flip;
-        else return error("usage: stoy on|off|toggle");
+        else return error(usage);
         command.kind = Command::Kind::Stoy;
         return command;
     }

@@ -40,4 +40,17 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 // them in turn at random offsets makes the screen flicker like static.
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
+// STOY can also look like a broken screen. Each picture is made once for the
+// whole screen (w x h, B,G,R,255 per pixel) and shown as it is.
+enum class StoyStyle { Static, Lcd, Cracked };
+// "static", "lcd" or "cracked"; false for anything else.
+bool parseStoyStyle(const std::string &name, StoyStyle *out);
+const char *stoyStyleName(StoyStyle style);
+// A dead LCD panel: an ink blot bleeding in from one side with a rainbow edge,
+// and coloured lines running across the whole screen.
+std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed);
+// Cracked glass: cracks spreading from a point of impact, rings between
+// them, crushed glass and a small leak of colour where it was hit.
+std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed);
+
 } // namespace ww::image
