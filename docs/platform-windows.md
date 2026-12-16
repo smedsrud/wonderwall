@@ -1,4 +1,4 @@
-# Spike: WonderWall as the Windows shell
+# Windows: WonderWall as the shell
 
 **Question:** Can WonderWall place real, interactive application windows in
 grid cells on Windows and start, stop and restart them reliably, using only
@@ -16,7 +16,7 @@ Browsers, DPI scaling and multiple monitors are still to be tested.
 | Stop / restart / crash loop | Shared `ww::Supervisor`; `WM_CLOSE` to the job's windows, `TerminateJobObject` after 3 s |
 | Extra windows and dialogs | Centered and clamped inside the owning cell |
 | STOY / F10 | Topmost no-activate window re-raised on every foreground change; `RegisterHotKey` |
-| Control | `wonderwall-win32-spike --send "stop 2"` (WM_COPYDATA); atomically written status file |
+| Control | `wonderwall --send "stop 2"` (WM_COPYDATA); atomically written status file |
 
 Layout and apps come from a WonderWall profile (`--profile`). Each app is an
 argv list; the core turns it into a correctly quoted Windows command line.
@@ -24,10 +24,10 @@ argv list; the core turns it into a correctly quoted Windows command line.
 Runtime: `kernel32`, `user32`, `gdi32` and a statically linked C runtime.
 
 ```powershell
-cmake -S spikes/win32-shell -B build-win32
-cmake --build build-win32 --config Release
-./spikes/win32-shell/test_windows.ps1 -Spike build-win32/Release/wonderwall-win32-spike.exe -Probe build-win32/Release/ww-probe.exe
+cmake -S . -B build
+cmake --build build --config Release
+./tests/e2e/win32_test.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
 ```
 
-For production the spike would be registered with Shell Launcher (Windows
+For production WonderWall would be registered with Shell Launcher (Windows
 Enterprise/IoT) instead of `explorer.exe`.

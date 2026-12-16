@@ -1,4 +1,4 @@
-# Spike: WonderWall as the X11 window manager
+# Ubuntu: WonderWall as the X11 window manager
 
 **Question:** Can WonderWall own the Ubuntu session as the window manager and
 place real, interactive application windows in grid cells, with no dependency
@@ -14,7 +14,7 @@ applications' windows. A window manager may: with `SubstructureRedirect` on
 the root window, every new top-level window is handed to WonderWall before it
 appears. There is nothing to work around. WonderWall simply is the session.
 
-## What the spike does
+## What it does
 
 | Requirement | Mechanism |
 |---|---|
@@ -30,7 +30,7 @@ appears. There is nothing to work around. WonderWall simply is the session.
 
 Layout and applications come from a WonderWall profile (`--profile`), parsed
 by the shared core in `src/core`. Each app is an argv list, so nothing is
-split or expanded by a shell. F9 toggles STOY in the spike only.
+split or expanded by a shell. F9 toggles STOY in WonderWall only.
 
 ## Runtime dependencies
 
@@ -41,13 +41,13 @@ split or expanded by a shell. F9 toggles STOY in the spike only.
 
 ```sh
 sudo apt-get install cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool
-cmake -S spikes/x11-wm -B build-spike -G Ninja
-cmake --build build-spike
-ctest --test-dir build-spike --output-on-failure
+cmake -S . -B build -G Ninja -DWONDERWALL_E2E=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
 The test starts Xvfb, checks that an invalid profile is rejected before
-anything starts, then runs the spike with a three-cell profile (one of them a
+anything starts, then runs WonderWall with a three-cell profile (one of them a
 launcher script that opens two windows from child processes and a `setsid`
 helper) and checks placement, containment, STOY stacking, F10, stop/start,
 crash restart, process-tree stop and clean shutdown.
@@ -58,7 +58,7 @@ In a Linux VM (on a Mac: UTM with Ubuntu Server for ARM), install `xinit
 xserver-xorg xterm`, then on a text console:
 
 ```sh
-startx ./build-spike/wonderwall-x11-spike --profile my-profile.json --control /tmp/ww --
+startx ./build/wonderwall --profile my-profile.json --control /tmp/ww --
 ```
 
 ## Known gaps before production

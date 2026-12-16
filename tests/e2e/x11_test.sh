@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# End-to-end test of the X11 spike in a virtual X server (Xvfb).
+# End-to-end test of WonderWall for Ubuntu (X11) in a virtual X server (Xvfb).
 # Needs: Xvfb, xterm, xwininfo, xdotool. No physical test machine required.
 set -euo pipefail
 
-SPIKE=${1:?usage: test_xvfb.sh path/to/wonderwall-x11-spike}
+SPIKE=${1:?usage: x11_test.sh path/to/wonderwall}
 SPIKE=$(readlink -f "$SPIKE")
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
@@ -125,7 +125,7 @@ echo "--- containment"
 xdotool search --name '^cell2$' windowmove 10 10 windowsize 1200 700
 sleep 0.5
 expect_geometry cell2 "640 0 640 400" "client move/resize request is overridden"
-cc -o "$WORK/send_fullscreen" "$HERE/send_fullscreen.c" -lX11
+cc -o "$WORK/send_fullscreen" "$HERE/x11_send_fullscreen.c" -lX11
 "$WORK/send_fullscreen" "$(xdotool search --name '^cell1$')"
 sleep 0.5
 expect_geometry cell1 "0 0 640 800" "fullscreen request stays inside the cell"

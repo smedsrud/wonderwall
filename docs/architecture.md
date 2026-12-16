@@ -16,7 +16,7 @@
 - **Profile store:** versioned JSON serialization, loading, saving, safe defaults.
 - **Process manager:** launch and terminate selected applications; track process lifetime and errors.
 - **Window integration interface:** map an external application's native window to a cell where the operating system supports it.
-- **Platform adapters:** Ubuntu X11 window manager (`spikes/x11-wm`), Windows shell with Job Objects (`spikes/win32-shell`), later a macOS Accessibility adapter. Wayland stays possible behind the same interface (a wlroots-based compositor), but is not planned while Xorg is available.
+- **Platform adapters:** Ubuntu X11 window manager (`src/platform/x11`), Windows shell with Job Objects (`src/platform/win32`), later a macOS Accessibility adapter. Wayland stays possible behind the same interface (a wlroots-based compositor), but is not planned while Xorg is available.
 
 ## Suggested repository structure
 

@@ -1,15 +1,14 @@
-// WonderWall X11 window-manager spike.
+// WonderWall for Ubuntu: WonderWall is the X11 window manager.
 //
-// Question this spike answers: can WonderWall own the X11 session as the
-// window manager and place real, interactive application windows in grid
-// cells, using nothing but libc and libX11?
+// It owns the X11 session and places real, interactive application windows
+// in grid cells, using nothing but libc and libX11.
 //
-// Scope (deliberately small): layout and apps from a WonderWall profile (JSON),
+// Current scope: layout and apps from a WonderWall profile (JSON),
 // process-group start/stop/restart, F10 recovery hotkey, STOY privacy mask,
 // transient/dialog handling, fullscreen-request containment, click-to-focus,
 // and a line-based control FIFO used by tests and a future Admin View.
 //
-// Not production code. No Qt, no toolkit, no extra libraries.
+// No Qt, no toolkit, no extra libraries.
 
 #include "core/profile/profile.h"
 #include "core/supervisor/supervisor.h"
@@ -642,7 +641,7 @@ void handleEvent(XEvent &event)
 
 void usage()
 {
-    std::fprintf(stderr, "usage: wonderwall-x11-spike --profile FILE.json [--control FIFO]\n");
+    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--control FIFO]\n");
 }
 
 bool loadProfile(const std::string &path)

@@ -4,7 +4,7 @@ WonderWall is a native, fullscreen multi-window workspace for a dedicated displa
 
 ## Project status
 
-**Early development / proof of concept.** Window placement, process supervision, STOY and F10 are proven in spikes on Ubuntu (X11, tested in Xvfb) and Windows (tested on the CI desktop). They are not yet tested on target hardware or with browsers.
+**Early development / proof of concept.** Window placement, process supervision, STOY and F10 are working on Ubuntu (X11, tested in Xvfb) and Windows (tested on the CI desktop). They are not yet tested on target hardware or with browsers.
 
 ## Product goals
 
@@ -20,13 +20,13 @@ WonderWall is a native, fullscreen multi-window workspace for a dedicated displa
 
 WonderWall owns the session instead of asking another desktop for permission:
 
-- **Ubuntu:** WonderWall is the X11 window manager (`spikes/x11-wm`). Runtime: libc, libX11, Xorg.
-- **Windows:** WonderWall is the shell; each cell runs in a Job Object (`spikes/win32-shell`). Runtime: Windows only.
+- **Ubuntu:** WonderWall is the X11 window manager ([docs](docs/platform-x11.md)). Runtime: libc, libX11, Xorg.
+- **Windows:** WonderWall is the shell; each cell runs in a Job Object ([docs](docs/platform-windows.md)). Runtime: Windows only.
 - **macOS (later):** Accessibility API adapter; also the main development platform.
 - **Core** (`src/core`): layout, profiles, strict JSON, command lines and the cell supervisor (start/stop/restart, back-off, crash-loop guard, control protocol). C++20 standard library only.
 
 No Qt, no toolkit and no third-party libraries in the product. CMake is a build tool only.
-The original Qt shell is kept as an optional development POC (`-DWONDERWALL_QT_SHELL=ON`).
+The original Qt shell is kept as an optional development POC (`-DWONDERWALL_QT_SHELL=ON`, target `wonderwall-qt-shell`).
 
 ## Important platform constraint
 
@@ -36,7 +36,8 @@ The project will validate each platform approach before claiming that external w
 
 ## Build
 
-The core and its tests need only CMake and a C++20 compiler, on Linux, Windows and macOS:
+The core and its tests need only CMake and a C++20 compiler, on Linux, Windows and macOS.
+On Ubuntu with `libx11-dev`, and on Windows, the same build also produces the `wonderwall` shell:
 
 ```sh
 cmake -S . -B build
@@ -44,7 +45,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The platform spikes have their own builds and end-to-end tests; see their READMEs.
+End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](docs/platform-windows.md).
 
 ## Documentation
 

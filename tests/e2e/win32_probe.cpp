@@ -1,4 +1,4 @@
-// Test helper for the Windows spike: inspects and pokes at windows the way a
+// Test helper for the Windows end-to-end test: inspects and pokes at windows the way a
 // user or a misbehaving application would. Not part of WonderWall.
 #ifndef UNICODE
 #define UNICODE

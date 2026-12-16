@@ -1,5 +1,5 @@
-# End-to-end test of the Windows spike on a desktop session (CI runner or VM).
-# Uses only notepad.exe, cmd.exe and the ww-probe helper. Failures are
+# End-to-end test of WonderWall for Windows on a desktop session (CI runner or VM).
+# Uses only notepad.exe, cmd.exe and the win32_probe helper. Failures are
 # reported as GitHub annotations (::error::) so they are visible without logs.
 param(
     [Parameter(Mandatory)] [string] $Spike,
@@ -13,7 +13,7 @@ $status = Join-Path $work 'status.txt'
 $script:failures = 0
 
 function Pass($what) { Write-Host "PASS: $what" }
-function Fail($what) { Write-Host "::error title=Windows spike::FAIL: $what"; $script:failures++ }
+function Fail($what) { Write-Host "::error title=Windows e2e::FAIL: $what"; $script:failures++ }
 
 function Wait-For([string] $what, [scriptblock] $condition, [int] $seconds = 15) {
     $deadline = (Get-Date).AddSeconds($seconds)
@@ -191,7 +191,7 @@ finally {
 }
 
 if ($script:failures -gt 0) {
-    Write-Host "::error title=Windows spike::$($script:failures) check(s) failed"
+    Write-Host "::error title=Windows e2e::$($script:failures) check(s) failed"
     exit 1
 }
-Write-Host '::notice title=Windows spike::all checks passed'
+Write-Host '::notice title=Windows e2e::all checks passed'

@@ -1,43 +1,94 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(WonderWall VERSION 0.1.0 DESCRIPTION "Native fullscreen multi-window workspace" LANGUAGES CXX)
+project(WonderWall VERSION 0.1.0 DESCRIPTION "Native fullscreen multi-window workspace" LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Platform shell: x11 (Ubuntu window manager), win32 (Windows shell) or none
+# (core and tests only, e.g. on macOS until its adapter exists).
+if(WIN32)
+    set(_ww_default_platform win32)
+elseif(APPLE)
+    set(_ww_default_platform none)
+else()
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+        set(_ww_default_platform x11)
+    else()
+        set(_ww_default_platform none)
+    endif()
+endif()
+set(WONDERWALL_PLATFORM ${_ww_default_platform} CACHE STRING "Platform shell: x11, win32 or none")
+set_property(CACHE WONDERWALL_PLATFORM PROPERTY STRINGS x11 win32 none)
+option(WONDERWALL_E2E "Register end-to-end tests (x11: needs Xvfb, xterm, xdotool)" OFF)
 option(WONDERWALL_FUZZ "Build the profile fuzzer (requires Clang)" OFF)
+option(WONDERWALL_QT_SHELL "Build the old Qt 6 development shell" OFF)
 
-# The core and its tests need nothing but a C++20 compiler.
+if(MSVC)
+    # Static CRT everywhere: the .exe runs on a clean Windows with no
+    # redistributables, and mixing /MT and /MD fails to link.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+# The core needs nothing but a C++20 compiler.
 add_subdirectory(src/core)
 if(WONDERWALL_FUZZ)
     # Instrument the core so the fuzzer gets coverage feedback from it.
     target_compile_options(wonderwall_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
 endif()
 
-# The original Qt shell is kept as an optional development POC only; the
-# product direction is native platform shells without Qt (see docs).
-option(WONDERWALL_QT_SHELL "Build the Qt 6 development shell" OFF)
+include(CTest)
+
+if(WONDERWALL_PLATFORM STREQUAL "x11")
+    find_package(X11 REQUIRED)
+    add_executable(wonderwall src/platform/x11/main.cpp)
+    target_link_libraries(wonderwall PRIVATE X11::X11 wonderwall_core)
+    target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    # Runtime needs only libc and libX11 (+ its own libxcb/libXau/libXdmcp).
+    target_link_options(wonderwall PRIVATE -static-libstdc++ -static-libgcc)
+    if(BUILD_TESTING AND WONDERWALL_E2E)
+        add_test(NAME e2e_x11
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/x11_test.sh $<TARGET_FILE:wonderwall>)
+    endif()
+elseif(WONDERWALL_PLATFORM STREQUAL "win32")
+    add_executable(wonderwall src/platform/win32/main.cpp)
+    add_executable(win32_probe tests/e2e/win32_probe.cpp) # e2e test helper
+    foreach(target wonderwall win32_probe)
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+                                                     _WIN32_WINNT=0x0A00)
+        target_link_libraries(${target} PRIVATE user32 kernel32)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -municode)
+            target_link_options(${target} PRIVATE -municode -static)
+        endif()
+    endforeach()
+    target_link_libraries(wonderwall PRIVATE wonderwall_core)
+elseif(NOT WONDERWALL_PLATFORM STREQUAL "none")
+    message(FATAL_ERROR "Unknown WONDERWALL_PLATFORM '${WONDERWALL_PLATFORM}'")
+endif()
+
 if(WONDERWALL_QT_SHELL)
     set(CMAKE_AUTOMOC ON)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
-    add_executable(wonderwall src/main.cpp src/main_window.cpp src/main_window.h)
-    target_link_libraries(wonderwall PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_core)
+    add_executable(wonderwall-qt-shell src/main.cpp src/main_window.cpp src/main_window.h)
+    target_link_libraries(wonderwall-qt-shell PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_core)
     if(MSVC)
-        target_compile_options(wonderwall PRIVATE /W4 /permissive-)
+        target_compile_options(wonderwall-qt-shell PRIVATE /W4 /permissive-)
     else()
-        target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(wonderwall-qt-shell PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
-include(CTest)
 if(BUILD_TESTING)
     add_executable(core_tests tests/core_tests.cpp)
     target_link_libraries(core_tests PRIVATE wonderwall_core)
     add_test(NAME core_tests COMMAND core_tests)
 endif()
 
-# libFuzzer target for the profile parser (Clang only, development tool).
 if(WONDERWALL_FUZZ)
     add_executable(fuzz_profile tests/fuzz_profile.cpp)
     target_link_libraries(fuzz_profile PRIVATE wonderwall_core)

@@ -1,5 +1,5 @@
 # WonderWall core: platform independent, C++20 standard library only.
-# Used by the main build and by the platform spikes (add_subdirectory).
+# Linked by the platform shells (src/platform) and the tests.
 add_library(wonderwall_core STATIC
     json/json.cpp
     json/json.h

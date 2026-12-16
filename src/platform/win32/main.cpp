@@ -1,8 +1,8 @@
-// WonderWall Windows shell spike.
+// WonderWall for Windows: WonderWall is the shell.
 //
-// Question this spike answers: can WonderWall place real, interactive
-// application windows in grid cells on Windows, and start, stop and restart
-// those applications reliably, using only Win32 (no Qt, no extra libraries)?
+// It places real, interactive application windows in grid cells and starts,
+// stops and restarts those applications, using only Win32 (no Qt, no extra
+// libraries).
 //
 // Approach: no cross-process SetParent. Each application stays a top-level
 // window; WonderWall removes its frame, positions it in the cell and keeps it
@@ -10,9 +10,9 @@
 // the whole process tree belongs to the cell and stop kills all of it.
 //
 // Scope: layout and apps from a WonderWall profile (JSON), STOY privacy mask,
-// F10 recovery hotkey (F9 toggles STOY in the spike), owned windows (dialogs)
+// F10 recovery hotkey (F9 toggles STOY for testing), owned windows (dialogs)
 // centered in their cell, and a WM_COPYDATA control channel used by tests and
-// a future Admin View (`wonderwall-win32-spike --send "stop 2"`).
+// a future Admin View (`wonderwall --send "stop 2"`).
 
 #ifndef UNICODE
 #define UNICODE
@@ -218,7 +218,7 @@ void handleWindow(HWND hwnd)
         return;
     const int index = cellOfWindow(hwnd);
     if (index < 0)
-        return; // not ours: the spike leaves foreign windows alone
+        return; // not ours: foreign windows are left alone for now
     Cell &cell = cells[index];
     if (cell.tiled && !IsWindow(cell.tiled))
         cell.tiled = nullptr;
@@ -503,7 +503,7 @@ int sendCommand(const wchar_t *command)
 {
     HWND target = FindWindowW(kControlClass, nullptr);
     if (!target) {
-        std::fwprintf(stderr, L"no running spike found\n");
+        std::fwprintf(stderr, L"no running WonderWall found\n");
         return 1;
     }
     COPYDATASTRUCT data{};
@@ -519,8 +519,8 @@ int sendCommand(const wchar_t *command)
 void usage()
 {
     std::fwprintf(stderr,
-                  L"usage: wonderwall-win32-spike --profile FILE.json [--status FILE]\n"
-                  L"       wonderwall-win32-spike --send \"stop 2\"\n");
+                  L"usage: wonderwall --profile FILE.json [--status FILE]\n"
+                  L"       wonderwall --send \"stop 2\"\n");
 }
 
 } // namespace
