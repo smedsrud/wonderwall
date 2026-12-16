@@ -50,7 +50,7 @@ jobs:
                        {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
            "apps": []}
           JSON
-          cp examples/macos/logo.png "$RUNNER_TEMP/ww/"   # empty cells show it
+          cp package/common/logo.png "$RUNNER_TEMP/ww/"   # empty cells show it
           # macOS has no GNU timeout; perl alarm gives the same 60 s limit.
           WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" perl -e 'alarm shift; exec @ARGV' 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
 
@@ -129,11 +129,17 @@ jobs:
       - name: Real browsers (Chrome, Firefox) in Xvfb
         run: tests/e2e/x11_browsers.sh build/wonderwall
       # Saved only when every test above passed: download it from the run.
+      # The delivery folder (program, profile, catalog, pictures, start.sh), as a
+      # tar so the program and start.sh stay executable after download.
+      - name: Make the delivery folder (x86_64)
+        run: |
+          cmake --install build --prefix dist/WonderWall
+          tar -C dist -czf WonderWall-linux-x86_64.tar.gz WonderWall
       - name: Keep the Linux build (x86_64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wonderwall-linux-x86_64
-          path: build/wonderwall
+          path: WonderWall-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -155,11 +161,15 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Make the delivery folder (ARM64)
+        run: |
+          cmake --install build --prefix dist/WonderWall
+          tar -C dist -czf WonderWall-linux-arm64.tar.gz WonderWall
       - name: Keep the Linux build (ARM64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wonderwall-linux-arm64
-          path: build/wonderwall
+          path: WonderWall-linux-arm64.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -185,10 +195,12 @@ jobs:
       - name: Real browsers (Edge, Chrome) on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Make the delivery folder (x64)
+        run: cmake --install build --config Release --prefix dist/WonderWall
       - name: Keep the Windows build (x64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wonderwall-windows-x64
-          path: build/Release/wonderwall.exe
+          path: dist/WonderWall
           if-no-files-found: error
           retention-days: 30

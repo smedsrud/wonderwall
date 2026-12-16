@@ -69,6 +69,10 @@ ctest --test-dir build --output-on-failure
 
 End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](docs/platform-windows.md).
 
+## Delivery (USB stick)
+
+`cmake --install build --prefix /path/to/WonderWall` makes one folder with the program, the profile, the app catalog, `logo.png`, the STOY pictures and a start script. The files come from [package/](package/README.md): put your own `logo.png` and `stoy-v1.png` .. `stoy-v3.png` in `package/common/`.
+
 ## Documentation
 
 - [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)

@@ -873,7 +873,7 @@ void testConfigCli()
     require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
 
     {
-        std::ifstream png(std::string(WW_SOURCE_DIR) + "/examples/logo.png", std::ios::binary);
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
         fs.files["/tmp/new.png"] = std::string((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
         fs.files["/tmp/logo.svg"] = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
         const std::string logo = P.substr(0, P.find_last_of("/") + 1) + "logo.png";
@@ -1135,7 +1135,7 @@ void testPngDecoder()
     require(true, "PNG: mutated input does not crash");
 
 #ifdef WW_SOURCE_DIR
-    std::ifstream logo(std::string(WW_SOURCE_DIR) + "/examples/macos/logo.png", std::ios::binary);
+    std::ifstream logo(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
     const std::string logoData((std::istreambuf_iterator<char>(logo)), std::istreambuf_iterator<char>());
     require(image::decodePng(logoData, &img, &error) && img.width == 960 && img.height == 320,
             "PNG: the example logo.png decodes");
@@ -1159,7 +1159,7 @@ void testImageScaleAndNoise()
         require(image::parseStoyStyle("v2", &s) && s == image::StoyStyle::V2 && !image::parseStoyStyle("x", &s) &&
                     image::stoyFileName(image::StoyStyle::V3) == "stoy-v3.png" && image::stoyFileName(image::StoyStyle::Static).empty(),
                 "stoy looks: names");
-        std::ifstream png(std::string(WW_SOURCE_DIR) + "/examples/logo.png", std::ios::binary);
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
         const std::string bytes((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
         const auto own = image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, bytes);
         require(own.size() == 300u * 100 * 4 && own != image::brokenLcd(300, 100, 5),

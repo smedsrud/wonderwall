@@ -349,7 +349,7 @@ wait_for "exit" bash -c "! kill -0 $REMOTE_PID"
 
 echo "--- the wall: the clock app and logo.png in empty cells; --log"
 mkdir -p "$WORK/wall"
-cp "$HERE/../../examples/logo.png" "$WORK/wall/logo.png"
+cp "$HERE/../../package/common/logo.png" "$WORK/wall/logo.png"
 cat > "$WORK/wall/settings.json" <<SETTINGS
 {"version": 1, "allowCustomCommands": false,
  "apps": [{"id": "clock", "name": "Clock", "command": ["wonderwall:clock"]}]}

@@ -97,6 +97,23 @@ elseif(NOT WONDERWALL_PLATFORM STREQUAL "none")
     message(FATAL_ERROR "Unknown WONDERWALL_PLATFORM '${WONDERWALL_PLATFORM}'")
 endif()
 
+# The delivery: one folder with the program and everything it reads (profile,
+# app catalog, logo.png, stoy-v1..3.png, a start script). Copy it to a USB
+# stick or the target machine as it is:
+#   cmake --install build --prefix /Volumes/USB/WonderWall   (Windows: add --config Release)
+# The files come from package/common (all platforms) and package/<platform>.
+if(TARGET wonderwall)
+    set(_package_dir "${WONDERWALL_PLATFORM}")
+    if(WONDERWALL_PLATFORM STREQUAL "x11")
+        set(_package_dir "linux")
+    elseif(WONDERWALL_PLATFORM STREQUAL "win32")
+        set(_package_dir "windows")
+    endif()
+    install(TARGETS wonderwall RUNTIME DESTINATION .)
+    install(DIRECTORY package/common/ DESTINATION .)
+    install(DIRECTORY package/${_package_dir}/ DESTINATION . USE_SOURCE_PERMISSIONS)
+endif()
+
 if(WONDERWALL_QT_SHELL)
     set(CMAKE_AUTOMOC ON)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)

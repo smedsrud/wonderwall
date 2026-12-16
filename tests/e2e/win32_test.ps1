@@ -295,7 +295,7 @@ try {
     Write-Host '--- the wall: the clock app and logo.png in empty cells; --log'
     $wdir = Join-Path $work 'wall'
     New-Item -ItemType Directory -Path $wdir | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot '..\..\examples\logo.png') (Join-Path $wdir 'logo.png')
+    Copy-Item (Join-Path $PSScriptRoot '..\..\package\common\logo.png') (Join-Path $wdir 'logo.png')
     [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
         [ordered]@{ id = 'clock'; name = 'Clock'; command = @('wonderwall:clock') }) } |
         ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $wdir 'settings.json') -Encoding utf8NoBOM

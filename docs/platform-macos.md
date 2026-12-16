@@ -20,7 +20,7 @@ Admin View opens in a normal window when the profile has no apps or could
 not be used; otherwise press **Cmd+,**.
 
 Cells without an app show `logo.png` from the profile's folder, centred
-(`examples/macos/logo.png` is a placeholder; PNG with transparency works best). Replace the file and the wall
+(`package/common/logo.png` is a placeholder; PNG with transparency works best). Replace the file and the wall
 picks up the new logo within a second.
 
 Layout and apps can also be changed from a terminal, e.g. over SSH:
@@ -38,7 +38,7 @@ cd wonderwall
 cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure      # core tests
-cp -R examples/macos ~/wonderwall-test           # a profile and an app catalog
+mkdir -p ~/wonderwall-test && cp package/macos/* package/common/* ~/wonderwall-test/   # profile, catalog, pictures
 ./build/wonderwall --profile ~/wonderwall-test/profile.json --control /tmp/ww
 ```
 
