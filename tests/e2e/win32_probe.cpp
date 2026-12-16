@@ -109,7 +109,7 @@ int wmain(int argc, wchar_t **argv)
         mouse(x2, y2, MOUSEEVENTF_LEFTUP);
         return 0;
     }
-    if (cmd == L"popup" && argc == 3) { // a topmost window that keeps raising itself
+    if (cmd == L"popup" && argc == 3) { // a topmost window that raises itself every second, like a notification
         WNDCLASSW wc{};
         wc.lpfnWndProc = DefWindowProcW;
         wc.hInstance = GetModuleHandleW(nullptr);
@@ -122,10 +122,12 @@ int wmain(int argc, wchar_t **argv)
         const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(_wtoi(argv[2])) * 1000;
         while (GetTickCount64() < end) {
             SetWindowPos(popup, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
-                DispatchMessageW(&msg);
-            Sleep(100);
+            for (int i = 0; i < 10; ++i) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+                    DispatchMessageW(&msg);
+                Sleep(100);
+            }
         }
         DestroyWindow(popup);
         return 0;

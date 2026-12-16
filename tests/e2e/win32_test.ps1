@@ -133,7 +133,8 @@ try {
     Write-Host '--- STOY hardening'
     $popup = Start-Process -FilePath $Probe -ArgumentList @('popup', '3') -PassThru
     Start-Sleep -Milliseconds 1500
-    if ((Probe top) -eq 'WonderWall STOY') { Pass 'STOY stays above a topmost popup that keeps raising itself' } else { Fail "STOY stays above a topmost popup (top: $(Probe top))" }
+    $tops = @(1..5 | ForEach-Object { Start-Sleep -Milliseconds 230; Probe top })
+    if (@($tops | Where-Object { $_ -ne 'WonderWall STOY' }).Count -eq 0) { Pass 'STOY stays above a topmost popup that raises itself again (5 samples)' } else { Fail "STOY stays above a topmost popup (tops: $($tops -join ', '))" }
     $popup.WaitForExit(5000) | Out-Null
     $before = (Probe count '*cell2')
     Probe type 'secret' | Out-Null

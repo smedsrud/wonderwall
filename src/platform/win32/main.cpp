@@ -187,11 +187,29 @@ void placeFloating(HWND hwnd, const Cell &cell)
         SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
+// Foreign windows above STOY lose their topmost flag. A window that keeps
+// re-asserting topmost can still flicker above for a moment; the complete
+// answer on Windows is the UIAccess z-order band (signed binary in Program
+// Files), which belongs to the kiosk installation.
+BOOL CALLBACK demoteAboveStoy(HWND hwnd, LPARAM)
+{
+    if (hwnd == stoyWindow)
+        return FALSE; // everything after this is below STOY already
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId() && IsWindowVisible(hwnd) &&
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return TRUE;
+}
+
 void raiseStoy()
 {
-    if (stoyOn)
+    if (stoyOn) {
+        EnumWindows(demoteAboveStoy, 0); // top to bottom, stops at STOY
         SetWindowPos(stoyWindow, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
     if (admin.open) // Admin View stays above every application window
         SetWindowPos(admin.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
