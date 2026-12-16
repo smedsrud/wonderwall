@@ -121,13 +121,29 @@ try {
     Expect-Rect 'cell1' 1 'minimize is undone'
 
     Write-Host '--- STOY and F10'
+    # Give cell 2 keyboard focus, so the typing check below is meaningful.
+    $c2 = (Rect 'cell2') -split ' ' | ForEach-Object { [int]$_ }
+    Probe click ([int](($c2[0] + $c2[2]) / 2)) ([int](($c2[1] + $c2[3]) / 2)) | Out-Null
+    Start-Sleep -Milliseconds 300
     Send 'stoy on'
     if (Wait-For 'STOY on top' { (Probe top) -eq 'WonderWall STOY' }) { Pass 'STOY is topmost' } else { Fail "STOY is topmost (top: $(Probe top))" }
     Probe topmost 'cell2' | Out-Null
     Start-Sleep -Milliseconds 800
     if ((Probe top) -eq 'WonderWall STOY') { Pass 'STOY stays on top when an app makes itself topmost' } else { Fail "STOY stays on top when an app makes itself topmost (top: $(Probe top))" }
+    Write-Host '--- STOY hardening'
+    $popup = Start-Process -FilePath $Probe -ArgumentList @('popup', '3') -PassThru
+    Start-Sleep -Milliseconds 1500
+    if ((Probe top) -eq 'WonderWall STOY') { Pass 'STOY stays above a topmost popup that keeps raising itself' } else { Fail "STOY stays above a topmost popup (top: $(Probe top))" }
+    $popup.WaitForExit(5000) | Out-Null
+    $before = (Probe count '*cell2')
+    Probe type 'secret' | Out-Null
+    Start-Sleep -Milliseconds 500
+    if ([int](Probe count '*cell2') -eq [int]$before -and [int](Probe count '*cell') -eq 0) { Pass 'typing while STOY is on never reaches the hidden apps' } else { Fail 'typing while STOY is on never reaches the hidden apps' }
     Probe key F10 | Out-Null
     if (Wait-For 'STOY hidden' { (Probe top) -ne 'WonderWall STOY' -and (Get-Content $status) -contains 'stoy off' }) { Pass 'F10 removes STOY (recovery path)' } else { Fail 'F10 removes STOY (recovery path)' }
+    if (Wait-For 'admin open' { (Get-Content $status) -contains 'admin open' }) { Pass 'F10 opens Admin View' } else { Fail 'F10 opens Admin View' }
+    Probe key Escape | Out-Null
+    Wait-For 'admin closed' { (Get-Content $status) -contains 'admin closed' } | Out-Null
 
     Write-Host '--- stop / start'
     $pid2 = [int](Probe pid 'cell2')

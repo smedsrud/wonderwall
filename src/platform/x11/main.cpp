@@ -335,7 +335,21 @@ void setStoy(bool on)
     stoyOn = on;
     if (on) {
         XMapRaised(dpy, stoyMask);
+        // While STOY is on, no key or click may reach the hidden apps. The
+        // active grabs route everything to WonderWall; F9/F10 still work
+        // because they are handled from any KeyPress.
+        XSync(dpy, False);
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (XGrabKeyboard(dpy, stoyMask, False, GrabModeAsync, GrabModeAsync, CurrentTime) ==
+                GrabSuccess)
+                break;
+            usleep(20000); // another client may hold a grab for a moment
+        }
+        XGrabPointer(dpy, stoyMask, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                     GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
     } else {
+        XUngrabKeyboard(dpy, CurrentTime);
+        XUngrabPointer(dpy, CurrentTime);
         XUnmapWindow(dpy, stoyMask);
     }
     XFlush(dpy);
@@ -897,6 +911,12 @@ void handleEvent(XEvent &event)
         }
         break;
     }
+    case ConfigureNotify:
+        // Something changed its stacking (e.g. an override-redirect popup
+        // raising itself): STOY must stay on top.
+        if (stoyOn && event.xconfigure.window != stoyMask && event.xconfigure.event == root)
+            raiseStoy();
+        break;
     case MapNotify:
         raiseStoy();
         if (admin.open)

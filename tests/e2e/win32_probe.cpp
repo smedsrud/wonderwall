@@ -73,12 +73,74 @@ int wmain(int argc, wchar_t **argv)
         return 0;
     }
     if (cmd == L"key" && argc == 3) {
+        const std::wstring name = argv[2];
+        WORD vk = name == L"F10" ? VK_F10 : name == L"F9" ? VK_F9 : name == L"Escape" ? VK_ESCAPE
+                  : name == L"Left" ? VK_LEFT : name == L"Right" ? VK_RIGHT : name == L"Up" ? VK_UP
+                  : name == L"Down" ? VK_DOWN : 0;
+        if (!vk && name.size() == 1)
+            vk = static_cast<WORD>(VkKeyScanW(name[0]) & 0xFF);
+        if (!vk)
+            return 2;
         INPUT input[2] = {};
         input[0].type = input[1].type = INPUT_KEYBOARD;
-        input[0].ki.wVk = input[1].ki.wVk = static_cast<WORD>(
-            std::wcscmp(argv[2], L"F10") == 0 ? VK_F10 : VK_F9);
+        input[0].ki.wVk = input[1].ki.wVk = vk;
         input[1].ki.dwFlags = KEYEVENTF_KEYUP;
         return SendInput(2, input, sizeof(INPUT)) == 2 ? 0 : 1;
+    }
+    const auto mouse = [](int x, int y, DWORD flags) {
+        SetCursorPos(x, y);
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flags;
+        SendInput(1, &input, sizeof(INPUT));
+        Sleep(60);
+    };
+    if (cmd == L"click" && argc == 4) { // real left click at screen x y
+        const int x = _wtoi(argv[2]), y = _wtoi(argv[3]);
+        mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+        mouse(x, y, MOUSEEVENTF_LEFTUP);
+        return 0;
+    }
+    if (cmd == L"drag" && argc == 6) { // press at x1 y1, move in steps, release at x2 y2
+        const int x1 = _wtoi(argv[2]), y1 = _wtoi(argv[3]), x2 = _wtoi(argv[4]), y2 = _wtoi(argv[5]);
+        mouse(x1, y1, MOUSEEVENTF_LEFTDOWN);
+        for (int i = 1; i <= 5; ++i)
+            mouse(x1 + (x2 - x1) * i / 5, y1 + (y2 - y1) * i / 5, MOUSEEVENTF_MOVE);
+        mouse(x2, y2, MOUSEEVENTF_LEFTUP);
+        return 0;
+    }
+    if (cmd == L"popup" && argc == 3) { // a topmost window that keeps raising itself
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+        wc.lpszClassName = L"WwProbePopup";
+        RegisterClassW(&wc);
+        HWND popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"sneaky popup",
+                                     WS_POPUP | WS_VISIBLE, 100, 100, 300, 200, nullptr, nullptr,
+                                     wc.hInstance, nullptr);
+        const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(_wtoi(argv[2])) * 1000;
+        while (GetTickCount64() < end) {
+            SetWindowPos(popup, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+                DispatchMessageW(&msg);
+            Sleep(100);
+        }
+        DestroyWindow(popup);
+        return 0;
+    }
+    if (cmd == L"type" && argc == 3) { // type text into whatever has focus
+        for (const wchar_t *p = argv[2]; *p; ++p) {
+            INPUT input[2] = {};
+            input[0].type = input[1].type = INPUT_KEYBOARD;
+            input[0].ki.wScan = input[1].ki.wScan = *p;
+            input[0].ki.dwFlags = KEYEVENTF_UNICODE;
+            input[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            SendInput(2, input, sizeof(INPUT));
+            Sleep(20);
+        }
+        return 0;
     }
     if (argc < 3)
         return 2;

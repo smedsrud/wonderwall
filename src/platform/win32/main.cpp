@@ -22,6 +22,7 @@
 #endif
 #include <windows.h>
 
+#include "core/admin/admin_view.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
@@ -60,6 +61,21 @@ ww::Profile profile;
 ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
 std::string settingsLine = "settings missing";
+ww::Settings loadedSettings;     // the catalog, for Admin View
+std::wstring profilePathForSave; // where Admin View saves
+bool restartAfterShutdown = false;
+
+// Admin View: logic in ww::AdminView (core); painted here with GDI.
+constexpr wchar_t kAdminClass[] = L"WonderWallAdminView";
+struct AdminUi {
+    HWND window = nullptr;
+    HFONT font = nullptr;
+    ww::ui::FontMetrics metrics;
+    std::unique_ptr<ww::AdminView> view;
+    bool open = false;
+    RECT monitor{};
+};
+AdminUi admin;
 std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
@@ -176,11 +192,34 @@ void raiseStoy()
     if (stoyOn)
         SetWindowPos(stoyWindow, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (admin.open) // Admin View stays above every application window
+        SetWindowPos(admin.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+HHOOK stoyKeyboardHook = nullptr;
+
+// While STOY is on, no keystroke may reach the hidden applications. A
+// low-level hook swallows everything except F9/F10, which WonderWall's own
+// hotkeys handle (Ctrl+Alt+Del is handled by Windows and cannot be blocked).
+LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HC_ACTION) {
+        const auto *key = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam);
+        if (key->vkCode != VK_F9 && key->vkCode != VK_F10)
+            return 1;
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
 void setStoy(bool on)
 {
     stoyOn = on;
+    if (on && !stoyKeyboardHook)
+        stoyKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, stoyKeyboardProc, GetModuleHandleW(nullptr), 0);
+    if (!on && stoyKeyboardHook) {
+        UnhookWindowsHookEx(stoyKeyboardHook);
+        stoyKeyboardHook = nullptr;
+    }
     if (on) {
         const HMONITOR monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO info{};
@@ -224,6 +263,13 @@ void CALLBACK onWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, L
                          DWORD, DWORD)
 {
     if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
+        return;
+    // Any window appearing or restacking itself, ours or not (notifications,
+    // popups, other topmost windows), puts STOY back on top.
+    if (stoyOn && (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_REORDER ||
+                   event == EVENT_SYSTEM_FOREGROUND))
+        raiseStoy();
+    if (event == EVENT_OBJECT_REORDER)
         return;
     if (event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_HIDE) {
         for (auto &cell : cells) {
@@ -420,6 +466,7 @@ void applySettings(const std::wstring &path)
         settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
+    loadedSettings = loaded.settings;
     ww::resolveApps(&profile, loaded.settings);
     for (const auto &warning : ww::lintProfile(profile))
         log(L"warning: %ls", widen(warning).c_str());
@@ -452,6 +499,19 @@ void writeStatus()
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
+    std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
+    if (admin.open && admin.view) {
+        // Admin View geometry in screen pixels, for automated tests and support.
+        const int ox = admin.monitor.left, oy = admin.monitor.top;
+        for (const auto &b : admin.view->buttons())
+            std::fprintf(file, "button %s %d %d %d %d enabled=%d\n", b.id.c_str(), b.rect.x + ox,
+                         b.rect.y + oy, b.rect.width, b.rect.height, b.enabled ? 1 : 0);
+        for (const auto &c : admin.view->profile().layout.cells()) {
+            const ww::Rect r = admin.view->previewCellRect(c.id);
+            std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x + ox, r.y + oy, r.width, r.height);
+        }
+        std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
+    }
     for (const auto &cell : cells) {
         char extra[64];
         std::snprintf(extra, sizeof extra, " pid=%lu window=%p", cell.pid,
@@ -498,6 +558,203 @@ bool handleCommand(const std::wstring &line)
     return true;
 }
 
+void closeAdmin()
+{
+    admin.open = false;
+    ShowWindow(admin.window, SW_HIDE);
+    log(L"Admin View closed");
+}
+
+void openAdmin(const wchar_t *why)
+{
+    if (admin.open)
+        return;
+    setStoy(false);
+    const HMONITOR monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{};
+    info.cbSize = sizeof info;
+    GetMonitorInfoW(monitor, &info);
+    admin.monitor = info.rcMonitor;
+    const RECT &m = admin.monitor;
+    admin.view = std::make_unique<ww::AdminView>(
+        profile, loadedSettings, ww::Rect{0, 0, m.right - m.left, m.bottom - m.top}, admin.metrics);
+    admin.open = true;
+    SetWindowPos(admin.window, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                 SWP_SHOWWINDOW);
+    SetForegroundWindow(admin.window);
+    SetFocus(admin.window);
+    InvalidateRect(admin.window, nullptr, FALSE);
+    log(L"Admin View opened (%ls)", why);
+}
+
+void applyAdminAction(const ww::AdminView::Action &action)
+{
+    using Kind = ww::AdminView::Action::Kind;
+    switch (action.kind) {
+    case Kind::Save: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveProfile(fs, narrow(profilePathForSave), action.profile, &error);
+        admin.view->onSaved(ok, error);
+        if (ok) {
+            // Apply the new layout: stop every cell, then start WonderWall again.
+            log(L"profile saved; restarting with the new layout");
+            restartAfterShutdown = true;
+            PostQuitMessage(0);
+        } else {
+            log(L"profile save failed: %ls", widen(error).c_str());
+        }
+        break;
+    }
+    case Kind::StartCell: supervisor->start(action.cell, ww::Clock::now()); break;
+    case Kind::StopCell: supervisor->stop(action.cell, ww::Clock::now()); break;
+    case Kind::Close: closeAdmin(); break;
+    case Kind::Nothing: break;
+    }
+}
+
+void sendToAdmin(const ww::ui::InputEvent &input)
+{
+    if (!admin.open || !admin.view)
+        return;
+    applyAdminAction(admin.view->handle(input));
+    if (admin.open)
+        InvalidateRect(admin.window, nullptr, FALSE);
+    writeStatus();
+}
+
+void paintAdmin(HDC target)
+{
+    const RECT &m = admin.monitor;
+    const int w = m.right - m.left, h = m.bottom - m.top;
+    // Double buffering: draw into a memory bitmap, then copy once.
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HGDIOBJ oldFont = SelectObject(dc, admin.font);
+    SetBkMode(dc, TRANSPARENT);
+    ww::ui::DisplayList list;
+    admin.view->render(&list, [](int id) {
+        const ww::CellStatus *status = supervisor->find(id);
+        return status ? std::string(ww::stateName(status->state)) : std::string();
+    });
+    for (const auto &cmd : list.commands()) {
+        const COLORREF color = RGB(cmd.color.r, cmd.color.g, cmd.color.b);
+        const RECT r{cmd.rect.x, cmd.rect.y, cmd.rect.x + cmd.rect.width, cmd.rect.y + cmd.rect.height};
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill: {
+            HBRUSH brush = CreateSolidBrush(color);
+            FillRect(dc, &r, brush);
+            DeleteObject(brush);
+            break;
+        }
+        case ww::ui::DrawCommand::Kind::Frame: {
+            HBRUSH brush = CreateSolidBrush(color);
+            for (int i = 0; i < cmd.thickness; ++i) {
+                const RECT inner{r.left + i, r.top + i, r.right - i, r.bottom - i};
+                if (inner.right > inner.left && inner.bottom > inner.top)
+                    FrameRect(dc, &inner, brush);
+            }
+            DeleteObject(brush);
+            break;
+        }
+        case ww::ui::DrawCommand::Kind::Text: {
+            const std::wstring text = widen(cmd.text);
+            SetTextColor(dc, color);
+            TextOutW(dc, cmd.rect.x, cmd.rect.y + 1, text.c_str(), static_cast<int>(text.size()));
+            break;
+        }
+        }
+    }
+    BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
+ww::ui::Key adminKey(WPARAM vk)
+{
+    switch (vk) {
+    case VK_LEFT: return ww::ui::Key::Left;
+    case VK_RIGHT: return ww::ui::Key::Right;
+    case VK_UP: return ww::ui::Key::Up;
+    case VK_DOWN: return ww::ui::Key::Down;
+    case VK_RETURN: return ww::ui::Key::Enter;
+    case VK_ESCAPE: return ww::ui::Key::Escape;
+    case VK_F10: return ww::ui::Key::F10;
+    case VK_TAB: return ww::ui::Key::Tab;
+    default: return ww::ui::Key::Unknown;
+    }
+}
+
+LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    ww::ui::InputEvent input;
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (admin.open && admin.view)
+            paintAdmin(dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1; // painted completely in WM_PAINT
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_MOUSEMOVE:
+        if (msg == WM_MOUSEMOVE && !(wparam & MK_LBUTTON))
+            return 0; // only drags matter
+        input.kind = msg == WM_LBUTTONDOWN ? ww::ui::InputEvent::Kind::MouseDown
+                     : msg == WM_LBUTTONUP ? ww::ui::InputEvent::Kind::MouseUp
+                                           : ww::ui::InputEvent::Kind::MouseMove;
+        input.x = static_cast<short>(LOWORD(lparam));
+        input.y = static_cast<short>(HIWORD(lparam));
+        if (msg == WM_LBUTTONDOWN)
+            SetCapture(hwnd);
+        else if (msg == WM_LBUTTONUP)
+            ReleaseCapture();
+        sendToAdmin(input);
+        return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        input.kind = ww::ui::InputEvent::Kind::KeyDown;
+        input.key = adminKey(wparam);
+        if (input.key != ww::ui::Key::Unknown && input.key != ww::ui::Key::F10)
+            sendToAdmin(input); // F10 arrives through the global hotkey
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+void initAdmin(HINSTANCE instance)
+{
+    WNDCLASSW adminClass{};
+    adminClass.lpfnWndProc = adminProc;
+    adminClass.hInstance = instance;
+    adminClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    adminClass.lpszClassName = kAdminClass;
+    RegisterClassW(&adminClass);
+    admin.window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kAdminClass,
+                                   L"WonderWall Admin View", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                                   instance, nullptr);
+    // Consolas ships with Windows: a fixed-width font, no font files needed.
+    admin.font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             FIXED_PITCH | FF_MODERN, L"Consolas");
+    HDC dc = GetDC(admin.window);
+    HGDIOBJ old = SelectObject(dc, admin.font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    ReleaseDC(admin.window, dc);
+    admin.metrics.charWidth = std::max<int>(1, tm.tmAveCharWidth);
+    admin.metrics.lineHeight = std::max<int>(1, tm.tmHeight) + 2;
+}
+
 LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg) {
@@ -512,8 +769,16 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_HOTKEY:
         if (wparam == kHotkeyF10) {
-            log(L"F10: recovery to Admin View requested");
-            setStoy(false);
+            // Recovery path, always reachable: opens Admin View, or acts as
+            // Close inside it.
+            if (admin.open) {
+                ww::ui::InputEvent input;
+                input.kind = ww::ui::InputEvent::Kind::KeyDown;
+                input.key = ww::ui::Key::F10;
+                sendToAdmin(input);
+            } else {
+                openAdmin(L"F10");
+            }
         } else if (wparam == kHotkeyF9) {
             setStoy(!stoyOn);
         }
@@ -588,6 +853,7 @@ int wmain(int argc, wchar_t **argv)
     }
     // Never a black screen: a broken profile falls back to the last good one,
     // or to a safe default, and the status says so.
+    profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
 
@@ -616,6 +882,8 @@ int wmain(int argc, wchar_t **argv)
                                  L"WonderWall STOY", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                                  instance, nullptr);
 
+    initAdmin(instance);
+
     if (!RegisterHotKey(controlWindow, kHotkeyF10, MOD_NOREPEAT, VK_F10))
         log(L"warning: F10 hotkey is already taken (%lu)", GetLastError());
     RegisterHotKey(controlWindow, kHotkeyF9, MOD_NOREPEAT, VK_F9);
@@ -632,6 +900,8 @@ int wmain(int argc, wchar_t **argv)
                         onWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, onWinEvent, 0, 0,
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+        SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr, onWinEvent, 0, 0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, onWinEvent,
                         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
     };
@@ -646,6 +916,8 @@ int wmain(int argc, wchar_t **argv)
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
 
+    if (profileSource != ww::ProfileSource::Profile)
+        openAdmin(L"the profile could not be used");
     SetTimer(controlWindow, kTimerTick, 250, nullptr);
     writeStatus();
     MSG msg;
@@ -677,5 +949,22 @@ int wmain(int argc, wchar_t **argv)
     PostQueuedCompletionStatus(completionPort, 0, static_cast<ULONG_PTR>(-1), nullptr);
     WaitForSingleObject(thread, 2000);
     writeStatus();
+    if (restartAfterShutdown) {
+        // Start a fresh WonderWall with the same command line.
+        std::wstring commandLine = GetCommandLineW();
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        PROCESS_INFORMATION info{};
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (CreateProcessW(exe, commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                           &startup, &info)) {
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+        } else {
+            log(L"restart failed (%lu)", GetLastError());
+            return 1;
+        }
+    }
     return 0;
 }

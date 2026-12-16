@@ -142,6 +142,9 @@ jobs:
       - name: Test on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_test.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Admin View driven by real clicks and keys
+        shell: pwsh
+        run: ./tests/e2e/win32_admin.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
       - name: Real browsers (Edge, Chrome) on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe

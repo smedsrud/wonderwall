@@ -149,9 +149,25 @@ sleep 0.3
 top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
 [[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays on top when a client raises itself" \
     || fail "STOY stays on top when a client raises itself (top: $top)"
+echo "--- STOY hardening"
+cc -o "$WORK/x11_stoy_probe" "$HERE/x11_stoy_probe.c" -lX11
+"$WORK/x11_stoy_probe" popup 3 &
+POPUP_PID=$!
+sleep 1.5
+top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
+[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays above a popup that keeps raising itself" \
+    || fail "STOY stays above a popup that keeps raising itself (top: $top)"
+wait "$POPUP_PID" 2>/dev/null || true
+"$WORK/x11_stoy_probe" grabbed && pass "keyboard is held by WonderWall while STOY is on (keys never reach hidden apps)" \
+    || fail "keyboard is held by WonderWall while STOY is on"
 xdotool key F10
 wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall STOY' | grep -q IsViewable" \
     && pass "F10 removes STOY (recovery path)" || fail "F10 removes STOY (recovery path)"
+wait_for "admin open" grep -q '^admin open' "$STATUS" && pass "F10 opens Admin View" || fail "F10 opens Admin View"
+xdotool key Escape
+wait_for "admin closed" grep -q '^admin closed' "$STATUS"
+"$WORK/x11_stoy_probe" grabbed && fail "keyboard is released again after STOY and Admin View" \
+    || pass "keyboard is released again after STOY and Admin View"
 
 echo "--- stop / start"
 pid2=$(cell_pid 2)
