@@ -1124,6 +1124,36 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     return input;
 }
 
+// Grid lines that can be dragged show a resize pointer.
+- (void)updateTrackingAreas
+{
+    for (NSTrackingArea *area in self.trackingAreas)
+        [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:NSTrackingMouseMoved | NSTrackingActiveAlways |
+                                                               NSTrackingInVisibleRect
+                                                         owner:self
+                                                      userInfo:nil]];
+    [super updateTrackingAreas];
+}
+
+- (void)showCursorFor:(NSEvent *)event
+{
+    if (!adminView)
+        return;
+    const ww::ui::InputEvent at = [self mouse:event kind:ww::ui::InputEvent::Kind::MouseMove];
+    switch (adminView->cursorAt(at.x, at.y)) {
+    case ww::AdminView::Cursor::ResizeColumns: [NSCursor.resizeLeftRightCursor set]; break;
+    case ww::AdminView::Cursor::ResizeRows: [NSCursor.resizeUpDownCursor set]; break;
+    case ww::AdminView::Cursor::Arrow: [NSCursor.arrowCursor set]; break;
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event
+{
+    [self showCursorFor:event];
+}
+
 - (void)mouseDown:(NSEvent *)event
 {
     [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseDown]];
@@ -1132,6 +1162,7 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 - (void)mouseDragged:(NSEvent *)event
 {
     [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseMove]];
+    [self showCursorFor:event];
 }
 
 - (void)mouseUp:(NSEvent *)event

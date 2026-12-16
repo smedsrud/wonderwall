@@ -943,6 +943,9 @@ void testAdminView()
     // Drag the vertical grid line 200 px to the right.
     const auto xs = view.profile().layout.columnEdges(p);
     const int lineX = xs[1], lineY = p.y + p.height / 2;
+    require(view.cursorAt(lineX, lineY) == AdminView::Cursor::ResizeColumns &&
+                view.cursorAt(lineX + 40, p.y + p.height / 4) == AdminView::Cursor::Arrow,
+            "the pointer becomes a resize arrow over a grid line, only there");
     const double before = view.profile().layout.columnWeights()[0];
     view.handle({ui::InputEvent::Kind::MouseDown, lineX, lineY});
     view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY});

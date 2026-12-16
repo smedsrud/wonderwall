@@ -1093,6 +1093,14 @@ ww::ui::Key adminKey(WPARAM vk)
     }
 }
 
+void showAdminCursor(int x, int y)
+{
+    const auto cursor = admin.view->cursorAt(x, y);
+    SetCursor(LoadCursorW(nullptr, cursor == ww::AdminView::Cursor::ResizeColumns ? IDC_SIZEWE
+                                   : cursor == ww::AdminView::Cursor::ResizeRows   ? IDC_SIZENS
+                                                                                    : IDC_ARROW));
+}
+
 LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     ww::ui::InputEvent input;
@@ -1105,6 +1113,15 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_SETCURSOR: { // grid lines that can be dragged show a resize pointer
+        if (LOWORD(lparam) != HTCLIENT || !admin.view)
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        POINT p{};
+        GetCursorPos(&p);
+        ScreenToClient(hwnd, &p);
+        showAdminCursor(p.x, p.y);
+        return TRUE;
+    }
     case WM_ERASEBKGND:
         return 1; // painted completely in WM_PAINT
     case WM_LBUTTONDOWN:
@@ -1112,6 +1129,8 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_MOUSEMOVE:
         if (msg == WM_MOUSEMOVE && !(wparam & MK_LBUTTON))
             return 0; // only drags matter
+        if (msg == WM_MOUSEMOVE && admin.view) // while dragging there is no WM_SETCURSOR (capture)
+            showAdminCursor(static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)));
         input.kind = msg == WM_LBUTTONDOWN ? ww::ui::InputEvent::Kind::MouseDown
                      : msg == WM_LBUTTONUP ? ww::ui::InputEvent::Kind::MouseUp
                                            : ww::ui::InputEvent::Kind::MouseMove;

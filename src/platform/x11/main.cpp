@@ -27,6 +27,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 
 #include <dirent.h>
@@ -1528,6 +1529,18 @@ bool handleAdminEvent(const XEvent &event)
     case MotionNotify:
         if (event.xmotion.window != admin.window)
             return false;
+        {   // grid lines that can be dragged show a resize pointer
+            static ::Cursor shapes[3] = {None, None, None};
+            static int shown = -1;
+            const int want = static_cast<int>(admin.view->cursorAt(event.xmotion.x, event.xmotion.y));
+            if (want != shown) {
+                static const unsigned glyphs[3] = {XC_left_ptr, XC_sb_h_double_arrow, XC_sb_v_double_arrow};
+                if (shapes[want] == None)
+                    shapes[want] = XCreateFontCursor(dpy, glyphs[want]);
+                XDefineCursor(dpy, admin.window, shapes[want]);
+                shown = want;
+            }
+        }
         input.kind = ww::ui::InputEvent::Kind::MouseMove;
         input.x = event.xmotion.x;
         input.y = event.xmotion.y;

@@ -65,6 +65,10 @@ public:
     const std::string &message() const noexcept { return message_; }
     Rect previewRect() const noexcept { return preview_; }
     std::vector<Button> buttons() const;
+    // The mouse pointer to show at x,y: a resize arrow over a grid line that
+    // can be dragged (and while dragging one), else the normal arrow.
+    enum class Cursor { Arrow, ResizeColumns, ResizeRows };
+    Cursor cursorAt(int x, int y) const;
     // Where cell `id` is drawn in the preview.
     Rect previewCellRect(int cellId) const;
 

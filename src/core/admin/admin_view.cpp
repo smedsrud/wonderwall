@@ -164,6 +164,16 @@ void AdminView::moveSelection(int dx, int dy)
         select(id);
 }
 
+AdminView::Cursor AdminView::cursorAt(int x, int y) const
+{
+    Drag drag;
+    if (drag_.active)
+        drag = drag_;
+    else if (!hitDivider(x, y, &drag))
+        return Cursor::Arrow;
+    return drag.columns ? Cursor::ResizeColumns : Cursor::ResizeRows;
+}
+
 bool AdminView::hitDivider(int x, int y, Drag *drag) const
 {
     if (!contains(preview_, x, y))
