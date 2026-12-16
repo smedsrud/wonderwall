@@ -90,7 +90,8 @@ elseif(WONDERWALL_PLATFORM STREQUAL "macos")
     set_target_properties(wonderwall PROPERTIES OBJCXX_STANDARD 20)
     # System frameworks only.
     target_link_libraries(wonderwall PRIVATE wonderwall_core wonderwall_fs
-                          "-framework AppKit" "-framework ApplicationServices" "-framework Carbon")
+                          "-framework AppKit" "-framework ApplicationServices" "-framework Carbon"
+                          "-framework WebKit")
     target_compile_options(wonderwall PRIVATE -fobjc-arc -Wall -Wextra)
 elseif(NOT WONDERWALL_PLATFORM STREQUAL "none")
     message(FATAL_ERROR "Unknown WONDERWALL_PLATFORM '${WONDERWALL_PLATFORM}'")

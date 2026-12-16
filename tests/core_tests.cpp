@@ -679,6 +679,19 @@ void testSettingsAndCatalog()
             "broken settings fail closed");
 }
 
+void testBrowserAppUrl()
+{
+    require(browserAppUrl({"/Applications/Google Chrome.app", "--user-data-dir=/tmp/a", "--app=https://www.yr.no"}) ==
+                "https://www.yr.no",
+            "a Chrome --app command gives its page");
+    require(browserAppUrl({"msedge.exe", "--app=https://nrk.no"}) == "https://nrk.no", "Edge works too");
+    require(browserAppUrl({"/Applications/Google Chrome.app", "https://vg.no"}).empty(),
+            "a normal browser window is not an app page");
+    require(browserAppUrl({"/usr/bin/xclock", "--app=x"}).empty(), "other programs are never web pages");
+    require(browserAppUrl({"firefox", "--app=https://x"}).empty(), "Firefox has no --app mode");
+    require(browserAppUrl({}).empty() && browserAppUrl({"chrome", "--app="}).empty(), "empty input gives nothing");
+}
+
 void testBrowserLint()
 {
     const auto lint = [](std::vector<AppSpec> apps) {
@@ -938,6 +951,7 @@ int main()
     testProfileStore();
     testSettingsAndCatalog();
     testBrowserLint();
+    testBrowserAppUrl();
     testAdminView();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;

@@ -1,10 +1,23 @@
 # macOS: development platform
 
-On the Mac, WonderWall is for development and for trying out Admin View. It
-is not a kiosk here. There is no WonderWall "wall" window: the apps are
-ordinary windows, and WonderWall moves and sizes them into the cells on
-screen. Admin View opens in a normal window when the profile has no apps or
-could not be used; otherwise press **Cmd+,**.
+On the Mac, WonderWall is for development and for trying out Admin View.
+WonderWall draws a full-screen *wall* and shows the cells on it:
+
+- **Web cells** (a browser with `--app=URL`): WonderWall shows the page
+  itself with WebKit, inside the wall, with no window and no frame. Chrome
+  is not started on the Mac; on Ubuntu and Windows the same entry runs real
+  Chrome. Links that would open a new window load in the cell.
+- **Other programs** run as their own apps. Their windows are held in their
+  cells on top of the wall, but keep the macOS frame and title bar: macOS
+  does not let one app take over another app's windows.
+
+When every cell with an app is a web cell, the wall covers the whole screen
+and the menu bar and Dock are hidden while WonderWall is active. When
+WonderWall starts or becomes active, other apps are hidden (Cmd+Tab brings
+one back; `--keep-other-apps` turns this off).
+
+Admin View opens in a normal window when the profile has no apps or could
+not be used; otherwise press **Cmd+,**.
 
 ## Build and run
 
@@ -33,7 +46,7 @@ Admin View saves over the profile.
 | Split, merge, add row/column | Buttons in the side panel |
 | Choose an app | Click it in the *Application* list (from `settings.json`) |
 | Start / stop a cell | *Start* / *Stop* |
-| Save | *Save*: writes the profile, stops the apps and restarts with the new layout |
+| Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
 | STOY (privacy mask) | F9 toggles it; `echo "stoy on" > /tmp/ww` from a terminal |
 | **Get out of STOY / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also when the screen is black |
@@ -56,9 +69,10 @@ the bundle is passed to the app as arguments. Plain programs (a path without
 
 ## A browser in a cell
 
-Chrome with `--app=URL` gives a browser window without tabs or address bar.
-Each cell needs its own `--user-data-dir`, otherwise the second window opens
-in the first Chrome (WonderWall warns about this):
+Chrome with `--app=URL` gives a browser window without tabs or address bar
+on Ubuntu and Windows, and a frameless web cell on the Mac (above). Each
+cell needs its own `--user-data-dir`, otherwise the second window opens in
+the first Chrome (Admin View refuses to save that):
 
 ```json
 {"id": "chrome-1", "name": "Browser 1",

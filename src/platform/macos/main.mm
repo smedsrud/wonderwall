@@ -13,7 +13,8 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
-#import <Carbon/Carbon.h> // RegisterEventHotKey: global F9/F10, no extra permission
+#import <Carbon/Carbon.h>
+#import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
 
 #include "core/admin/admin_view.h"
 #include "core/profile/profile.h"
@@ -84,7 +85,21 @@ struct WallCell {
     pid_t pid = 0;       // process (group leader, or the app's pid) while running
     bool placed = false; // window moved into the cell at least once
     NSRunningApplication *app = nil; // set when started through Launch Services
+    WKWebView *web = nil;            // set for a web cell (browser --app=URL)
+    NSObject *webDelegate = nil;     // keeps the web view's delegate alive
+    bool webExited = false;          // web cell stopped or its page process died
 };
+
+// The wall's content view: web cells are its subviews.
+NSView *wallHost = nil;
+
+// A browser started with --app=URL is shown by WonderWall itself (WebKit):
+// no window, no frame, just the page in its cell. Every other program runs
+// as its own app, its windows held in the cell.
+bool isWebCommand(const std::vector<std::string> &command)
+{
+    return !ww::browserAppUrl(command).empty();
+}
 
 // "/System/Applications/Notes.app" or ".../Notes.app/Contents/MacOS/Notes":
 // returns the .app bundle path, or empty for a plain executable.
@@ -108,12 +123,33 @@ WallCell *findCell(int id)
     return nullptr;
 }
 
-// Cells use the main screen's visible frame, in top-left-origin coordinates
-// (the same convention as the Accessibility API).
+// With only web cells (and empty ones) WonderWall uses the whole screen and
+// hides the menu bar and Dock while it is active. Native app windows cannot
+// go under the menu bar, so with any of those the visible frame is used.
+bool wallFullScreen()
+{
+    for (const auto &app : profile.apps) {
+        if (!app.command.empty() && !isWebCommand(app.command))
+            return false;
+    }
+    return true;
+}
+
+// The wall's frame in Cocoa coordinates.
+NSRect wallFrame()
+{
+    NSScreen *screen = [NSScreen mainScreen];
+    return wallFullScreen() ? screen.frame : screen.visibleFrame;
+}
+
+// Cells use the wall's frame, in top-left-origin coordinates (the same
+// convention as the Accessibility API).
 ww::Rect screenArea()
 {
     NSScreen *screen = [NSScreen mainScreen];
     const NSRect full = screen.frame;
+    if (wallFullScreen())
+        return {0, 0, static_cast<int>(full.size.width), static_cast<int>(full.size.height)};
     const NSRect visible = screen.visibleFrame;
     const int top = static_cast<int>(NSMaxY(full) - NSMaxY(visible));
     return {static_cast<int>(visible.origin.x), top, static_cast<int>(visible.size.width),
@@ -130,6 +166,8 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
+        if (const std::string url = ww::browserAppUrl(command); !url.empty())
+            return startWeb(*cell, url, error);
         const std::string bundle = appBundleOf(command.front());
         if (!bundle.empty())
             return startBundle(*cell, bundle, command, error);
@@ -219,15 +257,28 @@ public:
         return true;
     }
 
+    bool startWeb(WallCell &cell, const std::string &url, std::string *error);
+
     void requestStop(int cellId) override
     {
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->app)
+        if (cell->web)
+            stopWeb(*cell);
+        else if (cell->app)
             [cell->app terminate]; // polite: like Cmd+Q
         else if (cell->pid > 0)
             kill(-cell->pid, SIGTERM);
+    }
+
+    static void stopWeb(WallCell &cell)
+    {
+        [cell.web stopLoading];
+        [cell.web removeFromSuperview];
+        cell.web = nil;
+        cell.webDelegate = nil;
+        cell.webExited = true; // reported on the next tick, like a process exit
     }
 
     void forceStop(int cellId) override
@@ -235,18 +286,102 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->app)
+        if (cell->web)
+            stopWeb(*cell);
+        else if (cell->app)
             [cell->app forceTerminate];
         else if (cell->pid > 0)
             kill(-cell->pid, SIGKILL);
     }
 };
 
+} // namespace
+
+// Follows one web cell: links that open a new window load in the cell,
+// and a crashed page process counts as an exit (the supervisor restarts it).
+@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+@property(nonatomic) int cellId;
+@end
+
+@implementation WebCellDelegate
+
+- (WKWebView *)webView:(WKWebView *)webView
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+               forNavigationAction:(WKNavigationAction *)action
+                    windowFeatures:(WKWindowFeatures *)features
+{
+    (void)configuration;
+    (void)features;
+    [webView loadRequest:action.request]; // no pop-up windows on the wall
+    return nil;
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+    log("cell %d: the page's web process ended", self.cellId);
+    if (WallCell *cell = findCell(self.cellId); cell && cell->web == webView) {
+        [webView removeFromSuperview];
+        cell->web = nil;
+        cell->webDelegate = nil;
+        cell->webExited = true;
+    }
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    (void)webView;
+    (void)navigation;
+    log("cell %d: page did not load: %s", self.cellId, error.localizedDescription.UTF8String);
+}
+
+@end
+
+namespace {
+
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string *error)
+{
+    NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+    if (!address || !address.scheme) {
+        *error = "not a web address: " + url;
+        return false;
+    }
+    if (!wallHost) {
+        *error = "the wall is not ready";
+        return false;
+    }
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone; // video plays by itself
+    const ww::Rect r = profile.layout.cellRect(
+        cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
+    WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
+    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
+    delegate.cellId = cell.id;
+    web.navigationDelegate = delegate;
+    web.UIDelegate = delegate;
+    web.allowsBackForwardNavigationGestures = YES;
+    [wallHost addSubview:web];
+    [web loadRequest:[NSURLRequest requestWithURL:address]];
+    cell.web = web;
+    cell.webDelegate = delegate;
+    cell.webExited = false;
+    cell.pid = 0;
+    cell.placed = true;
+    log("cell %d: showing %s", cell.id, url.c_str());
+    return true;
+}
+
 PosixBackend backend;
 std::unique_ptr<ww::Supervisor> supervisor;
 
 void reapChildren()
 {
+    for (auto &cell : cells) {
+        if (cell.webExited) {
+            cell.webExited = false;
+            log("cell %d: web page closed", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
     // Apps started through Launch Services are not our children: watch them.
     for (auto &cell : cells) {
         if (cell.app && cell.app.terminated) {
@@ -460,6 +595,20 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 // so every app window sits on top of it, held in its cell. Empty, starting
 // and failed cells show their name and state here.
 
+// Borderless windows cannot take the keyboard by default; the wall must,
+// so text fields in web cells can be typed into.
+@interface WallWindow : NSWindow
+@end
+
+@implementation WallWindow
+
+- (BOOL)canBecomeKeyWindow
+{
+    return YES;
+}
+
+@end
+
 @interface WallView : NSView
 @property(nonatomic, strong) NSFont *font;
 @property(nonatomic, strong) NSFont *bigFont;
@@ -531,6 +680,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 @property(nonatomic, strong) WallView *wallView;
 @property(nonatomic, strong) NSTimer *timer;
 - (void)openAdmin:(const char *)why;
+- (void)layoutWall;
 - (void)closeAdmin;
 - (void)setStoy:(BOOL)on;
 - (void)apply:(const ww::AdminView::Action &)action;
@@ -727,6 +877,25 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     [self openAdmin:"menu"];
 }
 
+// Size the wall for the current profile; hide the menu bar and Dock while
+// WonderWall is active if every cell is a web cell.
+- (void)layoutWall
+{
+    const NSRect wall = wallFrame();
+    [self.wallWindow setFrame:wall display:YES];
+    self.wallView.frame = NSMakeRect(0, 0, wall.size.width, wall.size.height);
+    if (!selfTest)
+        NSApp.presentationOptions = wallFullScreen()
+                                        ? NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar
+                                        : NSApplicationPresentationDefault;
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)note
+{
+    (void)note;
+    showOnlyWall(); // WonderWall in front means only WonderWall on screen
+}
+
 - (void)showWall:(id)sender
 {
     (void)sender;
@@ -764,7 +933,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     // the desktop icons, so app windows are always in front of it while it
     // still hides the desktop. Clicking it makes WonderWall the active app
     // (Cmd+, then opens Admin View).
-    self.wallWindow = [[NSWindow alloc] initWithContentRect:frame
+    const NSRect wall = wallFrame();
+    self.wallWindow = [[WallWindow alloc] initWithContentRect:wall
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -774,9 +944,11 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     self.wallWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                          NSWindowCollectionBehaviorStationary |
                                          NSWindowCollectionBehaviorIgnoresCycle;
-    self.wallView = [[WallView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    self.wallView = [[WallView alloc] initWithFrame:NSMakeRect(0, 0, wall.size.width, wall.size.height)];
     self.wallView.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightRegular];
     self.wallWindow.contentView = self.wallView;
+    wallHost = self.wallView;
+    [self layoutWall];
     [self.wallWindow orderFrontRegardless];
 
     self.stoyWindow = [[StoyWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
@@ -951,6 +1123,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     [self stopAllCells];
     loadEverything();
     buildCells();
+    [self layoutWall];
     supervisor->startAll(Clock::now());
     if (adminView && self.adminWindow.visible) {
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
@@ -1093,6 +1266,41 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     check(self.adminWindow.visible && adminView && !adminView->dirty() &&
               adminView->message().find("Saved") == 0,
           "Admin View stays open after Save and says so");
+    // A web cell: a browser --app command is shown by WonderWall itself.
+    {
+        std::string error;
+        const std::vector<std::string> web = {"/Applications/Google Chrome.app",
+                                              "--app=data:text/html,<body style='margin:0;background:rgb(0,200,0)'>"};
+        const bool started = backend.start(1, web, &error);
+        WallCell *cell = findCell(1);
+        check(started && cell && cell->web && cell->web.superview == self.wallView, "a --app cell becomes a web view in the wall");
+        __block NSImage *shot = nil;
+        __block bool loaded = false;
+        const auto deadline = Clock::now() + std::chrono::seconds(15);
+        while (cell && cell->web && !loaded && Clock::now() < deadline) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+            loaded = !cell->web.loading && cell->web.estimatedProgress >= 1.0;
+        }
+        if (loaded) {
+            __block bool done = false;
+            [cell->web takeSnapshotWithConfiguration:nil
+                                   completionHandler:^(NSImage *image, NSError *) {
+                                       shot = image;
+                                       done = true;
+                                   }];
+            while (!done && Clock::now() < deadline)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        }
+        bool green = false;
+        if (shot) {
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:shot.TIFFRepresentation];
+            NSColor *c = [[rep colorAtX:rep.pixelsWide / 2 y:rep.pixelsHigh / 2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            green = c && c.greenComponent > 0.6 && c.redComponent < 0.3 && c.blueComponent < 0.3;
+        }
+        check(green, "the web cell shows the page, edge to edge");
+        backend.requestStop(1);
+        check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
+    }
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
     std::fflush(stdout);
     [self stopAllCells];

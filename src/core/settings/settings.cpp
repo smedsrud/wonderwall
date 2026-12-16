@@ -217,6 +217,20 @@ std::string isolationKey(const std::string &family, const std::vector<std::strin
 }
 }
 
+std::string browserAppUrl(const std::vector<std::string> &command)
+{
+    if (command.empty())
+        return {};
+    const std::string family = programFamily(command.front());
+    if (family != "chromium" && family != "edge" && family != "brave")
+        return {};
+    for (std::size_t i = 1; i < command.size(); ++i) {
+        if (command[i].rfind("--app=", 0) == 0 && command[i].size() > 6)
+            return command[i].substr(6);
+    }
+    return {};
+}
+
 std::vector<std::string> lintProfile(const Profile &profile)
 {
     std::vector<std::string> warnings;

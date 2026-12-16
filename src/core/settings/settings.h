@@ -61,6 +61,10 @@ void resolveApps(Profile *profile, const Settings &settings);
 // separate profile directory, so the second window would open in the first
 // browser process (and in the first cell).
 std::vector<std::string> lintProfile(const Profile &profile);
+// The page a browser command opens as an app window ("--app=URL" for the
+// Chromium family: Chrome, Chromium, Edge, Brave), or empty for anything
+// else. The macOS shell shows such cells itself, without a frame.
+std::string browserAppUrl(const std::vector<std::string> &command);
 
 bool isValidAppId(const std::string &id) noexcept;
 
