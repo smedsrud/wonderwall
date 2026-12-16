@@ -59,6 +59,14 @@
       "command": [
         "wonderwall:clock"
       ]
+    },
+    {
+      "id": "news",
+      "name": "Nyheter (NRK)",
+      "command": [
+        "wonderwall:rss",
+        "https://www.nrk.no/toppsaker.rss"
+      ]
     }
   ]
 }

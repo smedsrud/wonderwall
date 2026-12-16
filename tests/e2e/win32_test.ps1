@@ -313,14 +313,16 @@ try {
     if (Wait-For 'clock running' { (Get-Content $wstatus -ErrorAction SilentlyContinue) -match '^cell 1 running' }) {
         Pass 'the clock cell runs without a process'
     } else { Fail "the clock cell runs without a process ($(Get-Content $wstatus -Raw))" }
+    # The wall lies under every ordinary window: clear the desktop like Win+M does.
+    (New-Object -ComObject Shell.Application).MinimizeAll()
     Start-Sleep -Seconds 2
     $mid = $wa[0] + [int](($wa[2] - $wa[0]) / 2)
     $white = [long](Probe near $wa[0] $wa[1] $mid $wa[3] 230 232 236 30)
-    if ($white -gt 300) { Pass "the clock is drawn in its cell ($white white pixels)" } else { Fail "the clock is drawn in its cell ($white)" }
+    if ($white -gt 300) { Pass "the clock is drawn in its cell ($white white pixels)" } else { Fail "the clock is drawn in its cell ($white; on top: $(Probe at ($wa[0] + 50) ($wa[1] + 50)))" }
     $logo = [long](Probe far $mid $wa[1] $wa[2] $wa[3] 24 26 30 60)
     if ($logo -gt 2000) { Pass "the empty cell shows logo.png ($logo pixels)" } else { Fail "the empty cell shows logo.png ($logo)" }
     $edge = [long](Probe far $mid $wa[1] $wa[2] ($wa[1] + 100) 24 26 30 60)
-    if ($edge -lt 50) { Pass 'the logo is centred, the cell edge is plain' } else { Fail "the logo is centred ($edge pixels at the edge)" }
+    if ($edge -lt 50) { Pass 'the logo is centred, the cell edge is plain' } else { Fail "the logo is centred ($edge pixels at the edge; on top: $(Probe at ($mid + 50) ($wa[1] + 50)))" }
     Send 'stoy on'
     Start-Sleep -Milliseconds 500
     $noise = Probe noise $wa[0] $wa[1] $wa[2] $wa[3]

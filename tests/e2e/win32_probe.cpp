@@ -129,6 +129,17 @@ int wmain(int argc, wchar_t **argv)
     if (const int result = pixelProbe(argc, argv); result >= 0)
         return result;
     const std::wstring cmd = argv[1];
+    if (cmd == L"at" && argc == 4) { // which top-level window is visible at a point
+        const POINT p{_wtoi(argv[2]), _wtoi(argv[3])};
+        HWND hwnd = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        wchar_t title[256] = {}, cls[256] = {};
+        if (hwnd) {
+            GetWindowTextW(hwnd, title, 256);
+            GetClassNameW(hwnd, cls, 256);
+        }
+        std::wprintf(L"%ls [%ls]\n", title, cls);
+        return 0;
+    }
     if (cmd == L"workarea") {
         RECT r{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &r, 0);

@@ -24,6 +24,7 @@
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 #include "core/ui/clock.h"
+#include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
 #include <cerrno>
@@ -92,6 +93,7 @@ struct WallCell {
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
     std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
 };
@@ -144,7 +146,8 @@ WallCell *findCell(int id)
 bool wallFullScreen()
 {
     for (const auto &app : profile.apps) {
-        if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command))
+        if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command) &&
+            !ww::ui::isTickerCommand(app.command))
             return false;
     }
     return true;
@@ -205,6 +208,14 @@ public:
             cell->pid = 0;
             cell->placed = true;
             log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isTickerCommand(command)) { // drawn by the wall; feeds fetched on each tick
+            cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(command));
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            log("cell %d: showing news from %zu feed(s)", cellId, command.size() - 1);
             return true;
         }
         const std::string bundle = appBundleOf(command.front());
@@ -304,8 +315,8 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock)
-            stopClock(*cell);
+        if (cell->clock || cell->ticker)
+            stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
         else if (cell->app)
@@ -314,9 +325,10 @@ public:
             kill(-cell->pid, SIGTERM);
     }
 
-    static void stopClock(WallCell &cell)
+    static void stopBuiltin(WallCell &cell)
     {
         cell.clock = false;
+        cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
         cell.builtinExited = true;
     }
 
@@ -334,8 +346,8 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock)
-            stopClock(*cell);
+        if (cell->clock || cell->ticker)
+            stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
         else if (cell->app)
@@ -456,6 +468,66 @@ void reapChildren()
             log("cell %d: process %d exited", cell.id, pid);
             cell.pid = 0;
             supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+}
+
+// The ticker's clock: seconds since WonderWall started (steady).
+double wallSeconds()
+{
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// News cells: fetch every feed that is due. file:// addresses are read
+// directly (a local feed works offline); the rest go through NSURLSession and
+// are delivered on the main thread, if the cell still shows that ticker.
+void fetchFeeds()
+{
+    const double now = wallSeconds();
+    for (auto &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        const std::weak_ptr<ww::ui::TickerSource> weak = cell.ticker;
+        const int cellId = cell.id;
+        for (const std::string &url : cell.ticker->due(now)) {
+            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+                ww::NativeFileSystem fs;
+                std::string body, error;
+                const bool ok = fs.read(path, &body, &error);
+                cell.ticker->deliver(url, ok, body, error, now);
+                log("cell %d: feed %s: %s", cellId, url.c_str(), ok ? "read" : error.c_str());
+                continue;
+            }
+            NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+            if (!address || !address.scheme) {
+                cell.ticker->deliver(url, false, "", "not a web address", now);
+                continue;
+            }
+            NSURLRequest *request = [NSURLRequest requestWithURL:address
+                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                 timeoutInterval:20];
+            const std::string feedUrl = url; // blocks capture references as references: copy it
+            NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+                dataTaskWithRequest:request
+                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
+                      std::string body = data ? std::string(static_cast<const char *>(data.bytes), data.length)
+                                              : std::string();
+                      std::string why = failure ? std::string(failure.localizedDescription.UTF8String) : std::string();
+                      if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
+                          const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
+                          if (status >= 400)
+                              why = "HTTP " + std::to_string(status);
+                      }
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          if (const auto source = weak.lock()) {
+                              source->deliver(feedUrl, why.empty(), body, why, wallSeconds());
+                              log("cell %d: feed %s: %s (%zu stories in the cell)", cellId, feedUrl.c_str(),
+                                  why.empty() ? "fetched" : why.c_str(), source->items().size());
+                          }
+                      });
+                  }];
+            [task resume];
         }
     }
 }
@@ -626,12 +698,46 @@ static NSColor *toNSColor(ww::ui::Color c)
     return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:1.0];
 }
 
+// Big text (DrawCommand::size): the monospaced system font, made once per size.
+static NSFont *fontForSize(int size)
+{
+    static std::map<int, NSFont *> fonts;
+    if (const auto it = fonts.find(size); it != fonts.end())
+        return it->second;
+    NSFont *font = [NSFont monospacedSystemFontOfSize:std::max(6.0, size * 0.8) weight:NSFontWeightRegular];
+    fonts[size] = font;
+    return font;
+}
+
+// What the core lays big text out with: the real size of that font.
+static ww::ui::FontMetrics macMeasure(int size)
+{
+    static std::map<int, ww::ui::FontMetrics> cache;
+    if (const auto it = cache.find(size); it != cache.end())
+        return it->second;
+    NSFont *font = fontForSize(size);
+    ww::ui::FontMetrics m;
+    m.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : font}].width));
+    m.lineHeight = static_cast<int>(std::ceil(font.ascender - font.descender + font.leading));
+    return cache[size] = m;
+}
+
 // Paints a core DisplayList into the current (flipped) view.
 static void paint(const ww::ui::DisplayList &list, NSFont *font)
 {
+    bool clipped = false;
     for (const auto &cmd : list.commands()) {
         const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
         switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Clip:
+            if (clipped)
+                [NSGraphicsContext restoreGraphicsState];
+            clipped = cmd.rect.width > 0 && cmd.rect.height > 0;
+            if (clipped) {
+                [NSGraphicsContext saveGraphicsState];
+                NSRectClip(r);
+            }
+            break;
         case ww::ui::DrawCommand::Kind::Fill:
             [toNSColor(cmd.color) setFill];
             NSRectFill(r);
@@ -644,12 +750,15 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             NSString *text = [NSString stringWithUTF8String:cmd.text.c_str()];
             if (!text)
                 break;
-            NSDictionary *attrs = @{NSFontAttributeName : font, NSForegroundColorAttributeName : toNSColor(cmd.color)};
+            NSDictionary *attrs = @{NSFontAttributeName : cmd.size > 0 ? fontForSize(cmd.size) : font,
+                                    NSForegroundColorAttributeName : toNSColor(cmd.color)};
             [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
             break;
         }
         }
     }
+    if (clipped)
+        [NSGraphicsContext restoreGraphicsState];
 }
 
 // ---- wall backdrop ---------------------------------------------------------
@@ -714,6 +823,10 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
                                 metrics);
             continue;
         }
+        if (const WallCell *wc = findCell(id); wc && wc->ticker) {
+            ww::ui::renderTicker(&list, r, wc->ticker->items(), wc->ticker->status(), wallSeconds(), macMeasure);
+            continue;
+        }
         if (!app && wallLogo)
             continue; // only the logo, drawn below
         list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
@@ -737,7 +850,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
             const WallCell *wc = findCell(layoutCells[i].id);
-            if (profile.appForCell(layoutCells[i].id) || (wc && wc->clock))
+            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->ticker)))
                 continue;
             const ww::Rect r = rects[i];
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
@@ -1185,14 +1298,37 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                                                 selector:@selector(tick:)
                                                 userInfo:nil
                                                  repeats:YES];
+    // News cells move: a ticker scrolls, a carousel slides. Redraw just those
+    // cells, about 30 times a second while they move.
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 30
+                                     target:self
+                                   selector:@selector(animateTickers:)
+                                   userInfo:nil
+                                    repeats:YES];
     if (selfTest)
         [self runSelfTest];
+}
+
+- (void)animateTickers:(NSTimer *)timer
+{
+    (void)timer;
+    const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
+                        static_cast<int>(self.wallView.bounds.size.height)};
+    const double now = wallSeconds();
+    for (const auto &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        const ww::Rect r = profile.layout.cellRect(cell.id, area);
+        if (ww::ui::tickerAnimating(r, cell.ticker->items().size(), now))
+            [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+    }
 }
 
 - (void)tick:(NSTimer *)timer
 {
     (void)timer;
     reapChildren();
+    fetchFeeds();
     supervisor->tick(Clock::now());
     placeWindows();
     [self readControl];
@@ -1426,6 +1562,11 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
     std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
     for (const auto &cell : cells) {
+        if (cell.ticker)
+            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
+                         quoteFree(cell.ticker->status()).c_str());
+    }
+    for (const auto &cell : cells) {
         const std::string extra = " pid=" + std::to_string(cell.pid) + (cell.placed ? " placed=1" : " placed=0");
         std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
     }
@@ -1590,6 +1731,42 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         check(bright > 50, "the clock cell shows its digits");
         backend.requestStop(2);
         check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
+    }
+    // News: a local feed (file://) in cell 1, the tall one, shown as a carousel.
+    {
+        const std::string feedPath = profilePath + ".feed.xml";
+        FILE *feed = std::fopen(feedPath.c_str(), "w");
+        std::fputs("<rss><channel><title>Test</title><item><title>First story</title>"
+                   "<description>Something happened.</description></item>"
+                   "<item><title>Second story</title></item></channel></rss>",
+                   feed);
+        std::fclose(feed);
+        std::string error;
+        const bool started = backend.start(1, {"wonderwall:rss", "file://" + feedPath}, &error);
+        WallCell *cell = findCell(1);
+        fetchFeeds();
+        check(started && cell && cell->ticker && cell->ticker->items().size() == 2, "a news cell reads its feed");
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *newsOut = std::getenv("WW_SELFTEST_NEWS_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:newsOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            1, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int bright = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                bright += px && px.greenComponent > 0.7 ? 1 : 0;
+            }
+        check(bright > 100, "the news cell shows the story");
+        backend.requestStop(1);
+        check(cell && !cell->ticker && cell->builtinExited, "stopping a news cell reports an exit");
+        std::remove(feedPath.c_str());
     }
     // STOY: television static, not a black screen.
     {

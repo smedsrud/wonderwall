@@ -1,6 +1,9 @@
 #include "core/log/log_file.h"
 
 #include <ctime>
+#ifdef _WIN32
+#include <share.h>
+#endif
 #include <system_error>
 
 namespace ww {
@@ -9,8 +12,7 @@ namespace {
 std::FILE *openAppend(const std::filesystem::path &path)
 {
 #ifdef _WIN32
-    std::FILE *file = nullptr;
-    return _wfopen_s(&file, path.c_str(), L"ab") == 0 ? file : nullptr;
+    return _wfsopen(path.c_str(), L"ab", _SH_DENYNO); // others may read it while we write
 #else
     return std::fopen(path.c_str(), "ab");
 #endif

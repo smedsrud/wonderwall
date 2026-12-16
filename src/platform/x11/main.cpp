@@ -1490,6 +1490,7 @@ int main(int argc, char **argv)
             XNextEvent(dpy, &event);
             handleEvent(event);
         }
+        reapChildren(); // built-in apps (the clock) report their stop without a signal
         runTimers();
     }
 
