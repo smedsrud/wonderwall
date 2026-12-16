@@ -70,7 +70,7 @@ struct Command
     Kind kind = Kind::Invalid;
     int cell = 0;
     Toggle toggle = Toggle::Flip;
-    std::string style; // scramble: "static", "v1" .. "v9"; empty = as before
+    std::string style; // scramble: "static", "v1" .. "v4"; empty = as before
     bool cells = false; // scramble: only the cells marked to be scrambled
     std::string error;
 };

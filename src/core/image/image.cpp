@@ -578,7 +578,7 @@ bool parseStoyStyle(const std::string &name, StoyStyle *out)
 
 const char *stoyStyleName(StoyStyle style)
 {
-    static const char *const names[] = {"static", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"};
+    static const char *const names[] = {"static", "v1", "v2", "v3", "v4"};
     const int n = static_cast<int>(style);
     return n >= 0 && n <= kMaxStoyLook ? names[n] : "static";
 }

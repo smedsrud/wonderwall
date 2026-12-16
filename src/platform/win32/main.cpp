@@ -66,7 +66,7 @@ constexpr UINT_PTR kTimerTick = 1;
 constexpr int kHotkeyF10 = 1;
 constexpr int kHotkeyF9 = 2;
 constexpr int kHotkeyCells = 3;               // Shift+F9: only the cells marked in Admin View
-constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9, from the keyboard hook
+constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9 (0 .. 4 are looks), from the keyboard hook
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
@@ -276,7 +276,7 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
             return CallNextHookEx(nullptr, code, wparam, lparam); // for Shift+F9
         const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
         if (down && vk >= '0' && vk <= '9')
-            PostMessageW(controlWindow, kMsgLook, vk - '0', 0); // 0 .. 9 pick the look
+            PostMessageW(controlWindow, kMsgLook, vk - '0', 0); // 0 .. 4 pick the look (5 .. 9: nothing)
         else if (down && vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
             PostMessageW(controlWindow, kMsgLook, vk - VK_NUMPAD0, 0);
         if (vk != VK_F9 && vk != VK_F10)
@@ -1291,7 +1291,7 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case kMsgLook:
-        if (stoyOn && !stoyCells) {
+        if (stoyOn && !stoyCells && wparam <= static_cast<WPARAM>(ww::image::kMaxStoyLook)) {
             stoyStyle = static_cast<ww::image::StoyStyle>(wparam);
             setStoy(true);
         }

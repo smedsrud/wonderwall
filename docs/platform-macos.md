@@ -56,7 +56,7 @@ Admin View saves over the profile.
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
-| Scramble (privacy mask) | **F9** or **Ctrl+Option+Cmd+9** (whole screen; then 0 .. 9 pick the look, 4 is the text crawl), **Shift+F9** (only the cells marked in Admin View); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on"` or `"scramble on cells"` |
+| Scramble (privacy mask) | **F9** or **Ctrl+Option+Cmd+9** (whole screen; then 0 .. 4 pick the look: 0 static, 1 .. 3 the pictures, 4 the text crawl), **Shift+F9** (only the cells marked in Admin View); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on"` or `"scramble on cells"` |
 | **Get out of scramble / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also during scramble |
 
 F9/F10 are global hotkeys; on a MacBook they need the fn key unless *Use F1,

@@ -77,6 +77,21 @@ void LogFile::rotate()
     old += ".1";
     std::filesystem::remove(old, ec); // rename does not replace on Windows
     std::filesystem::rename(path_, old, ec);
+    if (ec) {
+        // Windows: someone has the log open (a viewer, tail). Keep a copy, then
+        // start the file again, so it never grows without limit.
+        std::error_code copyError;
+        std::filesystem::copy_file(path_, old, std::filesystem::copy_options::overwrite_existing, copyError);
+#ifdef _WIN32
+        file_ = _wfsopen(path_.c_str(), L"wb", _SH_DENYNO);
+#else
+        file_ = std::fopen(path_.c_str(), "wb");
+#endif
+        if (file_) {
+            std::fclose(file_);
+            file_ = nullptr;
+        }
+    }
     file_ = openAppend(path_);
     size_ = 0;
 }

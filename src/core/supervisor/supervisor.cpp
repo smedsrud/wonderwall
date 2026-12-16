@@ -61,9 +61,9 @@ Command parseCommand(const std::string &line)
         return command;
     }
     if (verb == "scramble" || verb == "stoy") { // "stoy" is the old name
-        // scramble on [LOOK] [cells]: LOOK static or v1 .. v9; cells: only the
+        // scramble on [LOOK] [cells]: LOOK static or v1 .. v4; cells: only the
         // cells marked to be scrambled, the rest of the screen stays visible.
-        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v9] [cells]";
+        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v4] [cells]";
         if (words.size() < 2 || words.size() > 4)
             return error(usage);
         if (words[1] == "on") command.toggle = Command::Toggle::On;
@@ -72,7 +72,7 @@ Command parseCommand(const std::string &line)
         else return error(usage);
         for (std::size_t i = 2; i < words.size(); ++i) {
             const std::string &w = words[i];
-            const bool look = w == "static" || (w.size() == 2 && w[0] == 'v' && w[1] >= '1' && w[1] <= '9');
+            const bool look = w == "static" || (w.size() == 2 && w[0] == 'v' && w[1] >= '1' && w[1] <= '4'); // v1 .. v4, as image::kMaxStoyLook
             if (words[1] == "off" || (look && !command.style.empty()) || (w == "cells" && command.cells) || (!look && w != "cells"))
                 return error(usage);
             if (look)

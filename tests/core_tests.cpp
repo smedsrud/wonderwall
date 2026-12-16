@@ -537,7 +537,8 @@ void testCommandParser()
     {
         const Command c = parseCommand("scramble on v2 cells");
         require(c.kind == Command::Kind::Stoy && c.style == "v2" && c.cells && parseCommand("scramble on cells").cells &&
-                    !parseCommand("scramble on").cells && parseCommand("scramble on v9").style == "v9",
+                    !parseCommand("scramble on").cells && parseCommand("scramble on v4").style == "v4" &&
+                    parseCommand("scramble on v5").kind == Command::Kind::Invalid,
                 "scramble on [LOOK] [cells]");
         require(parseCommand("scramble on cells cells").kind == Command::Kind::Invalid &&
                     parseCommand("scramble off cells").kind == Command::Kind::Invalid &&
@@ -1188,12 +1189,12 @@ void testImageScaleAndNoise()
                     image::stoyPicture(image::StoyStyle::V2, 300, 100, 5, "not a png") == image::crackedGlass(300, 100, 5),
                 "stoy v1..v3: without a usable file a built-in broken screen, never the apps");
         {
-            image::StoyStyle v4{}, v5{};
+            image::StoyStyle v4{}, v5 = image::StoyStyle::V1;
             require(image::parseStoyStyle("v4", &v4) && v4 == image::StoyStyle::Crawl &&
                         std::string(image::stoyStyleName(v4)) == "v4" && image::stoyFileName(v4) == "scramble-v4.txt" &&
-                        image::parseStoyStyle("v5", &v5) && image::stoyFileName(v5) == "scramble-v5.png" &&
+                        !image::parseStoyStyle("v5", &v5) && v5 == image::StoyStyle::V1 &&
                         !image::parseStoyStyle("v0", &v4),
-                    "scramble: v4 is the crawl (scramble-v4.txt); v5 .. v9 are pictures");
+                    "scramble: v4 is the crawl (scramble-v4.txt); there is no v5");
             const auto lines = image::crawlLines("  Title \r\n\r\none two\nthree\n\n\n");
             require(lines == std::vector<std::string>{"Title", "", "one two three"},
                     "crawl: paragraphs split on empty lines, lines in a paragraph joined");
@@ -1289,11 +1290,13 @@ void testLogFile()
         LogFile log;
         require(log.open(path, 100), "log: opens");
         log.write("first line");
-        std::ifstream in(path);
-        std::string line;
-        std::getline(in, line);
-        require(line.size() == 21 + 10 && line.substr(20) == " first line" && line[10] == 'T',
-                "log: lines are flushed with a timestamp");
+        {
+            std::ifstream in(path);
+            std::string line;
+            std::getline(in, line);
+            require(line.size() == 21 + 10 && line.substr(20) == " first line" && line[10] == 'T',
+                    "log: lines are flushed with a timestamp");
+        }
         for (int i = 0; i < 10; ++i)
             log.write("line number " + std::to_string(i));
     }

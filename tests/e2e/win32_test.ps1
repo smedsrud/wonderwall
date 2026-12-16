@@ -140,6 +140,12 @@ try {
     Probe type 'secret' | Out-Null
     Start-Sleep -Milliseconds 500
     if ([int](Probe count '*cell2') -eq [int]$before -and [int](Probe count '*cell') -eq 0) { Pass 'typing while STOY is on never reaches the hidden apps' } else { Fail 'typing while STOY is on never reaches the hidden apps' }
+    Probe key 4 | Out-Null
+    if (Wait-For 'scramble v4' { (Get-Content $status) -contains 'scramble on v4' }) { Pass 'the key 4 shows the text crawl while scrambled' } else { Fail "the key 4 shows the text crawl while scrambled (status: $((Get-Content $status) -match '^scramble'))" }
+    if ((Probe top) -eq 'WonderWall scramble') { Pass 'the crawl stays on top' } else { Fail "the crawl stays on top (top: $(Probe top))" }
+    Probe key 7 | Out-Null
+    Probe key 0 | Out-Null
+    if (Wait-For 'scramble static' { (Get-Content $status) -contains 'scramble on static' }) { Pass 'the key 0 is TV static again; 7 does nothing' } else { Fail 'the key 0 is TV static again' }
     Probe key F10 | Out-Null
     if (Wait-For 'STOY hidden' { (Probe top) -ne 'WonderWall scramble' -and (Get-Content $status) -contains 'scramble off' }) { Pass 'F10 removes STOY (recovery path)' } else { Fail 'F10 removes STOY (recovery path)' }
     if (Wait-For 'admin open' { (Get-Content $status) -contains 'admin open' }) { Pass 'F10 opens Admin View' } else { Fail 'F10 opens Admin View' }

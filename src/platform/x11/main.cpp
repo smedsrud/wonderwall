@@ -1714,13 +1714,13 @@ void handleEvent(XEvent &event)
             openAdmin("F10");
         } else if (sym == XK_F9) {
             scrambleKey((event.xkey.state & ShiftMask) != 0); // Shift: only the marked cells
-        } else if (stoyOn && !stoyCells) { // the keyboard is WonderWall's now: 0 .. 9 pick the look
+        } else if (stoyOn && !stoyCells) { // the keyboard is WonderWall's now: 0 .. 4 pick the look
             int n = -1;
             if (sym >= XK_0 && sym <= XK_9)
                 n = static_cast<int>(sym - XK_0);
             else if (const KeySym pad = XLookupKeysym(&event.xkey, 1); pad >= XK_KP_0 && pad <= XK_KP_9)
                 n = static_cast<int>(pad - XK_KP_0);
-            if (n >= 0) {
+            if (n >= 0 && n <= ww::image::kMaxStoyLook) { // 5 .. 9: nothing
                 stoyStyle = static_cast<ww::image::StoyStyle>(n);
                 setStoy(true);
             }
@@ -1735,7 +1735,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v9] [cells], quit)\n"
+                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells], quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }

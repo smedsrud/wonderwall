@@ -926,12 +926,12 @@ static void scrambleKey(bool cells)
     [appDelegate setStoy:YES];
 }
 
-// While the whole screen is scrambled: 0 is TV static, 1 .. 9 the looks v1 .. v9.
+// While the whole screen is scrambled: 0 is TV static, 1 .. 4 the looks v1 .. v4.
 static bool scrambleLookKey(unsigned short keyCode)
 {
     static const unsigned short digits[] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25}; // the keys 0 .. 9
     static const unsigned short keypad[] = {82, 83, 84, 85, 86, 87, 88, 89, 91, 92};
-    for (int n = 0; n <= 9; ++n) {
+    for (int n = 0; n <= ww::image::kMaxStoyLook; ++n) { // 5 .. 9: nothing
         if (keyCode == digits[n] || keyCode == keypad[n]) {
             stoyStyle = static_cast<ww::image::StoyStyle>(n);
             [appDelegate setStoy:YES];
@@ -957,7 +957,7 @@ static bool scrambleLookKey(unsigned short keyCode)
     else if (event.keyCode == 101 || (event.keyCode == 25 && (mods & chord) == chord))
         scrambleKey((mods & NSEventModifierFlagShift) != 0); // F9 or Ctrl+Option+Cmd+9 (with Shift: the marked cells)
     else if ((mods & chord) == 0)
-        scrambleLookKey(event.keyCode); // 0 .. 9: another look
+        scrambleLookKey(event.keyCode); // 0 .. 4: another look
 }
 
 @end
@@ -1300,7 +1300,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     RegisterEventHotKey(kVK_F9, shiftKey, EventHotKeyID{signature, kHotKeyCells}, GetApplicationEventTarget(), 0, &ref);
     RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey | shiftKey, EventHotKeyID{signature, kHotKeyCellsChord},
                         GetApplicationEventTarget(), 0, &ref);
-    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the screen (with Shift: the marked cells), 0 .. 9 then pick the look");
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the screen (with Shift: the marked cells), 0 .. 4 then pick the look");
 }
 
 - (void)buildMenu
@@ -2109,7 +2109,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
-                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v9] [cells], quit)\n"
+                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells], quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }

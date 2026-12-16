@@ -163,6 +163,12 @@ top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
 wait "$POPUP_PID" 2>/dev/null || true
 "$WORK/x11_stoy_probe" grabbed && pass "keyboard is held by WonderWall while STOY is on (keys never reach hidden apps)" \
     || fail "keyboard is held by WonderWall while STOY is on"
+xdotool key 4
+wait_for "scramble v4" grep -q "^scramble on v4" "$STATUS" && pass "the key 4 shows the text crawl while scrambled" || fail "the key 4 shows the text crawl while scrambled"
+sleep 0.5
+is_viewable "WonderWall scramble" && pass "the crawl covers the screen" || fail "the crawl covers the screen"
+xdotool key 7 0
+wait_for "scramble static" grep -q "^scramble on static" "$STATUS" && pass "the key 0 is TV static again; 7 does nothing" || fail "the key 0 is TV static again"
 xdotool key F10
 wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall scramble' | grep -q IsViewable" \
     && pass "F10 removes STOY (recovery path)" || fail "F10 removes STOY (recovery path)"

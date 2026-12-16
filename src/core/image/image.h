@@ -40,12 +40,12 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 // them in turn at random offsets makes the screen flicker like static.
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
-// Scramble looks: TV static (the default); v1 .. v3 and v5 .. v9: the
-// operator's own pictures scramble-v1.png ... next to the profile; v4: a text
+// Scramble looks: TV static (the default); v1 .. v3: the operator's own
+// pictures scramble-v1.png .. scramble-v3.png next to the profile; v4: a text
 // crawl (scramble-v4.txt).
-enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3, Crawl = 4 }; // v5..v9: StoyStyle(5..9)
-inline constexpr int kMaxStoyLook = 9;
-// "static", "v1" .. "v9"; false for anything else.
+enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3, Crawl = 4 };
+inline constexpr int kMaxStoyLook = 4;
+// "static", "v1" .. "v4"; false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
 const char *stoyStyleName(StoyStyle style);
 // The file of a look: "scramble-v1.png" ..., "scramble-v4.txt" for the crawl
