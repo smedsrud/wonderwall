@@ -544,6 +544,31 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 static WonderWallDelegate *appDelegate = nil;
 static std::unique_ptr<ww::AdminView> adminView;
 
+// The STOY mask. Borderless windows cannot take keyboard focus by default;
+// this one can, so the way out works even if the global hotkeys do not
+// (another app may own F10, or macOS may refuse the hotkey).
+@interface StoyWindow : NSWindow
+@end
+
+@implementation StoyWindow
+
+- (BOOL)canBecomeKeyWindow
+{
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    const NSEventModifierFlags chord = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    if (event.keyCode == 109 || (event.keyCode == 29 && (mods & chord) == chord))
+        [appDelegate openAdmin:"key in STOY"]; // F10 or Ctrl+Option+Cmd+0: also turns STOY off
+    else if (event.keyCode == 101)
+        [appDelegate setStoy:NO]; // F9
+}
+
+@end
+
 @implementation AdminViewWidget
 
 - (BOOL)isFlipped
@@ -754,7 +779,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     self.wallWindow.contentView = self.wallView;
     [self.wallWindow orderFrontRegardless];
 
-    self.stoyWindow = [[NSWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
+    self.stoyWindow = [[StoyWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -867,9 +892,12 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 - (void)setStoy:(BOOL)on
 {
     stoyOn = on;
-    if (on)
+    if (on) {
+        // Take the keyboard as well, so F10/Esc reach the mask directly.
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.stoyWindow makeKeyAndOrderFront:nil];
         [self.stoyWindow orderFrontRegardless];
-    else
+    } else
         [self.stoyWindow orderOut:nil];
     log("STOY %s", on ? "on" : "off");
 }
