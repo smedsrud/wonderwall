@@ -17,6 +17,7 @@ Browsers, DPI scaling and multiple monitors are still to be tested.
 | Extra windows and dialogs | Centered and clamped inside the owning cell |
 | STOY / F10 | Topmost no-activate window re-raised on every foreground change; `RegisterHotKey` |
 | Control | `wonderwall --send "stop 2"` (WM_COPYDATA); atomically written status file |
+| Broken profile | Never a black screen: falls back to the last profile that loaded (`<profile>.last-good`), else a safe default (one empty cell); the status file's first line says `profile last-good` / `profile default` and why |
 
 Layout and apps come from a WonderWall profile (`--profile`). Each app is an
 argv list; the core turns it into a correctly quoted Windows command line.

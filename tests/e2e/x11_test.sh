@@ -93,15 +93,23 @@ cat > "$WORK/profile.json" <<PROFILE
 }
 PROFILE
 
-echo "--- profile validation"
+echo "--- invalid profile: safe default, never a black screen"
 printf '{"version":1,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]},"apps":[{"cell":7,"command":["xterm"]}]}' > "$WORK/bad.json"
-if "$SPIKE" --profile "$WORK/bad.json" 2> "$WORK/bad.log"; then
-    fail "invalid profile is rejected"
-elif grep -q "does not exist" "$WORK/bad.log" && ! pgrep -x xterm >/dev/null; then
-    pass "invalid profile is rejected with a clear error and nothing is started"
+"$SPIKE" --profile "$WORK/bad.json" --control "$CONTROL" 2> "$WORK/bad.log" &
+BAD_PID=$!
+if wait_for "default profile" grep -q '^profile default error=.*does not exist' "$STATUS"; then
+    pass "invalid profile falls back to the safe default and says why"
 else
-    fail "invalid profile is rejected with a clear error ($(cat "$WORK/bad.log"))"
+    fail "invalid profile falls back to the safe default ($(cat "$STATUS" 2>/dev/null))"
 fi
+sleep 0.5
+pgrep -x xterm >/dev/null && fail "safe default starts no applications" || pass "safe default starts no applications"
+kill -0 "$BAD_PID" 2>/dev/null && pass "WonderWall keeps running with a broken profile" || fail "WonderWall keeps running with a broken profile"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $BAD_PID"
+[[ -e "$WORK/bad.json.last-good" ]] && fail "a broken profile is never stored as last-good" \
+    || pass "a broken profile is never stored as last-good"
+rm -f "$STATUS"
 
 "$SPIKE" --profile "$WORK/profile.json" --control "$CONTROL" 2> "$WORK/spike.log" &
 SPIKE_PID=$!
@@ -188,6 +196,27 @@ echo quit > "$CONTROL"
 wait_for "spike exit" bash -c "! kill -0 $SPIKE_PID"
 remaining=$(pgrep -c xterm || true)
 (( remaining == 0 )) && pass "shutdown stops all applications" || fail "shutdown stops all applications ($remaining left)"
+
+echo "--- broken profile falls back to last-good"
+if cmp -s "$WORK/profile.json" "$WORK/profile.json.last-good"; then
+    pass "a profile that loads is kept as last-good"
+else
+    fail "a profile that loads is kept as last-good"
+fi
+echo '{"version": 1, "layout": {' > "$WORK/profile.json"   # truncated, like a bad edit
+rm -f "$STATUS"
+"$SPIKE" --profile "$WORK/profile.json" --control "$CONTROL" 2> "$WORK/lastgood.log" &
+LG_PID=$!
+wait_for "last-good in status" grep -q '^profile last-good error=.*JSON error' "$STATUS" \
+    && pass "broken profile falls back to last-good and says why" \
+    || fail "broken profile falls back to last-good ($(head -1 "$STATUS" 2>/dev/null))"
+wait_for "cell1 from last-good" is_viewable cell1 && sleep 0.3
+expect_geometry cell1 "0 0 640 800" "last-good layout and apps are restored"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $LG_PID"
+grep -q '"layout": {$' "$WORK/profile.json" && pass "the broken file is left for the operator, not overwritten" \
+    || fail "the broken file is left for the operator"
+rm -f "$STATUS"
 
 echo "--- missing program"
 cat > "$WORK/missing.json" <<PROFILE

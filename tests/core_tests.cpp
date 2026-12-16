@@ -3,6 +3,7 @@
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
+#include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 
 #include <chrono>
@@ -483,6 +484,83 @@ void testCommandParser()
 }
 }
 
+struct MemoryFs : FileSystem
+{
+    std::map<std::string, std::string> files;
+    bool failWrites = false;
+    int writes = 0;
+    bool read(const std::string &path, std::string *content, std::string *error) override
+    {
+        const auto it = files.find(path);
+        if (it == files.end()) {
+            *error = "file not found";
+            return false;
+        }
+        *content = it->second;
+        return true;
+    }
+    bool writeAtomic(const std::string &path, const std::string &content, std::string *error) override
+    {
+        ++writes;
+        if (failWrites) {
+            *error = "disk full";
+            return false;
+        }
+        files[path] = content;
+        return true;
+    }
+};
+
+void testProfileStore()
+{
+    std::string error;
+    MemoryFs fs;
+    Profile good;
+    good.layout = LayoutModel::standardThreeCell();
+    good.apps = {{1, "A", {"a"}}};
+
+    LoadedProfile none = loadProfile(fs, "/p.json");
+    require(none.source == ProfileSource::Default && none.needsAdmin(), "missing profile gives the safe default");
+    require(none.profile.layout.cells().size() == 1 && none.profile.apps.empty(),
+            "safe default is one empty cell that starts nothing");
+    require(none.problems.size() == 2, "both missing files are reported");
+
+    require(saveProfile(fs, "/p.json", good, &error), "valid profile saves");
+    require(fs.files.count("/p.json.last-good"), "saving also writes the last-good copy");
+    LoadedProfile loaded = loadProfile(fs, "/p.json");
+    require(loaded.source == ProfileSource::Profile && !loaded.needsAdmin(), "saved profile loads");
+    require(loaded.profile.toJson() == good.toJson(), "loaded profile equals the saved one");
+    const int writesBefore = fs.writes;
+    loadProfile(fs, "/p.json");
+    require(fs.writes == writesBefore, "unchanged profile does not rewrite last-good");
+
+    fs.files["/p.json"] = "{ broken";
+    LoadedProfile fallback = loadProfile(fs, "/p.json");
+    require(fallback.source == ProfileSource::LastGood, "broken profile falls back to last-good");
+    require(fallback.profile.toJson() == good.toJson(), "last-good has the working layout and apps");
+    require(fallback.problems.size() == 1 && fallback.problems[0].find("JSON error") != std::string::npos,
+            "the reason is reported");
+    require(fs.files["/p.json"] == "{ broken", "a broken profile is left for the operator, not overwritten");
+
+    fs.files["/p.json.last-good"] = "also broken";
+    require(loadProfile(fs, "/p.json").source == ProfileSource::Default, "both broken gives the default");
+
+    Profile invalid = good;
+    invalid.apps.push_back({9, "", {"x"}});
+    const std::string before = fs.files["/p.json"];
+    require(!saveProfile(fs, "/p.json", invalid, &error), "invalid profile is not saved");
+    require(fs.files["/p.json"] == before, "file untouched after a refused save");
+
+    fs.failWrites = true;
+    require(!saveProfile(fs, "/p.json", good, &error) && error == "disk full", "write errors are reported");
+    fs.failWrites = false;
+    fs.files["/q.json"] = good.toJson();
+    fs.failWrites = true;
+    LoadedProfile stillLoads = loadProfile(fs, "/q.json");
+    require(stillLoads.source == ProfileSource::Profile && !stillLoads.problems.empty(),
+            "a profile still loads when last-good cannot be updated, with a warning");
+}
+
 int main()
 {
     testBasicEditing();
@@ -500,6 +578,7 @@ int main()
     testSupervisorCrashLoopAndStableReset();
     testSupervisorStartFailureAndNoRestart();
     testCommandParser();
+    testProfileStore();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

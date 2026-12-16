@@ -75,14 +75,20 @@ New-Profile $profilePath @(
     [ordered]@{ cell = 3; name = 'Launcher'; command = @('cmd.exe', '/c', $launcher) }
 )
 
-Write-Host '--- profile validation'
+Write-Host '--- invalid profile: safe default, never a black screen'
 $bad = Join-Path $work 'bad.json'
 [IO.File]::WriteAllText($bad, '{"version":1,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]},"apps":[{"cell":7,"command":["notepad.exe"]}]}')
-$badLog = Join-Path $work 'bad.log'
-$badProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -Wait -RedirectStandardError $badLog -ArgumentList @('--profile', "`"$bad`"")
-if ($badProc.ExitCode -ne 0 -and (Get-Content $badLog -Raw) -match 'does not exist' -and -not (Get-Process notepad -ErrorAction SilentlyContinue)) {
-    Pass 'invalid profile is rejected with a clear error and nothing is started'
-} else { Fail "invalid profile is rejected (exit $($badProc.ExitCode): $(Get-Content $badLog -Raw))" }
+$badStatus = Join-Path $work 'bad-status.txt'
+$badProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'bad.log') -ArgumentList @('--profile', "`"$bad`"", '--status', "`"$badStatus`"")
+if (Wait-For 'default profile' { (Get-Content $badStatus -ErrorAction SilentlyContinue) -match '^profile default error=.*does not exist' }) {
+    Pass 'invalid profile falls back to the safe default and says why'
+} else { Fail "invalid profile falls back to the safe default ($(Get-Content $badStatus -Raw -ErrorAction SilentlyContinue))" }
+Start-Sleep -Milliseconds 500
+if (-not (Get-Process notepad -ErrorAction SilentlyContinue)) { Pass 'safe default starts no applications' } else { Fail 'safe default starts no applications' }
+if (-not $badProc.HasExited) { Pass 'WonderWall keeps running with a broken profile' } else { Fail 'WonderWall keeps running with a broken profile' }
+& $Spike --send quit | Out-Null
+Wait-For 'bad exit' { $badProc.HasExited } | Out-Null
+if (-not (Test-Path "$bad.last-good")) { Pass 'a broken profile is never stored as last-good' } else { Fail 'a broken profile is never stored as last-good' }
 
 $log = Join-Path $work 'spike.log'
 $proc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError $log -ArgumentList @(
@@ -168,6 +174,18 @@ try {
         Stop-Process -Id $proc2.Id -Force
         if (Wait-For 'apps gone' { [int](Probe count 'cell1') -eq 0 }) { Pass 'KILL_ON_JOB_CLOSE: apps die with WonderWall' } else { Fail 'KILL_ON_JOB_CLOSE: apps die with WonderWall' }
     } else { Fail 'second spike instance starts' }
+
+    Write-Host '--- broken profile falls back to last-good'
+    if ((Get-Content $profilePath -Raw) -eq (Get-Content "$profilePath.last-good" -Raw)) { Pass 'a profile that loads is kept as last-good' } else { Fail 'a profile that loads is kept as last-good' }
+    [IO.File]::WriteAllText($profilePath, '{"version": 1, "layout": {')
+    $lgStatus = Join-Path $work 'lg-status.txt'
+    $lgProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'lg.log') -ArgumentList @('--profile', "`"$profilePath`"", '--status', "`"$lgStatus`"")
+    if (Wait-For 'last-good' { (Get-Content $lgStatus -ErrorAction SilentlyContinue) -match '^profile last-good error=.*JSON error' }) { Pass 'broken profile falls back to last-good and says why' }
+    else { Fail "broken profile falls back to last-good ($(Get-Content $lgStatus -Raw -ErrorAction SilentlyContinue))" }
+    if (Wait-For 'cell1 from last-good' { (Rect 'cell1') -ne 'none' }) { Start-Sleep -Milliseconds 600; Expect-Rect 'cell1' 1 'last-good layout and apps are restored' } else { Fail 'last-good layout and apps are restored' }
+    & $Spike --send quit | Out-Null
+    Wait-For 'lg exit' { $lgProc.HasExited } | Out-Null
+    if ((Get-Content $profilePath -Raw) -eq '{"version": 1, "layout": {') { Pass 'the broken file is left for the operator' } else { Fail 'the broken file is left for the operator' }
 
     Write-Host '--- missing program'
     $profile3 = Join-Path $work 'missing.json'

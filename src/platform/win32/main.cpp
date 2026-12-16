@@ -25,6 +25,7 @@
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/supervisor/supervisor.h"
+#include "platform/fs/native_file_system.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -55,6 +56,8 @@ struct Cell {
 };
 
 ww::Profile profile;
+ww::ProfileSource profileSource = ww::ProfileSource::Default;
+std::string profileProblem;
 std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
@@ -91,27 +94,6 @@ std::wstring widen(const std::string &utf8)
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
                         out.data(), length);
     return out;
-}
-
-bool loadProfile(const wchar_t *path)
-{
-    FILE *file = nullptr;
-    if (_wfopen_s(&file, path, L"rb") != 0 || !file) {
-        log(L"cannot read profile %ls", path);
-        return false;
-    }
-    std::string text;
-    char buffer[4096];
-    size_t n;
-    while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0 && text.size() < 2 * 1024 * 1024)
-        text.append(buffer, n);
-    std::fclose(file);
-    std::string error;
-    if (!ww::Profile::fromJson(text, &profile, &error)) {
-        log(L"invalid profile %ls: %ls", path, widen(error).c_str());
-        return false;
-    }
-    return true;
 }
 
 int cellOfProcess(DWORD pid)
@@ -406,6 +388,20 @@ void onJobMessage(DWORD message, ULONG_PTR key)
     supervisor->onExited(cell.id, ww::Clock::now());
 }
 
+void loadProfileOrFallback(const std::wstring &path)
+{
+    ww::NativeFileSystem fs;
+    ww::LoadedProfile loaded = ww::loadProfile(fs, narrow(path));
+    profile = std::move(loaded.profile);
+    profileSource = loaded.source;
+    for (const auto &problem : loaded.problems)
+        log(L"profile: %ls", widen(problem).c_str());
+    if (loaded.needsAdmin()) {
+        profileProblem = loaded.problems.empty() ? std::string() : loaded.problems.front();
+        log(L"profile: using %hs profile; Admin View is needed", ww::sourceName(loaded.source));
+    }
+}
+
 void writeStatus()
 {
     if (statusPath.empty())
@@ -414,6 +410,13 @@ void writeStatus()
     FILE *file = nullptr;
     if (_wfopen_s(&file, tmp.c_str(), L"w") != 0 || !file)
         return;
+    std::string problem = profileProblem;
+    for (char &c : problem) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
+                 problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
         char extra[64];
@@ -545,8 +548,9 @@ int wmain(int argc, wchar_t **argv)
         usage();
         return 2;
     }
-    if (!loadProfile(profilePath))
-        return 1;
+    // Never a black screen: a broken profile falls back to the last good one,
+    // or to a safe default, and the status says so.
+    loadProfileOrFallback(profilePath);
 
     // Physical pixels everywhere, so cell rectangles are exact on any DPI.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

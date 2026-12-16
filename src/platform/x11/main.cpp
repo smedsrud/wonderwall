@@ -12,6 +12,7 @@
 
 #include "core/profile/profile.h"
 #include "core/supervisor/supervisor.h"
+#include "platform/fs/native_file_system.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -49,6 +50,8 @@ using Clock = ww::Clock;
 struct Rect { int x, y, w, h; };
 
 ww::Profile profile;
+ww::ProfileSource profileSource = ww::ProfileSource::Default;
+std::string profileProblem;
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
@@ -502,6 +505,13 @@ void writeStatus()
     FILE *file = std::fopen(tmp.c_str(), "w");
     if (!file)
         return;
+    std::string problem = profileProblem;
+    for (char &c : problem) {
+        if (c == '"' || c == '\n')
+            c = ' ';
+    }
+    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
+                 problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
         char extra[64];
@@ -644,21 +654,18 @@ void usage()
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--control FIFO]\n");
 }
 
-bool loadProfile(const std::string &path)
+void loadProfileOrFallback(const std::string &path)
 {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        log("cannot read profile %s", path.c_str());
-        return false;
+    ww::NativeFileSystem fs;
+    ww::LoadedProfile loaded = ww::loadProfile(fs, path);
+    profile = std::move(loaded.profile);
+    profileSource = loaded.source;
+    for (const auto &problem : loaded.problems)
+        log("profile: %s", problem.c_str());
+    if (loaded.needsAdmin()) {
+        profileProblem = loaded.problems.empty() ? std::string() : loaded.problems.front();
+        log("profile: using %s profile; Admin View is needed", ww::sourceName(loaded.source));
     }
-    std::ostringstream text;
-    text << in.rdbuf();
-    std::string error;
-    if (!ww::Profile::fromJson(text.str(), &profile, &error)) {
-        log("invalid profile %s: %s", path.c_str(), error.c_str());
-        return false;
-    }
-    return true;
 }
 
 } // namespace
@@ -681,8 +688,9 @@ int main(int argc, char **argv)
         usage();
         return 2;
     }
-    if (!loadProfile(profilePath))
-        return 1;
+    // Never a black screen: a broken profile falls back to the last good one,
+    // or to a safe default, and the status says so.
+    loadProfileOrFallback(profilePath);
 
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {

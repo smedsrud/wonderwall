@@ -10,6 +10,9 @@ add_library(wonderwall_core STATIC
     process/command_line.cpp
     process/command_line.h
     supervisor/supervisor.cpp
+    storage/profile_store.cpp
+    storage/profile_store.h
+    supervisor/supervisor.cpp
     supervisor/supervisor.h
 )
 target_compile_features(wonderwall_core PUBLIC cxx_std_20)
