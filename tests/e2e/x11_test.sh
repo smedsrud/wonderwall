@@ -14,6 +14,13 @@ STATUS="$CONTROL.status"
 FAILURES=0
 
 cleanup() {
+    local code=$?
+    if (( code != 0 || FAILURES > 0 )); then
+        # The end of every WonderWall log and the last status, so a failure on CI can be read.
+        for f in "$WORK"/*.log "$WORK"/*/*.log "$STATUS"; do
+            [[ -f "$f" ]] && { echo "=== ${f#"$WORK"/}"; tail -n 40 "$f"; }
+        done
+    fi
     [[ -p "$CONTROL" ]] && echo quit > "$CONTROL" 2>/dev/null || true
     sleep 0.5
     kill "${SPIKE_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
@@ -41,7 +48,8 @@ wait_for() {
 }
 
 geometry() { # prints "x y w h" of the window with the given title
-    xwininfo -name "$1" | awk '
+    # A missing window is a failed check, not the end of the whole test (set -e).
+    { xwininfo -name "$1" || true; } | awk '
         /Absolute upper-left X/ {x=$NF} /Absolute upper-left Y/ {y=$NF}
         /Width:/ {w=$NF} /Height:/ {h=$NF} END {print x, y, w, h}'
 }
