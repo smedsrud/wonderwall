@@ -970,7 +970,7 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     }
 }
 
-- (void)makePicture // each time STOY turns on, so a replaced stoy-vN.png shows
+- (void)makePicture // each time STOY turns on, so a replaced scramble-vN.png shows
 {
     if (picture_)
         CGImageRelease(picture_);
@@ -1856,9 +1856,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                     coloured += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}) > 80 ? 1 : 0;
                     bright += p[0] > 180 && p[1] > 180 && p[2] > 180 ? 1 : 0;
                 }
-            const bool lcd = style == ww::image::StoyStyle::V1; // no stoy-vN.png here: the built-in pictures
+            const bool lcd = style == ww::image::StoyStyle::V1; // no scramble-vN.png here: the built-in pictures
             check(view.timer == nil && (lcd ? coloured > 200 : bright > 50),
-                  lcd ? "STOY v1 without stoy-v1.png shows a built-in broken LCD" : "STOY v2 without stoy-v2.png shows cracked glass");
+                  lcd ? "STOY v1 without scramble-v1.png shows a built-in broken LCD" : "STOY v2 without scramble-v2.png shows cracked glass");
             [self setStoy:NO];
         }
         stoyStyle = ww::image::StoyStyle::Static;

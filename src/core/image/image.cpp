@@ -834,7 +834,7 @@ std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed)
 
 std::string stoyFileName(StoyStyle style)
 {
-    return style == StoyStyle::Static ? std::string() : std::string("stoy-") + stoyStyleName(style) + ".png";
+    return style == StoyStyle::Static ? std::string() : std::string("scramble-") + stoyStyleName(style) + ".png";
 }
 
 std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png)

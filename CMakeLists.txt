@@ -98,7 +98,7 @@ elseif(NOT WONDERWALL_PLATFORM STREQUAL "none")
 endif()
 
 # The delivery: one folder with the program and everything it reads (profile,
-# app catalog, logo.png, stoy-v1..3.png, a start script). Copy it to a USB
+# app catalog, logo.png, scramble-v1..3.png, a start script). Copy it to a USB
 # stick or the target machine as it is:
 #   cmake --install build --prefix /Volumes/USB/WonderWall   (Windows: add --config Release)
 # The files come from package/common (all platforms) and package/<platform>.

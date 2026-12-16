@@ -71,6 +71,23 @@ void renderScrolling(DisplayList *out, const Rect &area, const std::vector<feed:
     }
 }
 
+// The biggest text size from `largest` down to `smallest` at which `text`
+// wraps into the room it has (lines of `width` pixels, `height` pixels high,
+// at most `maxLines`), so a story is shown whole rather than cut off.
+int fitSize(const std::string &text, int largest, int smallest, int width, int height, int maxLines, double spacing,
+            FontMeasure measure)
+{
+    int size = largest;
+    for (; size > smallest; size = std::max(smallest, size * 9 / 10)) {
+        const FontMetrics m = measure(size);
+        const int step = std::max(1, static_cast<int>(m.lineHeight * spacing));
+        const int room = std::min(maxLines, height / step);
+        if (room > 0 && static_cast<int>(wrapText(text, std::max(1, width / std::max(1, m.charWidth)), 1000).size()) <= room)
+            break;
+    }
+    return size;
+}
+
 // One story, laid out in `r` (already offset for the slide).
 void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMeasure measure, int bottomReserve)
 {
@@ -91,7 +108,10 @@ void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMe
         y += meta.lineHeight * 2;
     }
 
-    const int titleSize = clampInt(r.height / 9, 14, 88);
+    // The headline gets up to half the room, the summary what is left; both
+    // shrink until they fit (down to a readable minimum).
+    const int titleSize = fitSize(item.title, clampInt(std::min(r.height / 11, width / 18), 14, 64), 14, width,
+                                  (bottom - y) / 2, 3, 1.0, measure);
     const FontMetrics title = measure(titleSize);
     const int titleRoom = std::max(1, (bottom - y) / std::max(1, title.lineHeight));
     for (const auto &line : wrapText(item.title, std::max(1, width / std::max(1, title.charWidth)), std::min(3, titleRoom))) {
@@ -101,7 +121,8 @@ void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMe
     if (!item.title.empty())
         y += title.lineHeight / 2;
 
-    const int bodySize = clampInt(r.height / 20, 12, 44);
+    const int bodySize = fitSize(item.summary, clampInt(std::min(r.height / 24, width / 36), 12, 32), 12, width,
+                                 bottom - y, 1000, 1.25, measure);
     const FontMetrics body = measure(bodySize);
     const int bodyLines = (bottom - y) / std::max(1, body.lineHeight + body.lineHeight / 4);
     if (bodyLines > 0) {

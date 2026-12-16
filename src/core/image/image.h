@@ -41,12 +41,12 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
 // STOY looks: TV static (the default), or v1, v2, v3: the operator's own
-// pictures stoy-v1.png, stoy-v2.png, stoy-v3.png next to the profile.
+// pictures scramble-v1.png, scramble-v2.png, scramble-v3.png next to the profile.
 enum class StoyStyle { Static, V1, V2, V3 };
 // "static", "v1", "v2" or "v3"; false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
 const char *stoyStyleName(StoyStyle style);
-// The picture file of a look: "stoy-v1.png" ... (empty for static).
+// The picture file of a look: "scramble-v1.png" ... (empty for static).
 std::string stoyFileName(StoyStyle style);
 // The whole screen (w x h, B,G,R,255) for look v1..v3 from the PNG file's
 // bytes, scaled to cover the screen (cropped, never stretched). Without a

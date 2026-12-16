@@ -13,11 +13,11 @@ artifacts of a run are this folder.
 
 | Folder | What | Goes to |
 |---|---|---|
-| `common/` | `logo.png` (empty cells), `stoy-v1.png`, `stoy-v2.png`, `stoy-v3.png` (STOY looks, optional), `README.txt` | every platform |
+| `common/` | `logo.png` (empty cells), `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` (STOY looks, optional), `README.txt` | every platform |
 | `linux/` | `profile.json`, `settings.json` (Chromium), `start.sh` | Ubuntu |
 | `windows/` | `profile.json`, `settings.json` (Edge), `start.cmd` | Windows |
 | `macos/` | `profile.json`, `settings.json` (Chrome) | the development Mac |
 
 To change what is delivered, change the files here and build again: put your
 own pictures in `common/` with exactly those names (PNG). A missing
-`stoy-vN.png` gives a built-in broken screen; a missing `logo.png` plain cells.
+`scramble-vN.png` gives a built-in broken screen; a missing `logo.png` plain cells.

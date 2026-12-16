@@ -8,7 +8,7 @@ This folder is complete: the program and everything it reads.
   profile.json                  the layout and the app in every cell
   settings.json                 the app catalog (what Admin View offers)
   logo.png                      shown in cells without an app
-  stoy-v1.png .. stoy-v3.png    STOY pictures (optional; "stoy on v1")
+  scramble-v1.png .. scramble-v3.png    STOY pictures (optional; "stoy on v1")
   wonderwall.log                written while it runs
 
 Copy the whole folder to the machine (for example /opt/wonderwall or

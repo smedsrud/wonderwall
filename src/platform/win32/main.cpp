@@ -271,7 +271,7 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
 
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
-bool stoyReload = true; // set when STOY turns on: a replaced stoy-vN.png shows
+bool stoyReload = true; // set when STOY turns on: a replaced scramble-vN.png shows
 
 void setStoy(bool on)
 {
@@ -1218,7 +1218,7 @@ std::wstring logoPathFor(const std::wstring &profilePath);
 
 void paintStoy(HDC target, int w, int h)
 {
-    if (stoyStyle != ww::image::StoyStyle::Static) { // v1..v3: one still picture from stoy-vN.png
+    if (stoyStyle != ww::image::StoyStyle::Static) { // v1..v3: one still picture from scramble-vN.png
         static std::vector<std::uint8_t> picture;
         static int pw = 0, ph = 0;
         static ww::image::StoyStyle made = ww::image::StoyStyle::Static;

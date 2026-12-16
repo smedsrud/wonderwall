@@ -1,0 +1,1433 @@
+// Core tests: standard library only, run on every platform.
+#include "core/admin/admin_view.h"
+#include "core/admin/profile_edit.h"
+#include "core/cli/config_cli.h"
+#include "core/image/image.h"
+#include "core/json/json.h"
+#include "core/log/log_file.h"
+#include "core/layout/layout_model.h"
+#include "core/process/command_line.h"
+#include "core/profile/profile.h"
+#include "core/settings/settings.h"
+#include "core/storage/profile_store.h"
+#include "core/supervisor/supervisor.h"
+#include "core/feed/rss.h"
+#include "core/ui/clock.h"
+#include "core/ui/ticker.h"
+
+#include <chrono>
+#include <clocale>
+#include <map>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <string>
+#include <string_view>
+
+using namespace ww;
+
+namespace {
+int checks = 0;
+
+void require(bool condition, const char *message)
+{
+    ++checks;
+    if (!condition) {
+        std::fprintf(stderr, "FAILED: %s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+AppSpec cmdApp(int cell, const std::string &name, std::vector<std::string> command)
+{
+    AppSpec app;
+    app.cell = cell;
+    app.name = name;
+    app.command = std::move(command);
+    return app;
+}
+
+std::string profileWithCell(const char *cellJson)
+{
+    return std::string(R"({"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[)") +
+           cellJson + "]}";
+}
+
+const LayoutCell *findCell(const LayoutModel &model, int id)
+{
+    for (const auto &cell : model.cells()) {
+        if (cell.id == id)
+            return &cell;
+    }
+    return nullptr;
+}
+
+void testBasicEditing()
+{
+    std::string error;
+    LayoutModel model = LayoutModel::standardThreeCell();
+    require(model.validate(&error), "standard three-cell layout validates");
+    require(model.cells().size() == 3, "standard layout has three cells");
+
+    require(model.mergeCells(2, 3, &error), "adjacent right-hand cells merge");
+    require(model.cells().size() == 2, "merge reduces cell count");
+    require(model.validate(&error), "merged layout validates");
+
+    int mergedId = -1;
+    for (const auto &cell : model.cells()) {
+        if (cell.column == 1 && cell.columnSpan == 1 && cell.rowSpan == 2)
+            mergedId = cell.id;
+    }
+    require(mergedId > 0, "merged cell spans both rows");
+    require(model.splitCell(mergedId, Orientation::Vertical, &error), "merged cell splits vertically");
+    require(model.cells().size() == 3, "split restores three cells");
+
+    require(model.resizeColumnDivider(0, 2.0, 1.0, &error), "column divider resizes");
+    require(std::abs(model.columnWeights()[0] + model.columnWeights()[1] - 2.0) < 1e-9,
+            "divider preserves combined track weight");
+    require(model.resizeRowDivider(0, 1.0, 3.0, &error), "row divider resizes");
+
+    const std::string json = model.toJson();
+    LayoutModel restored;
+    require(LayoutModel::fromJson(json, &restored, &error), "JSON profile round trips");
+    require(restored.validate(&error), "restored layout validates");
+    require(restored.cells().size() == model.cells().size(), "round trip preserves cell count");
+
+    require(!LayoutModel::fromJson("{broken", &restored, &error),
+            "malformed JSON is rejected");
+    require(!model.mergeCells(1, 9999, &error), "unknown cell ID is rejected");
+}
+
+void testConstructorsAreValid()
+{
+    std::string error;
+    require(LayoutModel().validate(&error), "default model is a valid 1x1 grid");
+    LayoutModel tooSmall(0, 5);
+    require(tooSmall.validate(&error) && tooSmall.rows() == 1 && tooSmall.columns() == 5,
+            "invalid row count is clamped to 1");
+    LayoutModel tooLarge(1000, 1);
+    require(tooLarge.validate(&error) && tooLarge.rows() == LayoutModel::maxTracks(),
+            "oversized row count is clamped to the maximum");
+    LayoutModel empty;
+    require(LayoutModel::fromJson(empty.toJson(), &empty, &error),
+            "default model serializes to a loadable profile");
+}
+
+void testJsonRejectsOverflowAndFractions()
+{
+    std::string error;
+    LayoutModel model;
+    require(!LayoutModel::fromJson(profileWithCell(
+                R"({"id":1,"row":2147483647,"column":0,"rowSpan":1,"columnSpan":1})"),
+                &model, &error),
+            "row near INT_MAX is rejected without overflow");
+    require(!LayoutModel::fromJson(profileWithCell(
+                R"({"id":1,"row":0,"column":0,"rowSpan":2147483647,"columnSpan":1})"),
+                &model, &error),
+            "huge span is rejected");
+    require(!LayoutModel::fromJson(profileWithCell(
+                R"({"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1e300})"),
+                &model, &error),
+            "span outside int range is rejected");
+    require(!LayoutModel::fromJson(profileWithCell(
+                R"({"id":1,"row":0.7,"column":0,"rowSpan":1,"columnSpan":1})"),
+                &model, &error),
+            "fractional row is rejected instead of rounded to 0");
+    require(!LayoutModel::fromJson(profileWithCell(
+                R"({"id":1.5,"row":0,"column":0,"rowSpan":1,"columnSpan":1})"),
+                &model, &error),
+            "fractional ID is rejected");
+    require(!LayoutModel::fromJson(std::string(
+                R"({"version":1.5,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]})"),
+                &model, &error),
+            "fractional version is rejected");
+    require(!LayoutModel::fromJson(std::string(
+                R"({"version":1,"rowWeights":[0.00000001],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]})"),
+                &model, &error),
+            "track weight below the minimum is rejected");
+    require(LayoutModel::fromJson(profileWithCell(
+                R"({"id":1,"row":0,"column":0,"rowSpan":1.0,"columnSpan":1})"),
+                &model, &error),
+            "whole-number doubles such as 1.0 are accepted");
+}
+
+void testDividerKeepsMinimumTrackSize()
+{
+    std::string error;
+    LayoutModel model(1, 2);
+    require(model.resizeColumnDivider(0, 1e-12, 1.0, &error), "extreme drag is accepted");
+    require(model.columnWeights()[0] >= LayoutModel::minWeight(),
+            "dragged track is clamped to the minimum weight");
+    require(std::abs(model.columnWeights()[0] + model.columnWeights()[1] - 2.0) < 1e-9,
+            "clamped resize preserves combined weight");
+    require(model.resizeColumnDivider(0, 1.0, 1e-12, &error) &&
+                model.columnWeights()[1] >= LayoutModel::minWeight(),
+            "second track is clamped as well");
+    require(!model.setColumnWeights({1.0, 1e-9}, &error), "tiny explicit weight is rejected");
+}
+
+void testSplitSingleTrackCell()
+{
+    std::string error;
+    LayoutModel model = LayoutModel::standardThreeCell();
+    require(model.splitCell(2, Orientation::Horizontal, &error), "1x1 cell can be split side by side");
+    require(model.validate(&error), "layout is valid after single-track split");
+    require(model.columns() == 3 && model.cells().size() == 4, "split adds one column and one cell");
+    const LayoutCell *left = findCell(model, 1);
+    const LayoutCell *below = findCell(model, 3);
+    require(left && left->columnSpan == 1, "cells left of the new track keep their span");
+    require(below && below->columnSpan == 2, "neighbour crossing the new track widens");
+    require(std::abs(model.columnWeights()[1] + model.columnWeights()[2] - 1.0) < 1e-9,
+            "new tracks split the original weight, so geometry is unchanged");
+
+    require(model.splitCell(1, Orientation::Vertical, &error), "spanning cell splits without a new row");
+    require(model.rows() == 2, "no row is added when the cell already spans two rows");
+}
+
+void testInsertTracks()
+{
+    std::string error;
+    LayoutModel model = LayoutModel::standardThreeCell();
+    require(model.insertColumn(1, &error), "column can be inserted");
+    require(model.columns() == 3 && model.cells().size() == 3, "insert keeps the cell count");
+    require(model.insertRow(0, &error), "row can be inserted");
+    require(findCell(model, 1)->rowSpan == 3, "merged cell grows over inserted row");
+    require(!model.insertRow(99, &error), "out-of-range insert is rejected");
+
+    LayoutModel full(LayoutModel::maxTracks(), 1);
+    require(!full.insertRow(0, &error), "insert beyond the maximum track count is rejected");
+}
+
+void testAddRowAndColumn()
+{
+    std::string error;
+    // Standard: cell 1 spans both rows on the left; cells 2 and 3 stacked right.
+    LayoutModel model = LayoutModel::standardThreeCell();
+    const std::size_t before = model.cells().size();
+    std::vector<int> added;
+    require(model.addRowAfter(1, &added, &error), "a row can be added at the bottom");
+    require(model.rows() == 3 && model.validate(), "the grid gets one more row and stays valid");
+    require(model.cells().size() == before + 2 && added.size() == 2,
+            "every cell on the last row gets a new cell below it");
+    for (int id : added) {
+        const LayoutCell *cell = findCell(model, id);
+        require(cell && cell->row == 2 && cell->rowSpan == 1, "new cells sit on the new row");
+    }
+    require(std::abs(model.rowWeights()[2] - model.rowWeights()[1]) < 1e-9,
+            "the new row is as tall as the row it was added after");
+
+    // Between rows: a cell crossing the boundary grows, the rest get new cells.
+    LayoutModel middle = LayoutModel::standardThreeCell();
+    const int spanning = middle.cells().front().rowSpan > 1 ? middle.cells().front().id : 0;
+    require(middle.addRowAfter(0, &added, &error), "a row can be added between rows");
+    require(added.size() == 1, "only the cell ending on row 0 gets a new cell");
+    if (spanning)
+        require(findCell(middle, spanning)->rowSpan == 3, "a cell crossing the new row grows over it");
+
+    LayoutModel cols(1, 1);
+    require(cols.addColumnAfter(0, &added, &error) && cols.columns() == 2 && cols.cells().size() == 2,
+            "a column adds a cell to the right");
+    require(!cols.addColumnAfter(5, &added, &error), "an out-of-range column is rejected");
+    LayoutModel full(1, LayoutModel::maxTracks());
+    const std::string fullJson = full.toJson();
+    require(!full.addColumnAfter(0, &added, &error) && full.toJson() == fullJson,
+            "adding beyond the maximum is rejected and changes nothing");
+}
+
+void testFailedEditsLeaveModelUnchanged()
+{
+    std::string error;
+    LayoutModel model = LayoutModel::standardThreeCell();
+    const std::string before = model.toJson();
+    require(!model.mergeCells(1, 3, &error), "cells without a shared full edge do not merge");
+    require(model.toJson() == before, "failed merge leaves model unchanged");
+
+    LayoutModel full(1, LayoutModel::maxTracks());
+    const std::string fullBefore = full.toJson();
+    require(!full.splitCell(1, Orientation::Horizontal, &error), "split fails at the track limit");
+    require(full.toJson() == fullBefore, "failed split leaves model unchanged");
+}
+
+void testCellGeometry()
+{
+    LayoutModel model = LayoutModel::standardThreeCell();
+    const Rect area{0, 0, 1280, 800};
+    require(model.cellRect(1, area) == Rect{0, 0, 640, 800}, "left cell covers the left half");
+    require(model.cellRect(2, area) == Rect{640, 0, 640, 400}, "top right cell");
+    require(model.cellRect(3, area) == Rect{640, 400, 640, 400}, "bottom right cell");
+
+    // Odd sizes and uneven weights: cells must tile the area exactly.
+    LayoutModel uneven(3, 3);
+    std::string error;
+    require(uneven.setColumnWeights({1.0, 2.0, 1.3}, &error), "uneven weights accepted");
+    const Rect odd{7, 11, 1001, 767};
+    const auto rects = uneven.cellRects(odd);
+    long long areaSum = 0;
+    for (const auto &r : rects)
+        areaSum += static_cast<long long>(r.width) * r.height;
+    require(areaSum == static_cast<long long>(odd.width) * odd.height,
+            "cells cover the area with no gaps or overlaps");
+    require(rects[0].x == 7 && rects[2].x + rects[2].width == 1008,
+            "outer edges match the area exactly");
+    require(rects[0].x + rects[0].width == rects[1].x, "neighbours share an exact edge");
+    require(model.cellRect(99, area) == Rect{}, "unknown cell gives an empty rect");
+}
+
+void testJson()
+{
+    using json::Value;
+    std::string error;
+    Value v;
+    require(json::parse(R"({"a":[1,2.5,-3e2,true,false,null],"b":"\u00e6\u00f8\u00e5 \ud83d\ude00"})", &v, &error),
+            "valid document parses");
+    require(v.find("a")->asArray().size() == 6, "array length");
+    require(v.find("a")->asArray()[1].asNumber() == 2.5, "decimal number");
+    require(v.find("b")->asString() == "\xC3\xA6\xC3\xB8\xC3\xA5 \xF0\x9F\x98\x80",
+            "unicode escapes decode to UTF-8, including surrogate pairs");
+
+    const char *invalid[] = {
+        "", "{", "[1,]", "{\"a\":1,}", "{\"a\":1,\"a\":2}", "01", "1.", ".5", "-", "NaN",
+        "Infinity", "1e400", "\"tab\there\"", "\"\\x\"", "\"\\ud800\"", "\"\\udc00x\"",
+        "\"\\u0000\"", "\"\xC3\"", "\"\xC0\xAF\"", "\"\xED\xA0\x80\"", "// c\n{}", "{} x",
+        "'single'", "[1 2]", "{1:2}", "tru",
+    };
+    for (const char *text : invalid) {
+        Value ignored;
+        if (json::parse(text, &ignored, &error)) {
+            std::fprintf(stderr, "accepted invalid JSON: %s\n", text);
+            require(false, "invalid JSON is rejected");
+        }
+    }
+    require(true, "all invalid JSON samples rejected");
+
+    std::string deep(40, '[');
+    deep += std::string(40, ']');
+    require(!json::parse(deep, &v, &error), "nesting beyond the depth limit is rejected");
+    json::Limits small;
+    small.maxBytes = 10;
+    require(!json::parse("[1,2,3,4,5,6]", &v, &error, small), "size limit is enforced");
+    require(json::parse("\xEF\xBB\xBF{}", &v, &error), "UTF-8 BOM is tolerated");
+
+    // Locale independence: a Norwegian locale formats 0.5 as "0,5".
+    const char *previous = std::setlocale(LC_ALL, nullptr);
+    const std::string saved = previous ? previous : "C";
+    if (std::setlocale(LC_ALL, "nb_NO.UTF-8") || std::setlocale(LC_ALL, "de_DE.UTF-8")) {
+        require(json::parse("[0.5]", &v, &error) && v.asArray()[0].asNumber() == 0.5,
+                "parsing ignores a comma-decimal locale");
+        require(json::formatNumber(0.5) == "0.5", "formatting ignores a comma-decimal locale");
+    }
+    std::setlocale(LC_ALL, saved.c_str());
+
+    require(json::formatNumber(3) == "3" && json::formatNumber(0.1) == "0.1",
+            "numbers format shortest");
+    Value round;
+    require(json::parse(json::serialize(v), &round) && json::serialize(round) == json::serialize(v),
+            "serialize round trips");
+}
+
+void testProfile()
+{
+    std::string error;
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    profile.apps = {cmdApp(1, "Browser", {"firefox", "--kiosk", "https://example.org"}),
+                    cmdApp(3, "", {"C:\\Program Files\\App\\app.exe", "a b"})};
+    require(profile.validate(&error), "profile validates");
+
+    Profile loaded;
+    require(Profile::fromJson(profile.toJson(), &loaded, &error), "profile round trips");
+    require(loaded.toJson() == profile.toJson(), "round trip is exact");
+    require(loaded.appForCell(1) && loaded.appForCell(1)->command.size() == 3, "argv preserved");
+    require(loaded.appForCell(2) == nullptr, "cell without app has none");
+
+    const auto reject = [&](const std::string &text, const char *what) {
+        Profile p;
+        require(!Profile::fromJson(text, &p, &error), what);
+    };
+    const std::string layout = LayoutModel::standardThreeCell().toJson();
+    reject(R"({"version":2,"layout":)" + layout + "}", "unknown profile version is rejected");
+    reject(R"({"version":1})", "profile without layout is rejected");
+    reject(R"({"version":1,"layout":)" + layout + R"(,"apps":[{"cell":9,"command":["x"]}]})",
+           "app for a missing cell is rejected");
+    reject(R"({"version":1,"layout":)" + layout +
+               R"(,"apps":[{"cell":1,"command":["x"]},{"cell":1,"command":["y"]}]})",
+           "two apps in one cell are rejected");
+    reject(R"({"version":1,"layout":)" + layout + R"(,"apps":[{"cell":1,"command":[]}]})",
+           "empty command is rejected");
+    reject(R"({"version":1,"layout":)" + layout + R"(,"apps":[{"cell":1,"command":"x y"}]})",
+           "shell-string command is rejected; argv lists only");
+    reject(R"({"version":1,"layout":)" + layout + R"(,"apps":[{"cell":1,"command":[1]}]})",
+           "non-string argument is rejected");
+    reject(R"({"version":1,"restart":"yes","layout":)" + layout + "}", "non-bool restart is rejected");
+    reject(R"({"version":1,"layuot":)" + layout + "}", "misspelled field is reported, not ignored");
+}
+
+void testWindowsCommandLine()
+{
+    require(windowsCommandLine({"notepad.exe", "file.txt"}) == "notepad.exe file.txt", "plain args");
+    require(windowsCommandLine({"C:\\Program Files\\a.exe", "x"}) == "\"C:\\Program Files\\a.exe\" x",
+            "program path with spaces is quoted");
+    require(windowsCommandLine({"a.exe", "two words"}) == "a.exe \"two words\"", "spaces quoted");
+    require(windowsCommandLine({"a.exe", ""}) == "a.exe \"\"", "empty argument kept");
+    require(windowsCommandLine({"a.exe", "say \"hi\""}) == "a.exe \"say \\\"hi\\\"\"", "quotes escaped");
+    require(windowsCommandLine({"a.exe", "C:\\dir with space\\"}) == "a.exe \"C:\\dir with space\\\\\"",
+            "trailing backslash doubled before closing quote");
+    require(windowsCommandLine({"a.exe", "C:\\no\\space"}) == "a.exe C:\\no\\space",
+            "backslashes without quotes are literal");
+}
+
+struct FakeBackend : ProcessBackend
+{
+    std::map<int, int> starts, politeStops, kills;
+    std::map<int, bool> failStart;
+    bool start(int cellId, const std::vector<std::string> &, std::string *error) override
+    {
+        if (failStart[cellId]) {
+            *error = "program not found";
+            return false;
+        }
+        ++starts[cellId];
+        return true;
+    }
+    void requestStop(int cellId) override { ++politeStops[cellId]; }
+    void forceStop(int cellId) override { ++kills[cellId]; }
+};
+
+Profile threeCellProfile(bool restart)
+{
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    profile.restart = restart;
+    profile.apps = {cmdApp(1, "", {"a"}), cmdApp(2, "", {"b"})}; // cell 3 is empty
+    return profile;
+}
+
+void testSupervisorLifecycle()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+
+    sup.startAll(t);
+    require(sup.find(1)->state == CellState::Running && sup.find(2)->state == CellState::Running,
+            "startAll starts every configured cell");
+    require(sup.find(3)->state == CellState::Empty && backend.starts[3] == 0,
+            "cell without an app stays empty");
+    require(!sup.start(3, t), "starting an empty cell is refused");
+
+    // Operator stop: polite first, forced after the timeout.
+    sup.stop(1, t);
+    require(sup.find(1)->state == CellState::Stopping && backend.politeStops[1] == 1, "stop is polite first");
+    sup.tick(t + 2s);
+    require(backend.kills[1] == 0, "no forced kill before the timeout");
+    sup.tick(t + 3s);
+    require(backend.kills[1] == 1, "forced kill after the timeout");
+    sup.onExited(1, t + 3s);
+    require(sup.find(1)->state == CellState::Stopped, "stopped cell stays stopped");
+    sup.tick(t + 1min);
+    require(backend.starts[1] == 1, "a stopped cell is never restarted automatically");
+
+    // Unexpected exit: restart with growing back-off.
+    sup.onExited(2, t);
+    require(sup.find(2)->state == CellState::Waiting && sup.find(2)->restarts == 1, "crash schedules a restart");
+    require(sup.statusLine(2) == "cell 2 waiting restarts=1 error=\"exited unexpectedly\"", "status line format");
+    sup.tick(t + 999ms);
+    require(backend.starts[2] == 1, "first restart waits one second");
+    sup.tick(t + 1s);
+    require(backend.starts[2] == 2 && sup.find(2)->state == CellState::Running, "restart after one second");
+    sup.onExited(2, t + 1s);
+    sup.tick(t + 2s);
+    require(backend.starts[2] == 2, "second restart waits longer");
+    sup.tick(t + 3s);
+    require(backend.starts[2] == 3, "second restart after two seconds");
+    require(sup.statusLine(2, " pid=7") == "cell 2 running pid=7 restarts=2", "platform extra in status line");
+
+    // Duplicate or stale exit notifications are ignored.
+    sup.onExited(1, t + 5s);
+    require(sup.find(1)->state == CellState::Stopped, "stale exit notification is ignored");
+}
+
+void testSupervisorCrashLoopAndStableReset()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+    sup.startAll(t);
+    for (int i = 0; i < 5; ++i) {
+        sup.onExited(1, t);
+        t += 31s; // longer than any back-off used here
+        sup.tick(t);
+        if (i < 4)
+            t -= 30s; // keep the five exits inside the 60 s window
+    }
+    require(sup.find(1)->state == CellState::Failed, "five crashes within a minute => failed");
+    require(sup.find(1)->lastError.find("crash loop") == 0, "failure reason is recorded");
+    const int startsBefore = backend.starts[1];
+    sup.tick(t + 10min);
+    require(backend.starts[1] == startsBefore, "a failed cell is not restarted automatically");
+    require(sup.start(1, t + 10min) && sup.find(1)->state == CellState::Running &&
+                sup.find(1)->restarts == 0,
+            "operator start clears the failure");
+
+    // A long stable run resets the back-off counter.
+    auto u = t + 10min;
+    sup.onExited(1, u);
+    sup.tick(u + 1s);
+    sup.onExited(1, u + 1s + 1h);
+    require(sup.find(1)->restarts == 1, "restart counter resets after a stable run");
+}
+
+void testSupervisorStartFailureAndNoRestart()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    backend.failStart[1] = true;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+    sup.startAll(t);
+    require(sup.find(1)->state == CellState::Waiting && sup.find(1)->lastError == "program not found",
+            "start failure is retried with the reason recorded");
+    for (int i = 0; i < 240; ++i) { // one minute of 250 ms ticks, as the platforms do
+        t += 250ms;
+        sup.tick(t);
+    }
+    require(sup.find(1)->state == CellState::Failed, "a program that never starts ends as failed");
+    require(backend.starts[1] == 0, "and it was never reported as started");
+
+    FakeBackend backend2;
+    Supervisor noRestart(threeCellProfile(false), backend2);
+    noRestart.startAll(t);
+    noRestart.onExited(2, t);
+    noRestart.tick(t + 1min);
+    require(noRestart.find(2)->state == CellState::Exited && backend2.starts[2] == 1,
+            "with restart off an exited cell stays down");
+
+    // Restart command: comes back once the old instance has exited.
+    noRestart.restart(1, t);
+    require(noRestart.find(1)->state == CellState::Stopping, "restart stops first");
+    noRestart.onExited(1, t + 1s);
+    require(noRestart.find(1)->state == CellState::Running && backend2.starts[1] == 2,
+            "restart starts again after the exit");
+    noRestart.stopAll(t);
+    for (const auto &cell : noRestart.cells()) {
+        if (cell.state == CellState::Stopping)
+            noRestart.onExited(cell.id, t);
+    }
+    require(noRestart.allDown(), "stopAll brings every cell down");
+}
+
+void testCommandParser()
+{
+    require(parseCommand("start 2").kind == Command::Kind::Start && parseCommand("start 2").cell == 2, "start");
+    require(parseCommand("  stop   12 ").kind == Command::Kind::Stop, "whitespace is tolerated");
+    require(parseCommand("restart 1").kind == Command::Kind::Restart, "restart");
+    require(parseCommand("stoy on").toggle == Command::Toggle::On, "stoy on");
+    require(parseCommand("stoy on v1").style == "v1" && parseCommand("stoy toggle v3").style == "v3" &&
+                parseCommand("stoy on").style.empty(),
+            "stoy on|toggle takes a look");
+    require(parseCommand("stoy on broken").kind == Command::Kind::Invalid && parseCommand("stoy off lcd").kind == Command::Kind::Invalid,
+            "stoy refuses unknown looks, and off takes none");
+    require(parseCommand("stoy toggle").toggle == Command::Toggle::Flip, "stoy toggle");
+    require(parseCommand("quit").kind == Command::Kind::Quit, "quit");
+    require(parseCommand("status").kind == Command::Kind::Report, "status");
+    const char *bad[] = {"", "start", "start x", "start -1", "start 0", "start 1 2", "stoy",
+                         "stoy maybe", "quit now", "rm -rf /", "start 99999999"};
+    for (const char *line : bad) {
+        if (parseCommand(line).kind != Command::Kind::Invalid) {
+            std::fprintf(stderr, "accepted bad command: '%s'\n", line);
+            require(false, "bad command is rejected");
+        }
+    }
+    require(true, "all bad commands rejected");
+}
+}
+
+struct MemoryFs : FileSystem
+{
+    std::map<std::string, std::string> files;
+    bool failWrites = false;
+    int writes = 0;
+    bool read(const std::string &path, std::string *content, std::string *error) override
+    {
+        const auto it = files.find(path);
+        if (it == files.end()) {
+            *error = "file not found";
+            return false;
+        }
+        *content = it->second;
+        return true;
+    }
+    bool writeAtomic(const std::string &path, const std::string &content, std::string *error) override
+    {
+        ++writes;
+        if (failWrites) {
+            *error = "disk full";
+            return false;
+        }
+        files[path] = content;
+        return true;
+    }
+    bool remove(const std::string &path, std::string *) override
+    {
+        files.erase(path);
+        return true;
+    }
+};
+
+void testProfileStore()
+{
+    std::string error;
+    MemoryFs fs;
+    Profile good;
+    good.layout = LayoutModel::standardThreeCell();
+    good.apps = {cmdApp(1, "A", {"a"})};
+
+    LoadedProfile none = loadProfile(fs, "/p.json");
+    require(none.source == ProfileSource::Default && none.needsAdmin(), "missing profile gives the safe default");
+    require(none.profile.layout.cells().size() == 1 && none.profile.apps.empty(),
+            "safe default is one empty cell that starts nothing");
+    require(none.problems.size() == 2, "both missing files are reported");
+
+    require(saveProfile(fs, "/p.json", good, &error), "valid profile saves");
+    require(fs.files.count("/p.json.last-good"), "saving also writes the last-good copy");
+    LoadedProfile loaded = loadProfile(fs, "/p.json");
+    require(loaded.source == ProfileSource::Profile && !loaded.needsAdmin(), "saved profile loads");
+    require(loaded.profile.toJson() == good.toJson(), "loaded profile equals the saved one");
+    const int writesBefore = fs.writes;
+    loadProfile(fs, "/p.json");
+    require(fs.writes == writesBefore, "unchanged profile does not rewrite last-good");
+
+    fs.files["/p.json"] = "{ broken";
+    LoadedProfile fallback = loadProfile(fs, "/p.json");
+    require(fallback.source == ProfileSource::LastGood, "broken profile falls back to last-good");
+    require(fallback.profile.toJson() == good.toJson(), "last-good has the working layout and apps");
+    require(fallback.problems.size() == 1 && fallback.problems[0].find("JSON error") != std::string::npos,
+            "the reason is reported");
+    require(fs.files["/p.json"] == "{ broken", "a broken profile is left for the operator, not overwritten");
+
+    fs.files["/p.json.last-good"] = "also broken";
+    require(loadProfile(fs, "/p.json").source == ProfileSource::Default, "both broken gives the default");
+
+    Profile invalid = good;
+    invalid.apps.push_back(cmdApp(9, "", {"x"}));
+    const std::string before = fs.files["/p.json"];
+    require(!saveProfile(fs, "/p.json", invalid, &error), "invalid profile is not saved");
+    require(fs.files["/p.json"] == before, "file untouched after a refused save");
+
+    fs.failWrites = true;
+    require(!saveProfile(fs, "/p.json", good, &error) && error == "disk full", "write errors are reported");
+    fs.failWrites = false;
+    fs.files["/q.json"] = good.toJson();
+    fs.failWrites = true;
+    LoadedProfile stillLoads = loadProfile(fs, "/q.json");
+    require(stillLoads.source == ProfileSource::Profile && !stillLoads.problems.empty(),
+            "a profile still loads when last-good cannot be updated, with a warning");
+}
+
+void testSettingsAndCatalog()
+{
+    std::string error;
+    Settings settings;
+    require(Settings::fromJson(R"({"version":1,"allowCustomCommands":false,"apps":[
+        {"id":"browser","name":"Browser","command":["firefox","--kiosk"]},
+        {"id":"clock","command":["xclock"]}]})", &settings, &error), "settings parse");
+    require(!settings.allowCustomCommands && settings.find("browser") && !settings.find("nope"),
+            "catalog lookup");
+    Settings again;
+    require(Settings::fromJson(settings.toJson(), &again, &error) && again.toJson() == settings.toJson(),
+            "settings round trip");
+
+    const auto rejectSettings = [&](const char *text, const char *what) {
+        Settings s;
+        require(!Settings::fromJson(text, &s, &error), what);
+    };
+    rejectSettings(R"({"version":1,"apps":[{"id":"Bad Id","command":["x"]}]})", "invalid app id");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","command":["x"]},{"id":"a","command":["y"]}]})", "duplicate app id");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","command":[]}]})", "empty catalog command");
+    rejectSettings(R"({"version":1,"allowCustom":true})", "misspelled settings field");
+
+    // Profile refers to the catalog by id.
+    const std::string layout = LayoutModel::standardThreeCell().toJson();
+    Profile profile;
+    require(Profile::fromJson(R"({"version":1,"layout":)" + layout +
+                                  R"(,"apps":[{"cell":1,"app":"browser"},{"cell":2,"app":"missing"},{"cell":3,"command":["xterm"]}]})",
+                              &profile, &error),
+            "profile with catalog ids parses");
+    require(Profile::fromJson(profile.toJson(), &profile, &error) &&
+                profile.toJson().find("\"app\": \"browser\"") != std::string::npos &&
+                profile.toJson().find("firefox") == std::string::npos,
+            "profile saves the id, not the catalog command");
+    Profile both;
+    require(!Profile::fromJson(R"({"version":1,"layout":)" + layout +
+                                   R"(,"apps":[{"cell":1,"app":"browser","command":["x"]}]})",
+                               &both, &error),
+            "'app' and 'command' together are rejected");
+
+    resolveApps(&profile, settings);
+    require(profile.appForCell(1)->command == std::vector<std::string>{"firefox", "--kiosk"} &&
+                profile.appForCell(1)->name == "Browser" && profile.appForCell(1)->problem.empty(),
+            "catalog app resolves to its command and name");
+    require(profile.appForCell(2)->command.empty() &&
+                profile.appForCell(2)->problem.find("not in the catalog") != std::string::npos,
+            "unknown catalog id is a per-cell problem");
+    require(profile.appForCell(3)->command.empty() &&
+                profile.appForCell(3)->problem.find("not allowed") != std::string::npos,
+            "custom command is refused when the allowlist is enforced");
+
+    FakeBackend backend;
+    Supervisor sup(profile, backend);
+    sup.startAll(Clock::time_point{} + std::chrono::hours(1));
+    require(sup.find(1)->state == CellState::Running, "resolved catalog app starts");
+    require(sup.find(2)->state == CellState::Failed && sup.find(3)->state == CellState::Failed &&
+                backend.starts[2] == 0 && backend.starts[3] == 0,
+            "unresolved and forbidden apps are shown as failed and never started");
+    require(!sup.start(3, Clock::time_point{} + std::chrono::hours(2)), "operator cannot start a forbidden app");
+    require(sup.statusLine(3).find("not allowed") != std::string::npos, "status explains why");
+
+    // Missing settings file: development defaults. Broken: fail closed.
+    MemoryFs fs;
+    LoadedSettings missing = loadSettings(fs, "/s.json");
+    require(!missing.found && missing.settings.allowCustomCommands, "no settings file: custom commands allowed");
+    fs.files["/s.json"] = "{ not json";
+    LoadedSettings broken = loadSettings(fs, "/s.json");
+    require(broken.found && !broken.problem.empty() && !broken.settings.allowCustomCommands &&
+                broken.settings.apps.empty(),
+            "broken settings fail closed");
+}
+
+void testBrowserAppUrl()
+{
+    require(browserAppUrl({"/Applications/Google Chrome.app", "--user-data-dir=/tmp/a", "--app=https://www.yr.no"}) ==
+                "https://www.yr.no",
+            "a Chrome --app command gives its page");
+    require(browserAppUrl({"msedge.exe", "--app=https://nrk.no"}) == "https://nrk.no", "Edge works too");
+    require(browserAppUrl({"/Applications/Google Chrome.app", "https://vg.no"}).empty(),
+            "a normal browser window is not an app page");
+    require(browserAppUrl({"/usr/bin/xclock", "--app=x"}).empty(), "other programs are never web pages");
+    require(browserAppUrl({"firefox", "--app=https://x"}).empty(), "Firefox has no --app mode");
+    require(browserAppUrl({}).empty() && browserAppUrl({"chrome", "--app="}).empty(), "empty input gives nothing");
+}
+
+void testBrowserLint()
+{
+    const auto lint = [](std::vector<AppSpec> apps) {
+        Profile p;
+        p.layout = LayoutModel::standardThreeCell();
+        p.apps = std::move(apps);
+        return lintProfile(p);
+    };
+    require(lint({cmdApp(1, "", {"firefox"}), cmdApp(2, "", {"xterm"})}).empty(), "one browser is fine");
+    auto w = lint({cmdApp(1, "", {"/usr/bin/google-chrome", "https://a"}), cmdApp(2, "", {"chromium", "https://b"})});
+    require(w.size() == 1 && w[0].find("cells 1, 2") == 0 && w[0].find("--user-data-dir") != std::string::npos,
+            "two chromium-family cells without separate profiles are flagged");
+    require(lint({cmdApp(1, "", {"chrome.exe", "--user-data-dir=C:\\a"}),
+                  cmdApp(2, "", {"CHROME.EXE", "--user-data-dir=C:\\b"})}).empty(),
+            "separate --user-data-dir per cell is fine (case-insensitive .exe)");
+    w = lint({cmdApp(1, "", {"msedge.exe", "--user-data-dir=X"}), cmdApp(2, "", {"msedge.exe", "--user-data-dir=X"})});
+    require(w.size() == 1 && w[0].find("same profile directory") != std::string::npos, "shared profile dir is flagged");
+    w = lint({cmdApp(1, "", {"/Applications/Google Chrome.app"}), cmdApp(2, "", {"/Applications/Google Chrome.app"})});
+    require(w.size() == 1 && w[0].find("chromium") != std::string::npos, "macOS .app bundles are recognised");
+    w = lint({cmdApp(1, "", {"firefox", "--profile", "/p1"}), cmdApp(2, "", {"firefox"}), cmdApp(3, "", {"firefox"})});
+    require(w.size() == 1 && w[0].find("cells 2, 3") == 0 && w[0].find("--profile DIR") != std::string::npos,
+            "firefox cells sharing the default profile are flagged");
+}
+
+AdminView::Action click(AdminView &view, int x, int y)
+{
+    auto action = view.handle({ui::InputEvent::Kind::MouseDown, x, y});
+    view.handle({ui::InputEvent::Kind::MouseUp, x, y});
+    return action;
+}
+
+AdminView::Action clickButton(AdminView &view, const std::string &id)
+{
+    for (const auto &b : view.buttons()) {
+        if (b.id == id) {
+            require(b.enabled, ("button is enabled: " + id).c_str());
+            return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
+        }
+    }
+    require(false, ("button exists: " + id).c_str());
+    return {};
+}
+
+bool buttonEnabled(const AdminView &view, const std::string &id)
+{
+    for (const auto &b : view.buttons())
+        if (b.id == id)
+            return b.enabled;
+    return false;
+}
+
+void clickCell(AdminView &view, int id)
+{
+    const Rect r = view.previewCellRect(id);
+    click(view, r.x + r.width / 2, r.y + r.height / 2);
+}
+
+void testConfigCli()
+{
+    MemoryFs fs;
+    const std::string P = "/w/profile.json", S = "/w/settings.json";
+    fs.files[S] = R"({"version": 1, "allowCustomCommands": false, "apps": [
+        {"id": "yr", "name": "Yr", "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/yr", "--app=https://yr.no"]},
+        {"id": "vg", "name": "VG", "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/vg", "--app=https://vg.no"]},
+        {"id": "clock", "name": "Clock", "command": ["xclock"]}]})";
+    Profile start;
+    start.layout = LayoutModel::standardThreeCell();
+    require(saveProfile(fs, P, start), "test profile saved");
+    const auto run = [&](std::vector<std::string> args) { return cli::config(args, fs, P, S); };
+    const auto saved = [&]() {
+        LoadedProfile l = loadProfile(fs, P);
+        require(l.source == ProfileSource::Profile, "the CLI always leaves a usable profile");
+        return l.profile;
+    };
+
+    auto r = run({"show"});
+    require(r.exitCode == 0 && !r.saved && r.out.find("2 rows x 2 columns") != std::string::npos &&
+                r.out.find("  1  2\n  1  3\n") != std::string::npos,
+            "show draws the grid as a map of cell numbers");
+    r = run({"apps"});
+    require(r.exitCode == 0 && r.out.find("yr") != std::string::npos && r.out.find("Clock") != std::string::npos,
+            "apps lists the catalog");
+
+    r = run({"set-app", "2", "clock"});
+    require(r.exitCode == 0 && r.saved && saved().appForCell(2) && saved().appForCell(2)->appId == "clock",
+            "set-app assigns a catalog app and saves");
+    require(saved().toJson().find("xclock") == std::string::npos, "the saved profile refers to the catalog by ID");
+    r = run({"set-app", "2", "nope"});
+    require(r.exitCode == 1 && r.err.find("no app 'nope'") != std::string::npos, "an unknown app is refused");
+
+    r = run({"split", "3", "side-by-side"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 4 && r.out.find("new cell 4") != std::string::npos,
+            "split adds a cell and says which");
+    r = run({"merge", "3", "right"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 3, "merge right joins the neighbour");
+    r = run({"merge", "2", "down"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 2 && saved().appForCell(2) &&
+                saved().appForCell(2)->appId == "clock",
+            "merge keeps the app, like Admin View");
+    r = run({"add-row", "2"});
+    require(r.exitCode == 0 && saved().layout.rows() == 3, "add-row adds a row");
+    r = run({"add-column", "1"});
+    require(r.exitCode == 0 && saved().layout.cells().size() > 3, "add-column adds cells");
+    const int columns = saved().layout.columns();
+    std::string sizes;
+    for (int i = 0; i < columns; ++i)
+        sizes += (i ? "," : "") + std::to_string(i + 1);
+    r = run({"sizes", "columns", sizes});
+    require(r.exitCode == 0 && saved().layout.columnWeights().back() == columns, "sizes sets relative sizes");
+    r = run({"sizes", "columns", "1"});
+    require(r.exitCode == 1 && r.err.find("give exactly") != std::string::npos, "the wrong number of sizes is refused");
+    r = run({"sizes", "rows", "1,x"});
+    require(r.exitCode == 2, "sizes that are not numbers are a usage error");
+
+    // Two cells on one browser profile: refused, nothing written.
+    require(run({"set-app", "1", "yr"}).exitCode == 0, "a browser can be chosen");
+    const std::string before = fs.files[P];
+    r = run({"set-app", "2", "yr"});
+    require(r.exitCode == 1 && r.err.find("same profile directory") != std::string::npos && fs.files[P] == before,
+            "two cells on one browser profile are refused and nothing is written");
+    require(run({"set-app", "2", "vg"}).exitCode == 0 && run({"check"}).exitCode == 0,
+            "separate browser profiles are fine and check says OK");
+
+    require(run({"split", "99", "h"}).exitCode == 1, "an unknown cell is refused");
+    require(run({"split", "1", "sideways"}).exitCode == 2, "a bad direction is a usage error");
+    require(run({"frobnicate", "1"}).exitCode == 2 && run({}).exitCode == 2, "unknown commands print usage");
+    require(run({"help"}).exitCode == 0 && run({"help"}).out.find("set-app") != std::string::npos, "help lists commands");
+
+    // A running WonderWall notices the CLI's change once.
+    ChangeWatch watch({P, S});
+    watch.reset(fs);
+    require(!watch.changed(fs), "nothing changed yet");
+    require(run({"set-app", "2", "none"}).exitCode == 0 && watch.changed(fs), "a CLI change is noticed");
+    require(!watch.changed(fs), "and only once");
+    const std::string catalogText = fs.files[S];
+    fs.files.erase(S);
+    require(watch.changed(fs), "a removed file counts as a change");
+    fs.files[S] = catalogText;
+
+    // A broken profile file: the CLI shows what WonderWall runs and a change repairs it.
+    fs.files[P] = "{ broken";
+    r = run({"show"});
+    require(r.exitCode == 0 && r.err.find("could not be used") != std::string::npos, "a broken profile is reported");
+    require(run({"check"}).exitCode == 1, "check fails on a broken profile");
+    r = run({"set-app", "1", "clock"});
+    require(r.exitCode == 0 && loadProfile(fs, P).source == ProfileSource::Profile, "an edit replaces the broken file");
+
+    saveProfile(fs, P, start);
+    r = run({"borders", "on"});
+    require(r.exitCode == 0 && saved().layout.borders() && r.out.find("borders on") != std::string::npos,
+            "borders on is saved and shown");
+    require(run({"borders", "maybe"}).exitCode == 2, "borders takes on or off");
+    r = run({"delete", "3"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 2 && r.out.find("cell 2 took its place") != std::string::npos,
+            "delete removes a cell and says who took its place");
+    require(run({"delete", "1"}).exitCode == 0 && saved().layout.cells().size() == 1, "delete down to one cell");
+    require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
+
+    {
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
+        fs.files["/tmp/new.png"] = std::string((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
+        fs.files["/tmp/logo.svg"] = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        const std::string logo = P.substr(0, P.find_last_of("/") + 1) + "logo.png";
+        r = run({"logo", "/tmp/new.png"});
+        require(r.exitCode == 0 && fs.files[logo] == fs.files["/tmp/new.png"], "config logo copies a PNG next to the profile");
+        r = run({"logo", "/tmp/logo.svg"});
+        require(r.exitCode == 1 && r.err.find("SVG is not supported") != std::string::npos &&
+                    fs.files[logo] == fs.files["/tmp/new.png"],
+                "config logo refuses what is not a PNG and keeps the old logo");
+        r = run({"logo", "none"});
+        require(r.exitCode == 0 && !fs.files.count(logo), "config logo none removes it");
+    }
+}
+
+void testAdminView()
+{
+    Settings settings;
+    settings.apps = {{"browser", "Browser", {"firefox"}}, {"clock", "Clock", {"xclock"}}};
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    AppSpec browser;
+    browser.cell = 1;
+    browser.appId = "browser";
+    profile.apps = {browser};
+    const Rect screen{0, 0, 1920, 1080};
+    AdminView view(profile, settings, screen);
+
+    require(!view.dirty() && view.selectedCell() == 1, "starts clean with the first cell selected");
+    const Rect p = view.previewRect();
+    require(p.width > 0 && p.x + p.width <= screen.width && p.y + p.height <= screen.height,
+            "preview fits on screen");
+    require(std::abs(p.width * 1080 - p.height * 1920) <= 1920, "preview keeps the screen aspect ratio");
+
+    clickCell(view, 3);
+    require(view.selectedCell() == 3, "clicking a cell selects it");
+    view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Up});
+    require(view.selectedCell() == 2, "arrow up moves to the cell above");
+    view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Left});
+    require(view.selectedCell() == 1, "arrow left moves to the cell on the left");
+
+    // Assign an app from the catalog to cell 2.
+    clickCell(view, 2);
+    require(!buttonEnabled(view, "merge-right") && buttonEnabled(view, "merge-down"),
+            "merge buttons follow the neighbours");
+    clickButton(view, "app:clock");
+    require(view.profile().appForCell(2) && view.profile().appForCell(2)->appId == "clock" && view.dirty(),
+            "choosing a catalog app assigns it and marks the profile dirty");
+
+    // Merge cell 2 (has clock) with cell 3 (empty): one cell, clock survives.
+    clickButton(view, "merge-down");
+    require(view.profile().layout.cells().size() == 2 && view.selectedCell() == 2, "merge leaves two cells");
+    require(view.profile().appForCell(2)->appId == "clock" && !view.profile().appForCell(3),
+            "merged cell keeps the app");
+
+    // Split it again: the new cell has no app.
+    clickButton(view, "split-v");
+    require(view.profile().layout.cells().size() == 3, "split gives three cells");
+    require(view.profile().apps.size() == 2, "the new half starts without an app");
+
+    // Drag the vertical grid line 200 px to the right.
+    const auto xs = view.profile().layout.columnEdges(p);
+    const int lineX = xs[1], lineY = p.y + p.height / 2;
+    const double before = view.profile().layout.columnWeights()[0];
+    view.handle({ui::InputEvent::Kind::MouseDown, lineX, lineY});
+    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY});
+    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY});
+    const auto after = view.profile().layout.columnEdges(p);
+    require(std::abs(after[1] - (lineX + 200)) <= 1, "dragging a grid line moves it with the mouse");
+    require(view.profile().layout.columnWeights()[0] > before, "the left column grew");
+    // Dragging far beyond the edge stops at a minimum track size.
+    view.handle({ui::InputEvent::Kind::MouseDown, after[1], lineY});
+    view.handle({ui::InputEvent::Kind::MouseUp, p.x + p.width + 500, lineY});
+    const auto clamped = view.profile().layout.columnEdges(p);
+    require(clamped[2] - clamped[1] >= 24, "a track never shrinks below the minimum");
+
+    // Close with unsaved changes asks once.
+    auto action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Escape});
+    require(action.kind == AdminView::Action::Kind::Nothing &&
+                view.message().find("Unsaved") == 0,
+            "closing with unsaved changes warns first");
+
+    // Save hands a valid profile to the platform; catalog commands are not copied in.
+    action = clickButton(view, "save");
+    require(action.kind == AdminView::Action::Kind::Save && action.profile.validate(), "save returns a valid profile");
+    require(action.profile.toJson().find("xclock") == std::string::npos &&
+                action.profile.toJson().find("\"app\": \"clock\"") != std::string::npos,
+            "saved profile refers to the catalog by id");
+    view.onSaved(true, "");
+    require(!view.dirty(), "after a successful save nothing is unsaved");
+    action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::F10});
+    require(action.kind == AdminView::Action::Kind::Close, "F10 closes when everything is saved");
+
+    // Start/stop are forwarded to the platform.
+    clickCell(view, 1);
+    action = clickButton(view, "stop");
+    require(action.kind == AdminView::Action::Kind::StopCell && action.cell == 1, "stop is forwarded");
+    action = clickButton(view, "start");
+    require(action.kind == AdminView::Action::Kind::StartCell && action.cell == 1, "start is forwarded");
+
+    // + Row / + Column add visible cells and select the new one.
+    {
+        AdminView grow(profile, settings, screen);
+        const std::size_t cells = grow.profile().layout.cells().size();
+        clickCell(grow, 3);
+        clickButton(grow, "insert-row");
+        require(grow.profile().layout.cells().size() > cells, "+ Row adds cells");
+        const LayoutCell *sel = grow.profile().layout.findCell(grow.selectedCell());
+        require(sel && sel->row == grow.profile().layout.rows() - 1, "+ Row selects the new cell below");
+        const std::size_t afterRow = grow.profile().layout.cells().size();
+        clickButton(grow, "insert-column");
+        require(grow.profile().layout.cells().size() > afterRow, "+ Column adds cells");
+        require(grow.message().find("Column added") == 0, "the message names what happened");
+        require(clickButton(grow, "save").kind == AdminView::Action::Kind::Save, "the grown layout can be saved");
+    }
+
+    // Two cells on the same browser profile cannot be saved: the second
+    // browser would quit at once and restart forever.
+    {
+        Settings browsers;
+        browsers.apps = {{"yr", "Yr", {"/Applications/Google Chrome.app", "--user-data-dir=/tmp/yr"}},
+                         {"vg", "VG", {"/Applications/Google Chrome.app", "--user-data-dir=/tmp/vg"}}};
+        AdminView same(profile, browsers, screen);
+        clickCell(same, 1);
+        clickButton(same, "app:yr");
+        clickCell(same, 2);
+        clickButton(same, "app:yr");
+        auto saved = clickButton(same, "save");
+        require(saved.kind == AdminView::Action::Kind::Nothing && same.message().find("Cannot save") == 0 &&
+                    same.message().find("same profile directory") != std::string::npos,
+                "save refuses two cells on one browser profile");
+        clickButton(same, "app:vg");
+        saved = clickButton(same, "save");
+        require(saved.kind == AdminView::Action::Kind::Save, "separate browser profiles save");
+    }
+
+    // Discard returns to the saved state.
+    clickButton(view, "app:");
+    require(!view.profile().appForCell(1) && view.dirty(), "(none) removes the app");
+    clickButton(view, "discard");
+    require(view.profile().appForCell(1) && !view.dirty(), "discard restores the saved profile");
+    require(!buttonEnabled(view, "save"), "save is disabled when nothing changed");
+
+    // Rendering: everything on screen, labels present, state colours used.
+    ui::DisplayList list;
+    view.render(&list, [](int id) { return id == 1 ? std::string("running") : std::string("failed"); });
+    bool cellLabel = false, appLabel = false, running = false, problem = false, offScreen = false;
+    for (const auto &cmd : list.commands()) {
+        if (cmd.kind == ui::DrawCommand::Kind::Text) {
+            cellLabel = cellLabel || cmd.text == "Cell 1";
+            appLabel = appLabel || cmd.text == "Browser";
+            if (cmd.rect.x + ui::textLength(cmd.text) * 8 > screen.width)
+                offScreen = true;
+        } else if (cmd.rect.x < 0 || cmd.rect.y < 0 || cmd.rect.x + cmd.rect.width > screen.width ||
+                   cmd.rect.y + cmd.rect.height > screen.height) {
+            offScreen = true;
+        }
+        running = running || (cmd.kind == ui::DrawCommand::Kind::Frame && cmd.color == ui::colors::running);
+        problem = problem || (cmd.kind == ui::DrawCommand::Kind::Frame && cmd.color == ui::colors::problem);
+    }
+    require(cellLabel && appLabel, "preview shows cell numbers and app names");
+    require(running && problem, "cell frames show running and failed state");
+    require(!offScreen, "nothing is drawn outside the screen");
+
+    // A tiny screen still renders without drawing outside it.
+    AdminView small(profile, settings, {0, 0, 640, 480});
+    ui::DisplayList smallList;
+    small.render(&smallList);
+    bool smallOff = false;
+    for (const auto &cmd : smallList.commands()) {
+        if (cmd.kind != ui::DrawCommand::Kind::Text &&
+            (cmd.rect.x + cmd.rect.width > 640 || cmd.rect.y + cmd.rect.height > 480))
+            smallOff = true;
+        if (cmd.kind == ui::DrawCommand::Kind::Text && cmd.rect.x + ui::textLength(cmd.text) * 8 > 640)
+            smallOff = true;
+    }
+    require(!smallOff, "Admin View fits a 640x480 screen");
+
+    // Regression (found by fuzzing): the layout changes while a grid line is
+    // being dragged, so the dragged line no longer exists.
+    AdminView dragging(profile, settings, screen);
+    clickCell(dragging, 2);
+    clickButton(dragging, "split-h"); // three columns, the new line is visible in cell 2
+    const auto edges3 = dragging.profile().layout.columnEdges(dragging.previewRect());
+    const int dy = dragging.previewRect().y + 10;
+    dragging.handle({ui::InputEvent::Kind::MouseDown, edges3[2], dy}); // grab the last line
+    for (const auto &b : dragging.buttons()) {
+        if (b.id == "discard") // back to two columns, mouse still held
+            dragging.handle({ui::InputEvent::Kind::MouseDown, b.rect.x + 2, b.rect.y + 2});
+    }
+    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy});
+    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy});
+    require(dragging.profile().layout.columns() == 2 && dragging.profile().layout.validate(),
+            "a layout change during a drag cancels the drag safely");
+}
+
+#include "png_samples.inc"
+
+bool pixelIs(const image::Rgba &img, int x, int y, int r, int g, int b, int a)
+{
+    const std::uint8_t *p = img.pixels.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) + static_cast<std::size_t>(x)) * 4;
+    return p[0] == r && p[1] == g && p[2] == b && p[3] == a;
+}
+
+void testPngDecoder()
+{
+    image::Rgba img;
+    std::string error;
+    require(image::decodePng(png_rgbaFilters, &img, &error), "PNG: RGBA with every filter decodes");
+    require(img.width == 5 && img.height == 5 && img.pixels.size() == 100, "PNG: RGBA size");
+    bool all = true;
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 5; ++x)
+            all = all && pixelIs(img, x, y, x * 50, y * 60, (x * y * 13) & 255, 255 - x * 10);
+    require(all, "PNG: filters None/Sub/Up/Average/Paeth are undone");
+
+    for (const std::string_view data : {png_rgbStored, png_rgbFixed}) {
+        require(image::decodePng(data, &img, &error), "PNG: stored and fixed-Huffman blocks decode");
+        require(img.width == 3 && img.height == 2 && pixelIs(img, 0, 0, 255, 0, 0, 255) &&
+                    pixelIs(img, 2, 0, 0, 0, 255, 255) && pixelIs(img, 2, 1, 70, 80, 90, 255),
+                "PNG: RGB pixels are right");
+    }
+    require(image::decodePng(png_palette, &img, &error), "PNG: 2-bit palette decodes");
+    require(img.width == 4 && pixelIs(img, 0, 0, 255, 0, 0, 0) && pixelIs(img, 1, 0, 0, 255, 0, 128) &&
+                pixelIs(img, 2, 0, 0, 0, 255, 255) && pixelIs(img, 3, 0, 255, 255, 255, 255),
+            "PNG: palette with tRNS alpha");
+    require(image::decodePng(png_gray16, &img, &error), "PNG: 16-bit grey decodes");
+    require(pixelIs(img, 0, 0, 0x12, 0x12, 0x12, 255) && pixelIs(img, 1, 0, 0xff, 0xff, 0xff, 255),
+            "PNG: 16-bit grey keeps the high byte");
+    require(image::decodePng(png_gray1, &img, &error), "PNG: 1-bit grey decodes");
+    require(img.width == 3 && pixelIs(img, 0, 0, 255, 255, 255, 255) && pixelIs(img, 1, 0, 0, 0, 0, 255) &&
+                pixelIs(img, 2, 0, 255, 255, 255, 255),
+            "PNG: 1-bit grey is scaled to 0/255");
+    require(image::decodePng(png_rgbTrns, &img, &error), "PNG: RGB with tRNS decodes");
+    require(pixelIs(img, 0, 0, 0, 0, 0, 0) && pixelIs(img, 1, 0, 9, 9, 9, 255), "PNG: RGB tRNS colour is transparent");
+    require(image::decodePng(png_grayAlpha, &img, &error) && pixelIs(img, 0, 0, 200, 200, 200, 100),
+            "PNG: grey with alpha");
+    require(image::decodePng(png_big, &img, &error) && img.width == 64 && img.height == 64 &&
+                pixelIs(img, 63, 63, (63 * 4) & 255, (63 * 4) & 255, 0, 255) &&
+                pixelIs(img, 10, 20, 40, 80, 90, 255),
+            "PNG: a bigger dynamic-Huffman image");
+
+    error.clear();
+    require(!image::decodePng(png_interlaced, &img, &error) && !error.empty(), "PNG: interlaced is refused with a reason");
+    require(!image::decodePng("not a png", &img, &error), "PNG: garbage is refused");
+    require(!image::decodePng(std::string_view(), &img, &error), "PNG: empty input is refused");
+    require(!image::decodePng(png_big, &img, &error, 32), "PNG: images bigger than maxSide are refused");
+    // Every truncation and every single-byte change must fail cleanly or decode,
+    // never crash or read out of bounds.
+    const std::string big(png_big);
+    for (std::size_t n = 0; n < big.size(); n += 7)
+        require(!image::decodePng(std::string_view(big.data(), n), &img, &error), "PNG: truncated input is refused");
+    std::string mutated = big;
+    for (std::size_t i = 8; i < mutated.size(); i += 3) {
+        const char saved = mutated[i];
+        mutated[i] = static_cast<char>(saved ^ 0x5a);
+        (void)image::decodePng(mutated, &img, &error);
+        mutated[i] = saved;
+    }
+    require(true, "PNG: mutated input does not crash");
+
+#ifdef WW_SOURCE_DIR
+    std::ifstream logo(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
+    const std::string logoData((std::istreambuf_iterator<char>(logo)), std::istreambuf_iterator<char>());
+    require(image::decodePng(logoData, &img, &error) && img.width == 960 && img.height == 320,
+            "PNG: the example logo.png decodes");
+    bool opaque = false, transparent = false;
+    for (std::size_t i = 3; i < img.pixels.size(); i += 4) {
+        opaque = opaque || img.pixels[i] == 255;
+        transparent = transparent || img.pixels[i] == 0;
+    }
+    require(opaque && transparent, "PNG: the example logo has opaque and transparent pixels");
+#endif
+}
+
+void testImageScaleAndNoise()
+{
+    {
+        const auto lcd = image::brokenLcd(320, 200, 3), glass = image::crackedGlass(320, 200, 3);
+        require(lcd.size() == 320u * 200 * 4 && glass.size() == lcd.size() && lcd != glass &&
+                    image::brokenLcd(320, 200, 3) == lcd && image::brokenLcd(1, 1, 9).size() == 4,
+                "stoy looks: whole-screen pictures, the same for the same seed, tiny sizes work");
+        image::StoyStyle s{};
+        require(image::parseStoyStyle("v2", &s) && s == image::StoyStyle::V2 && !image::parseStoyStyle("x", &s) &&
+                    image::stoyFileName(image::StoyStyle::V3) == "stoy-v3.png" && image::stoyFileName(image::StoyStyle::Static).empty(),
+                "stoy looks: names");
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
+        const auto own = image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, bytes);
+        require(own.size() == 300u * 100 * 4 && own != image::brokenLcd(300, 100, 5),
+                "stoy v1: the operator's PNG covers the screen");
+        require(image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, "") == image::brokenLcd(300, 100, 5) &&
+                    image::stoyPicture(image::StoyStyle::V2, 300, 100, 5, "not a png") == image::crackedGlass(300, 100, 5),
+                "stoy v1..v3: without a usable file a built-in broken screen, never the apps");
+    }
+    image::Rgba img;
+    img.width = 4;
+    img.height = 2;
+    img.pixels.assign(32, 0);
+    for (std::size_t i = 0; i < 32; i += 4) {
+        img.pixels[i] = 200;
+        img.pixels[i + 3] = 255;
+    }
+    const image::Rgba half = image::scaleToFit(img, 2, 100);
+    require(half.width == 2 && half.height == 1 && pixelIs(half, 0, 0, 200, 0, 0, 255), "image: shrinking keeps aspect and colour");
+    const image::Rgba up = image::scaleToFit(img, 40, 40);
+    require(up.width == 40 && up.height == 20 && pixelIs(up, 20, 10, 200, 0, 0, 255), "image: growing keeps aspect and colour");
+    require(image::scaleToFit(img, 0, 10).pixels.empty(), "image: no room gives an empty image");
+
+    image::Rgba clear = img;
+    clear.pixels[3] = 0; // first pixel transparent
+    const auto bgra = image::toBgra(clear, ui::Color{10, 20, 30});
+    require(bgra.size() == 32 && bgra[0] == 30 && bgra[1] == 20 && bgra[2] == 10 && bgra[3] == 255,
+            "image: transparent pixels show the background, as BGRA");
+    require(bgra[4] == 0 && bgra[5] == 0 && bgra[6] == 200, "image: opaque pixels keep their colour, as BGRA");
+
+    const auto a = image::noiseTile(64, 1), b = image::noiseTile(64, 2);
+    require(a.size() == 64 * 64 * 4 && a != b, "noise: tiles have the right size and differ by seed");
+    std::set<int> levels;
+    bool grey = true;
+    for (std::size_t i = 0; i < a.size(); i += 4) {
+        levels.insert(a[i]);
+        grey = grey && a[i] == a[i + 1] && a[i + 1] == a[i + 2] && a[i + 3] == 255;
+    }
+    require(grey && levels.size() > 32, "noise: grey static with many levels, not a black screen");
+    require(image::noiseTile(64, 1) == a, "noise: the same seed gives the same tile");
+}
+
+void testLogFile()
+{
+    require(LogFile::timestamp(0) == "1970-01-01T00:00:00Z", "log: UTC ISO timestamp");
+    require(LogFile::timestamp(1797415445) == "2026-12-16T10:04:05Z", "log: timestamp of a 2026 date");
+    const auto dir = std::filesystem::temp_directory_path() / ("ww-log-test-" + std::to_string(std::rand()));
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "wonderwall.log";
+    {
+        LogFile log;
+        require(log.open(path, 100), "log: opens");
+        log.write("first line");
+        std::ifstream in(path);
+        std::string line;
+        std::getline(in, line);
+        require(line.size() == 21 + 10 && line.substr(20) == " first line" && line[10] == 'T',
+                "log: lines are flushed with a timestamp");
+        for (int i = 0; i < 10; ++i)
+            log.write("line number " + std::to_string(i));
+    }
+    auto rotated = path;
+    rotated += ".1";
+    require(std::filesystem::exists(rotated), "log: a full file is rotated to .1");
+    require(std::filesystem::file_size(path) <= 100 + 64, "log: the current file stays small");
+    LogFile bad;
+    std::string error;
+    require(!bad.open(dir / "missing" / "x.log", 100, &error) && !error.empty(), "log: an unwritable path is reported");
+    bad.write("ignored"); // must not crash
+    std::filesystem::remove_all(dir);
+}
+
+void testClock()
+{
+    using namespace ww::ui;
+    require(segmentsFor('8') == 0x7f && segmentsFor('1') == 0x06 && segmentsFor('-') == 0x40 && segmentsFor('x') == 0,
+            "clock: seven-segment shapes");
+    require(offsetLabel(0) == "UTC" && offsetLabel(60) == "UTC+01:00" && offsetLabel(-210) == "UTC-03:30",
+            "clock: offset labels");
+    const ClockTime z = utcClock(1797415445);
+    require(z.year == 2026 && z.month == 12 && z.day == 16 && z.hour == 10 && z.minute == 4 && z.second == 5,
+            "clock: UTC from a time_t");
+    const int offset = utcOffsetMinutes(1797415445);
+    require(offset > -1440 && offset < 1440 && offset % 15 == 0, "clock: the local offset is sane");
+    require(isClockCommand({"wonderwall:clock"}) && !isClockCommand({"wonderwall:clock", "x"}) && !isClockCommand({"clock"}),
+            "clock: the catalog command");
+
+    DisplayList list;
+    const Rect area{100, 50, 600, 400};
+    renderClock(&list, area, ClockTime{2026, 12, 16, 10, 24, 5}, z, 60);
+    int fills = 0;
+    bool inside = true;
+    std::string texts;
+    for (const auto &c : list.commands()) {
+        if (c.kind == DrawCommand::Kind::Fill) {
+            ++fills;
+            inside = inside && c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
+                     c.rect.y + c.rect.height <= area.y + area.height && c.rect.width > 0 && c.rect.height > 0;
+        } else if (c.kind == DrawCommand::Kind::Text) {
+            texts += c.text + "|";
+        }
+    }
+    require(fills > 40 && inside, "clock: the face is drawn inside its cell");
+    require(texts.find("LOCAL  UTC+01:00") != std::string::npos &&
+                texts.find("ZULU  UTC") != std::string::npos,
+            "clock: local and Zulu labels");
+    DisplayList tiny;
+    renderClock(&tiny, Rect{0, 0, 10, 10}, ClockTime{}, ClockTime{}, 0);
+    require(!tiny.commands().empty(), "clock: a tiny cell still gets its background, without crashing");
+}
+
+ww::ui::FontMetrics testMeasure(int size)
+{
+    return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
+}
+
+void testFeedParsing()
+{
+    feed::Feed f;
+    std::string error;
+    const std::string rss = R"(<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel><title>NRK &#8211; Toppsaker</title><image><title>logo</title></image>
+<item><media:title>not this</media:title><title><![CDATA[Fjellet & fjorden]]></title>
+  <description>&lt;p&gt;Sol i &lt;b&gt;Bergen&lt;/b&gt;   i dag&lt;/p&gt;</description>
+  <pubDate>Wed, 16 Dec 2026 18:05:00 +0100</pubDate></item>
+<item><title>Bl&#xE5;b&#230;r &amp; tyttebær</title><content:encoded><![CDATA[<p>Full <i>tekst</i></p>]]></content:encoded></item>
+<item/>
+<item><title></title></item>
+</channel></rss>)";
+    require(feed::parse(rss, &f, &error), "feed: RSS parses");
+    require(f.title == "NRK \xE2\x80\x93 Toppsaker", "feed: the channel title, numeric entity decoded");
+    require(f.items.size() == 2, "feed: empty items are skipped");
+    require(f.items[0].title == "Fjellet & fjorden", "feed: CDATA title, media:title is not the title");
+    require(f.items[0].summary == "Sol i Bergen i dag", "feed: escaped HTML in the summary is removed");
+    require(f.items[0].date == "Wed, 16 Dec 2026 18:05:00 +0100" && f.items[0].source == f.title, "feed: date and source");
+    require(f.items[1].title == "Bl\xC3\xA5" "b\xC3\xA6r & tyttebær", "feed: hex and decimal entities become UTF-8");
+    require(f.items[1].summary == "Full tekst", "feed: content:encoded when there is no description");
+
+    const std::string atom = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title type="text">Yr</title>
+<entry><title>Kaldt</title><summary>Minus ti</summary><updated>2026-12-16T07:30:00Z</updated></entry>
+<entry><atom:title>Snø</atom:title><content type="html">&lt;b&gt;Mye&lt;/b&gt; snø</content></entry></feed>)";
+    require(feed::parse(atom, &f, &error) && f.title == "Yr" && f.items.size() == 2, "feed: Atom parses");
+    require(f.items[0].summary == "Minus ti" && f.items[0].date == "2026-12-16T07:30:00Z", "feed: Atom summary and date");
+    require(f.items[1].title == "Snø" && f.items[1].summary == "Mye snø", "feed: atom: prefix and HTML content");
+
+    require(!feed::parse("<html><body>404</body></html>", &f, &error) && !error.empty(), "feed: a web page is not a feed");
+    require(!feed::parse(std::string(100, 'x'), &f, &error, 100, 50), "feed: too large is refused");
+    require(feed::parse("<rss><channel><item><title>A</title></item><item><title>B</title></item></channel></rss>", &f,
+                        &error, 1) && f.items.size() == 1, "feed: at most maxItems");
+    // Broken input never crashes and never reads past the end.
+    const std::string cuts[] = {"<rss><item><title>A", "<rss><item><title", "<rss><item", "<rss><item><title>&#99999999999;</title></item>",
+                                "<rss><item><title><![CDATA[x</title></item>", "<rss><item><title>&#x;&#;&bogus;&</title></item>"};
+    for (const auto &cut : cuts)
+        (void)feed::parse(cut, &f, &error);
+    require(feed::parse(cuts[5], &f, &error) && f.items.size() == 1 && f.items[0].title == "&#x;&#;&bogus;&",
+            "feed: bad entities are kept as text");
+
+    require(feed::filePathOf("file:///tmp/f.xml") == "/tmp/f.xml" && feed::filePathOf("https://x") == "" &&
+                feed::filePathOf("file://localhost/a.xml") == "/a.xml",
+            "feed: file:// addresses");
+}
+
+void testTicker()
+{
+    using namespace ww::ui;
+    require(isTickerCommand({"wonderwall:rss", "https://a"}) && !isTickerCommand({"wonderwall:rss"}),
+            "ticker: the catalog command needs an address");
+    require(tickerUrls({"wonderwall:rss", "https://a", "file:///b"}).size() == 2, "ticker: several feeds");
+    require(tickerStyle({0, 0, 1920, 120}) == TickerStyle::Ticker && tickerStyle({0, 0, 300, 600}) == TickerStyle::Ticker &&
+                tickerStyle({0, 0, 960, 540}) == TickerStyle::Carousel,
+            "ticker: a strip is a ticker, a bigger cell a carousel");
+
+    require(wrapText("en to tre fire", 7, 5) == std::vector<std::string>{"en to", "tre", "fire"}, "wrap: by words");
+    require(wrapText("en to tre fire fem", 7, 2) == std::vector<std::string>{"en to", "tre..."}, "wrap: cut with ...");
+    require(wrapText("abcdefghij", 4, 5) == std::vector<std::string>{"abcd", "efgh", "ij"}, "wrap: long words are cut");
+    require(wrapText("æøå æøå", 3, 3) == std::vector<std::string>{"æøå", "æøå"}, "wrap: counts characters, not bytes");
+    require(utf8Slice("blåbær", 2, 3) == "åbæ" && utf8Slice("ab", 5, 2).empty(), "utf8Slice by code points");
+    require(shortDate("Wed, 16 Dec 2026 18:05:00 +0100") == "16 Dec 18:05" && shortDate("2026-12-16T07:30:00Z") == "16.12 07:30" &&
+                shortDate("i går") == "i går",
+            "shortDate");
+
+    std::vector<feed::Item> items(3);
+    items[0].title = "Første sak";
+    items[0].summary = "Mer om den første saken.";
+    items[0].source = "NRK";
+    items[1].title = "Andre sak";
+    items[2].title = "Tredje sak";
+    const auto texts = [](const DisplayList &l) {
+        std::string all;
+        for (const auto &c : l.commands())
+            if (c.kind == DrawCommand::Kind::Text)
+                all += c.text + "|";
+        return all;
+    };
+    const auto clipped = [](const DisplayList &l, const Rect &r) {
+        bool open = false, inside = true;
+        for (const auto &c : l.commands()) {
+            if (c.kind == DrawCommand::Kind::Clip) {
+                open = c.rect.width > 0;
+                inside = inside && (!open || (c.rect.x == r.x && c.rect.width == r.width));
+            } else if (c.kind == DrawCommand::Kind::Text) {
+                inside = inside && open && c.size > 0;
+            }
+        }
+        return inside && !open;
+    };
+
+    const Rect strip{0, 900, 1920, 120};
+    DisplayList a, b;
+    renderTicker(&a, strip, items, "", 0.0, testMeasure);
+    renderTicker(&b, strip, items, "", 1.0, testMeasure);
+    require(texts(a).find("Første sak") != std::string::npos, "ticker: headlines are drawn");
+    require(clipped(a, strip), "ticker: text is big and clipped to the cell");
+    int ax = 0, bx = 0;
+    for (const auto &c : a.commands()) if (c.kind == DrawCommand::Kind::Text) { ax = c.rect.x; break; }
+    for (const auto &c : b.commands()) if (c.kind == DrawCommand::Kind::Text) { bx = c.rect.x; break; }
+    require(bx < ax, "ticker: the text moves left as time goes");
+    require(tickerAnimating(strip, 3, 0.0), "ticker: always animating");
+
+    const Rect big{0, 0, 960, 540};
+    DisplayList c1, c2, slide;
+    renderTicker(&c1, big, items, "", 1.0, testMeasure);
+    renderTicker(&c2, big, items, "", kCarouselSeconds + 1.0, testMeasure);
+    renderTicker(&slide, big, items, "", kCarouselSeconds - kCarouselSlide / 2, testMeasure);
+    require(texts(c1).find("Første sak") != std::string::npos && texts(c1).find("Andre sak") == std::string::npos &&
+                texts(c1).find("Mer om den første saken.") != std::string::npos && texts(c1).find("NRK") != std::string::npos,
+            "carousel: one story with source and summary");
+    require(texts(c2).find("Andre sak") != std::string::npos && texts(c2).find("Første sak") == std::string::npos,
+            "carousel: the next story after the interval");
+    require(texts(slide).find("Første sak") != std::string::npos && texts(slide).find("Andre sak") != std::string::npos,
+            "carousel: both stories during the slide");
+    require(clipped(slide, big), "carousel: the slide is clipped to the cell");
+    require(!tickerAnimating(big, 3, 1.0) && tickerAnimating(big, 3, kCarouselSeconds - 0.3),
+            "carousel: animates only during the slide");
+    int dots = 0;
+    for (const auto &cmd : c1.commands())
+        dots += cmd.kind == DrawCommand::Kind::Fill && cmd.rect.width == cmd.rect.height && cmd.rect.width < 20 ? 1 : 0;
+    require(dots == 3, "carousel: a dot per story");
+
+    TickerSource source({"https://a", "https://b"});
+    require(source.due(0).size() == 2 && source.due(1).empty(), "source: each feed is fetched once at a time");
+    require(source.status() == "Fetching news...", "source: says it is fetching");
+    source.deliver("https://a", true, "<rss><channel><title>A</title><item><title>a1</title></item></channel></rss>", "", 2);
+    source.deliver("https://b", false, "", "timed out", 2);
+    require(source.items().size() == 1 && source.items()[0].source == "A", "source: stories from the feeds that answered");
+    require(source.due(2 + TickerSource::kRetrySeconds - 1).empty() &&
+                source.due(2 + TickerSource::kRetrySeconds) == std::vector<std::string>{"https://b"},
+            "source: a failed feed is tried again after a minute");
+    source.deliver("https://b", true, "garbage", "", 70);
+    require(source.items().size() == 1, "source: a broken answer keeps what is shown");
+    require(source.due(2 + TickerSource::kRefreshSeconds - 1) == std::vector<std::string>{"https://b"},
+            "source: a good feed waits ten minutes, a failed one retries");
+    require(source.due(2 + TickerSource::kRefreshSeconds) == std::vector<std::string>{"https://a"},
+            "source: feeds refresh every ten minutes");
+    TickerSource broken({"https://x"});
+    (void)broken.due(0);
+    broken.deliver("https://x", false, "", "no network", 0);
+    require(broken.items().empty() && broken.status().find("no network") != std::string::npos,
+            "source: the reason is shown when nothing could be fetched");
+
+    DisplayList waiting;
+    renderTicker(&waiting, strip, {}, "Henter nyheter", 0.0, testMeasure);
+    require(texts(waiting).find("Henter nyheter") != std::string::npos, "ticker: status while there are no items");
+    DisplayList tiny;
+    renderTicker(&tiny, {0, 0, 3, 3}, items, "", 5.0, testMeasure);
+    renderTicker(&tiny, {0, 0, 0, 0}, items, "", 5.0, testMeasure);
+    require(true, "ticker: tiny cells do not crash");
+    {
+        feed::Item story;
+        story.title = "Regjeringen legger fram ny plan for kraftnettet i hele landet etter flere uker med rekordhøye strømpriser";
+        story.summary = "Planen skal gi raskere utbygging av linjer og nye regler for tilkobling. " 

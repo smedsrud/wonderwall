@@ -1157,7 +1157,7 @@ void testImageScaleAndNoise()
                 "stoy looks: whole-screen pictures, the same for the same seed, tiny sizes work");
         image::StoyStyle s{};
         require(image::parseStoyStyle("v2", &s) && s == image::StoyStyle::V2 && !image::parseStoyStyle("x", &s) &&
-                    image::stoyFileName(image::StoyStyle::V3) == "stoy-v3.png" && image::stoyFileName(image::StoyStyle::Static).empty(),
+                    image::stoyFileName(image::StoyStyle::V3) == "scramble-v3.png" && image::stoyFileName(image::StoyStyle::Static).empty(),
                 "stoy looks: names");
         std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
         const std::string bytes((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
@@ -1427,6 +1427,16 @@ void testTicker()
     renderTicker(&tiny, {0, 0, 3, 3}, items, "", 5.0, testMeasure);
     renderTicker(&tiny, {0, 0, 0, 0}, items, "", 5.0, testMeasure);
     require(true, "ticker: tiny cells do not crash");
+    {
+        feed::Item story;
+        story.title = "Regjeringen legger fram ny plan for kraftnettet i hele landet etter flere uker med rekordhøye strømpriser";
+        story.summary = "Planen skal gi raskere utbygging av linjer og nye regler for tilkobling. "
+                        "Industrien har lenge bedt om tydeligere tidsfrister, og flere fylker har ventet i mange år. "
+                        "Opposisjonen mener tiltakene kommer for sent og vil ha strakstiltak allerede i vinter.";
+        DisplayList big;
+        renderTicker(&big, {0, 0, 960, 540}, {story}, "", 1.0, testMeasure);
+        require(texts(big).find("...") == std::string::npos && texts(big).find("vinter") != std::string::npos, "carousel: a long story in a big cell fits without being cut off");
+    }
 }
 
 void testDeleteCellAndBorders()

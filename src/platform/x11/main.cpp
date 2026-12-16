@@ -366,9 +366,9 @@ Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
 std::string logoPathFor(const std::string &profilePath);
-bool stoyReload = true; // set when STOY turns on: a replaced stoy-vN.png shows
+bool stoyReload = true; // set when STOY turns on: a replaced scramble-vN.png shows
 
-// Looks v1..v3: one still picture of the whole screen from stoy-vN.png next
+// Looks v1..v3: one still picture of the whole screen from scramble-vN.png next
 // to the profile (or a built-in broken screen), made when STOY turns on.
 void drawStoyPicture()
 {
