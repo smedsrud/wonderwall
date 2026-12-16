@@ -76,6 +76,7 @@ int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
 bool selfTest = false;
+bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
 struct Cell {
     int id = 0;
@@ -399,6 +400,27 @@ std::string cellState(int id)
     return text;
 }
 
+// WonderWall owns the screen: hide every other app, so only the wall and
+// the cell apps are visible (on Linux and Windows nothing else runs at all).
+// Cmd+Tab still brings an app back; clicking the wall hides them again.
+void showOnlyWall()
+{
+    if (keepOtherApps || selfTest)
+        return;
+    const pid_t self = getpid();
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.processIdentifier == self)
+            continue;
+        bool cellApp = false;
+        for (const auto &cell : cells)
+            cellApp = cellApp || (cell.pid > 0 && cell.pid == app.processIdentifier);
+        if (cellApp)
+            [app unhide];
+        else if (!app.hidden)
+            [app hide];
+    }
+}
+
 } // namespace
 
 static NSColor *toNSColor(ww::ui::Color c)
@@ -447,6 +469,12 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 - (BOOL)isFlipped
 {
     return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    (void)event;
+    showOnlyWall();
 }
 
 - (void)drawRect:(NSRect)dirty
@@ -615,6 +643,12 @@ static std::unique_ptr<ww::AdminView> adminView;
     stoy.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     stoy.target = self;
     [appMenu addItem:stoy];
+    NSMenuItem *wall = [[NSMenuItem alloc] initWithTitle:@"Show only WonderWall (hide other apps)"
+                                                  action:@selector(showWall:)
+                                           keyEquivalent:@"w"];
+    wall.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    wall.target = self;
+    [appMenu addItem:wall];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Quit WonderWall (stops all apps)" action:@selector(terminate:) keyEquivalent:@"q"];
     appItem.submenu = appMenu;
@@ -625,6 +659,12 @@ static std::unique_ptr<ww::AdminView> adminView;
 {
     (void)sender;
     [self openAdmin:"menu"];
+}
+
+- (void)showWall:(id)sender
+{
+    (void)sender;
+    showOnlyWall();
 }
 
 - (void)toggleStoy:(id)sender
@@ -692,6 +732,7 @@ static std::unique_ptr<ww::AdminView> adminView;
     }
 
     supervisor->startAll(Clock::now());
+    showOnlyWall();
     // Admin View opens at start only when there is nothing to show yet or
     // the profile could not be used; otherwise the apps are the point.
     if (profileSource != ww::ProfileSource::Profile)
@@ -758,6 +799,7 @@ static std::unique_ptr<ww::AdminView> adminView;
 - (void)closeAdmin
 {
     [self.adminWindow orderOut:nil];
+    showOnlyWall();
     log("Admin View closed; WonderWall keeps running. Cmd+, or the Dock icon opens it, Cmd+Q quits.");
 }
 
@@ -1001,13 +1043,15 @@ int main(int argc, char **argv)
             controlPath = argv[++i];
         } else if (arg == "--self-test") {
             selfTest = true;
+        } else if (arg == "--keep-other-apps") {
+            keepOtherApps = true;
         } else {
-            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n");
+            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n");
             return 2;
         }
     }
     if (profilePath.empty()) {
-        std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n");
+        std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n");
         return 2;
     }
     if (settingsPath.empty()) {
