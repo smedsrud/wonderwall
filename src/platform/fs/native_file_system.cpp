@@ -1,6 +1,7 @@
 #include "platform/fs/native_file_system.h"
 
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #ifdef _WIN32
@@ -167,5 +168,21 @@ bool NativeFileSystem::writeAtomic(const std::string &path, const std::string &c
 }
 
 #endif
+
+} // namespace ww
+
+namespace ww {
+
+bool NativeFileSystem::remove(const std::string &path, std::string *error)
+{
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(std::u8string(path.begin(), path.end())), ec); // UTF-8; missing is fine
+    if (ec) {
+        if (error)
+            *error = path + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
 
 } // namespace ww

@@ -793,6 +793,8 @@ void reapChildren()
 
 // Notices `wonderwall config ...` over SSH (or an editor) changing the files.
 ww::ChangeWatch fileWatch;
+ww::ChangeWatch logoWatch; // a new logo.png is shown without restarting the apps
+void reloadLogo();
 
 bool handleCommand(const std::string &line);
 
@@ -846,6 +848,8 @@ void runTimers()
         readInbox();
         startFetches();
         ww::NativeFileSystem fs;
+        if (logoWatch.changed(fs))
+            reloadLogo();
         if (fileWatch.changed(fs)) {
             if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
                 log("%s changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
@@ -1228,6 +1232,20 @@ std::string logoPathFor(const std::string &profilePath)
 {
     const auto slash = profilePath.find_last_of('/');
     return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+}
+
+void loadLogo(const std::string &path);
+
+void reloadLogo()
+{
+    for (auto &entry : wall.scaled)
+        if (entry.second.first != None)
+            XFreePixmap(dpy, entry.second.first);
+    wall.scaled.clear();
+    wall.logo = {};
+    loadLogo(logoPathFor(profilePathForSave));
+    log("logo %s", wall.logo.width > 0 ? "changed" : "removed");
+    wall.dirty = true;
 }
 
 void loadLogo(const std::string &path)
@@ -1690,9 +1708,10 @@ int main(int argc, char **argv)
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
     {
         ww::NativeFileSystem fs;
-        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath,
-                            logoPathFor(profilePath)}); // a new logo.png is picked up too
+        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath});
+        logoWatch.setPaths({logoPathFor(profilePath)});
         fileWatch.reset(fs);
+        logoWatch.reset(fs);
     }
 
     dpy = XOpenDisplay(nullptr);

@@ -617,14 +617,17 @@ void placeWindows()
 
 // Notices `wonderwall config ...` (or an editor) changing the files.
 ww::ChangeWatch fileWatch;
+ww::ChangeWatch logoWatch;
 int watchTicks = 0;
 
 void loadEverything()
 {
     ww::NativeFileSystem fs;
-    fileWatch.setPaths({profilePath, settingsPath, logoPath()}); // a new logo is picked up too
+    fileWatch.setPaths({profilePath, settingsPath});
+    logoWatch.setPaths({logoPath()}); // a new logo is shown without restarting the apps
     wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
     fileWatch.reset(fs);
+    logoWatch.reset(fs);
     ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
     profile = std::move(loaded.profile);
     profileSource = loaded.source;
@@ -1369,6 +1372,11 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     if (++watchTicks >= 4) { // once a second: did someone change the profile or catalog?
         watchTicks = 0;
         ww::NativeFileSystem fs;
+        if (logoWatch.changed(fs)) {
+            wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
+            log("logo %s %s", logoPath().c_str(), wallLogo ? "changed" : "removed");
+            [self.wallView setNeedsDisplay:YES];
+        }
         if (fileWatch.changed(fs)) {
             if (ww::loadProfile(fs, profilePath).source != ww::ProfileSource::Profile) {
                 log("%s changed but cannot be used; keeping the current profile", profilePath.c_str());

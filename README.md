@@ -45,6 +45,8 @@ The project will validate each platform approach before claiming that external w
               "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
 ```
 
+**Logo**: `logo.png` next to the profile is shown in every cell without an app. It is an ordinary file, not built into the program: replace it, or run `wonderwall --profile P config logo our-logo.png`, and a running WonderWall shows the new one within a few seconds without restarting the apps. PNG only (WonderWall decodes PNG itself, with no libraries); export an SVG logo as PNG first.
+
 Built-in apps are drawn by WonderWall itself, with no process to start:
 
 - `["wonderwall:clock"]`: the date and the time here and in UTC (Zulu).

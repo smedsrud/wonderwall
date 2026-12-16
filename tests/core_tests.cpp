@@ -573,6 +573,11 @@ struct MemoryFs : FileSystem
         files[path] = content;
         return true;
     }
+    bool remove(const std::string &path, std::string *) override
+    {
+        files.erase(path);
+        return true;
+    }
 };
 
 void testProfileStore()
@@ -866,6 +871,21 @@ void testConfigCli()
             "delete removes a cell and says who took its place");
     require(run({"delete", "1"}).exitCode == 0 && saved().layout.cells().size() == 1, "delete down to one cell");
     require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
+
+    {
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/examples/logo.png", std::ios::binary);
+        fs.files["/tmp/new.png"] = std::string((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
+        fs.files["/tmp/logo.svg"] = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        const std::string logo = P.substr(0, P.find_last_of("/") + 1) + "logo.png";
+        r = run({"logo", "/tmp/new.png"});
+        require(r.exitCode == 0 && fs.files[logo] == fs.files["/tmp/new.png"], "config logo copies a PNG next to the profile");
+        r = run({"logo", "/tmp/logo.svg"});
+        require(r.exitCode == 1 && r.err.find("SVG is not supported") != std::string::npos &&
+                    fs.files[logo] == fs.files["/tmp/new.png"],
+                "config logo refuses what is not a PNG and keeps the old logo");
+        r = run({"logo", "none"});
+        require(r.exitCode == 0 && !fs.files.count(logo), "config logo none removes it");
+    }
 }
 
 void testAdminView()

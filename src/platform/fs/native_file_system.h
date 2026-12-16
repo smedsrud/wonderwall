@@ -13,6 +13,7 @@ public:
     bool read(const std::string &path, std::string *content, std::string *error) override;
     bool writeAtomic(const std::string &path, const std::string &content,
                      std::string *error) override;
+    bool remove(const std::string &path, std::string *error) override;
 };
 
 } // namespace ww

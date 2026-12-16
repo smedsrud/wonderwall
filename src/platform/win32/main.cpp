@@ -796,6 +796,8 @@ void readInbox()
 
 // Notices `wonderwall config ...` (or an editor) changing the files.
 ww::ChangeWatch fileWatch;
+ww::ChangeWatch logoWatch; // a new logo.png is shown without restarting the apps
+void reloadLogo();
 int watchTicks = 0;
 
 // News cells move (a ticker scrolls, a carousel slides): about 30 times a
@@ -843,6 +845,8 @@ void onTick()
     if (++watchTicks >= 4) { // once a second
         watchTicks = 0;
         ww::NativeFileSystem fs;
+        if (logoWatch.changed(fs))
+            reloadLogo();
         if (fileWatch.changed(fs)) {
             if (ww::loadProfile(fs, narrow(profilePathForSave)).source != ww::ProfileSource::Profile) {
                 log(L"%ls changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
@@ -1262,6 +1266,18 @@ std::wstring logoPathFor(const std::wstring &profilePath)
     return (std::filesystem::path(profilePath).parent_path() / L"logo.png").wstring();
 }
 
+void loadLogo(const std::wstring &path);
+
+void reloadLogo()
+{
+    wall.scaled.clear();
+    wall.logo = {};
+    loadLogo(logoPathFor(profilePathForSave));
+    log(L"logo %ls", wall.logo.width > 0 ? L"changed" : L"removed");
+    if (wall.window)
+        InvalidateRect(wall.window, nullptr, FALSE);
+}
+
 void loadLogo(const std::wstring &path)
 {
     std::ifstream in(std::filesystem::path(path), std::ios::binary);
@@ -1485,9 +1501,10 @@ int wmain(int argc, wchar_t **argv)
     {
         ww::NativeFileSystem fs;
         fileWatch.setPaths({narrow(profilePath),
-                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath),
-                            narrow(logoPathFor(profilePath))}); // a new logo.png is picked up too
+                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath)});
+        logoWatch.setPaths({narrow(logoPathFor(profilePath))});
         fileWatch.reset(fs);
+        logoWatch.reset(fs);
         DeleteFileW(inboxPath(profilePath).c_str()); // stale commands from before this start
     }
 

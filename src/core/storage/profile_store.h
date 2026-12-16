@@ -24,6 +24,8 @@ public:
     // either the old or the new file, never a partial one.
     virtual bool writeAtomic(const std::string &path, const std::string &content,
                              std::string *error) = 0;
+    // Delete `path`; a file that is not there counts as deleted.
+    virtual bool remove(const std::string &path, std::string *error) = 0;
 };
 
 enum class ProfileSource { Profile, LastGood, Default };

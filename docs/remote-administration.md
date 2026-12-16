@@ -35,6 +35,7 @@ wonderwall --profile $P config delete 3                 # delete cell 3 and its 
 wonderwall --profile $P config sizes columns 2,1        # relative sizes of all columns (or rows)
 wonderwall --profile $P config borders on               # lines between the cells (off to remove)
 wonderwall --profile $P config check                    # is the profile valid, as Save would see it?
+wonderwall --profile $P config logo /path/to/our-logo.png  # the picture in empty cells (logo none: no picture)
 wonderwall config help
 ```
 

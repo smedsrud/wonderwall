@@ -1,6 +1,7 @@
 #include "core/cli/config_cli.h"
 
 #include "core/admin/profile_edit.h"
+#include "core/image/image.h"
 #include "core/json/json.h"
 #include "core/settings/settings.h"
 
@@ -166,6 +167,8 @@ std::string usage()
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
            "  borders on|off                lines between the cells\n"
            "  check                         check the profile as Save would\n"
+           "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
+           "                                next to the profile), or no picture\n"
            "\n"
            "Changes are checked like Admin View's Save and written at once; a running\n"
            "WonderWall notices the new profile and restarts its apps with it.\n";
@@ -181,6 +184,34 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
         return r;
     }
     const std::string &verb = args[0];
+    if (verb == "logo") {
+        if (args.size() != 2)
+            return usageError("usage: logo FILE.png|none");
+        const auto slash = profilePath.find_last_of("/\\");
+        const std::string target =
+            (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+        Result r;
+        std::string error;
+        if (args[1] == "none") {
+            if (!fs.remove(target, &error))
+                return failed("Cannot remove " + target + ": " + error);
+            r.out = "No logo: empty cells stay plain (" + target + " removed).\n";
+            return r;
+        }
+        std::string data;
+        if (!fs.read(args[1], &data, &error))
+            return failed("Cannot read " + args[1] + ": " + error);
+        image::Rgba picture;
+        if (!image::decodePng(data, &picture, &error))
+            return failed(args[1] + " is not a PNG WonderWall can show (" + error +
+                          "). Export it as PNG first; SVG is not supported.");
+        if (!fs.writeAtomic(target, data, &error))
+            return failed("Cannot write " + target + ": " + error);
+        r.out = "Logo: " + args[1] + " (" + std::to_string(picture.width) + "x" + std::to_string(picture.height) +
+                ") copied to " + target + ". A running WonderWall shows it within a few seconds.\n";
+        r.saved = true;
+        return r;
+    }
     const LoadedSettings settings = loadSettings(fs, settingsPath);
     LoadedProfile loaded = loadProfile(fs, profilePath);
     std::string warning;
