@@ -111,7 +111,7 @@ std::string describe(const Profile &profile)
         if (c.rowSpan > 1 || c.columnSpan > 1)
             where += ", " + std::to_string(c.rowSpan) + "x" + std::to_string(c.columnSpan);
         out += "  " + pad(std::to_string(c.id), width) + "  " + pad(where, 28) + appLabel(profile.appForCell(c.id)) +
-               (c.scramble ? "  (scrambled)" : "") + "\n";
+               (c.scramble.empty() ? "" : "  (scrambled: " + c.scramble + ")") + "\n";
     }
     return out;
 }
@@ -166,7 +166,7 @@ std::string usage()
            "  delete CELL                   delete CELL and its app; a neighbour takes its place\n"
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
            "  borders on|off                lines between the cells\n"
-           "  scramble CELL on|off          mark CELL: F9 and 'scramble on' then cover only the marked cells\n"
+           "  scramble CELL LOOK|off        cover CELL, always: LOOK static, v1, v2, v3 or v4\n"
            "  check                         check the profile as Save would\n"
            "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
            "                                next to the profile), or no picture\n"
@@ -321,12 +321,14 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
         done = std::string(column ? "Column added right of" : "Row added below") + " cell " + std::to_string(cell) +
                ": new " + (added.size() == 1 ? "cell " : "cells ") + list + ".";
     } else if (verb == "scramble") {
-        if (args.size() != 3 || (args[2] != "on" && args[2] != "off"))
-            return usageError("usage: scramble CELL on|off");
-        if (!profile.layout.setScramble(cell, args[2] == "on", &error))
+        if (args.size() != 3)
+            return usageError("usage: scramble CELL static|v1|v2|v3|v4|off");
+        const std::string look = args[2] == "on" ? "static" : args[2]; // on: TV static
+        if (!profile.layout.setScramble(cell, look, &error))
             return withWarning(failed(error));
-        done = "Cell " + std::to_string(cell) + (args[2] == "on" ? " is marked: F9 and 'scramble on' now cover only the marked cells."
-                                                                  : " is no longer scrambled on its own.");
+        done = "Cell " + std::to_string(cell) +
+               (look == "off" ? std::string(" is not scrambled.")
+                              : " is scrambled with " + look + ", until 'scramble " + std::to_string(cell) + " off'.");
     } else if (verb == "delete") {
         if (args.size() != 2)
             return usageError("usage: delete CELL");

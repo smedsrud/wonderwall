@@ -289,6 +289,15 @@ try {
     & $Spike --profile $rp config set-app 2 nope 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0 -and (Get-Content $rp -Raw) -eq $before) { Pass 'an unknown app is refused and nothing is written' }
     else { Fail 'an unknown app is refused and nothing is written' }
+    # A cell scrambled in the profile is covered all the time, with its own look.
+    & $Spike --profile $rp config scramble 2 v4 | Out-Null
+    if (Wait-For 'cell 2 scrambled' { (Get-Content $rstatus) -contains 'scrambled cells 2:v4' -and (Rect 'WonderWall scramble cell') -ne 'none' } 30) {
+        Pass 'config scramble 2 v4 covers cell 2 with the text crawl'
+    } else { Fail "config scramble 2 v4 covers cell 2 ($((Get-Content $rstatus) -match '^scramble'))" }
+    & $Spike --profile $rp config scramble 2 off | Out-Null
+    if (Wait-For 'cell 2 shown' { (Get-Content $rstatus) -contains 'scrambled cells none' -and (Rect 'WonderWall scramble cell') -eq 'none' -and (Get-Content $rstatus) -match '^cell 2 running' } 30) {
+        Pass 'config scramble 2 off shows cell 2 again'
+    } else { Fail 'config scramble 2 off shows cell 2 again' }
     # The inbox: what --send falls back to from another session (SSH).
     Add-Content -Path "$rp.commands" -Value 'stop 2'
     if (Wait-For 'cell 2 stopped by inbox' { (Get-Content $rstatus) -match '^cell 2 stopped' }) {

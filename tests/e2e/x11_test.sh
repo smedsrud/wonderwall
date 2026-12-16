@@ -343,6 +343,14 @@ else
 fi
 env -u DISPLAY "$SPIKE" --profile "$RP" config check > /dev/null && pass "config check accepts the result" \
     || fail "config check accepts the result"
+# A cell scrambled in the profile is covered all the time, with its own look.
+env -u DISPLAY "$SPIKE" --profile "$RP" config scramble 2 v4 > /dev/null
+wait_for "cell 2 scrambled" bash -c "grep -q '^scrambled cells 2:v4' '$STATUS' && xwininfo -name 'WonderWall scramble cell' 2>/dev/null | grep -q IsViewable" \
+    && pass "config scramble 2 v4 covers cell 2 with the text crawl" || fail "config scramble 2 v4 covers cell 2"
+env -u DISPLAY "$SPIKE" --profile "$RP" config scramble 2 off > /dev/null
+wait_for "cell 2 shown" bash -c "grep -q '^scrambled cells none' '$STATUS' && ! xwininfo -name 'WonderWall scramble cell' >/dev/null 2>&1" \
+    && pass "config scramble 2 off shows cell 2 again" || fail "config scramble 2 off shows cell 2 again"
+wait_for "remote B again" is_viewable remoteB
 env -u DISPLAY "$SPIKE" --profile "$RP" --send "stop 2" > /dev/null \
     && wait_for "stop by --send" grep -q '^cell 2 stopped' "$STATUS" \
     && pass "--send (no display, as over SSH) reaches the running WonderWall" \

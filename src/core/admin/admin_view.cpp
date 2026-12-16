@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace ww {
 
@@ -114,8 +115,9 @@ std::vector<AdminView::Button> AdminView::buttons() const
     pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
          {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
     {
-        const bool on = have && sel->scramble;
-        list.push_back({"scramble", on ? "[x] Scramble this cell (F9)" : "[ ] Scramble this cell (F9)", {x, y, fullW, h}, have, on});
+        const std::string look = have ? sel->scramble : std::string();
+        list.push_back({"scramble", "Scramble this cell: " + (look.empty() ? std::string("off") : look), {x, y, fullW, h}, have,
+                        !look.empty()});
         y += h + kGap;
     }
 
@@ -265,10 +267,16 @@ AdminView::Action AdminView::press(const Button &button)
             message_ = error;
         }
     } else if (button.id == "scramble") {
+        // off -> static -> v1 .. v4 -> off; Save shows it on the wall.
+        static const char *const looks[] = {"", "static", "v1", "v2", "v3", "v4"};
         const LayoutCell *cell = working_.layout.findCell(sel);
-        const bool on = cell && !cell->scramble;
-        working_.layout.setScramble(sel, on, &error);
-        layoutChanged("Cell " + std::to_string(sel) + (on ? " is scrambled by 'scramble on cells'." : " is no longer scrambled on its own."));
+        std::size_t next = 0;
+        for (std::size_t i = 0; cell && i < std::size(looks); ++i)
+            if (cell->scramble == looks[i])
+                next = (i + 1) % std::size(looks);
+        working_.layout.setScramble(sel, looks[next], &error);
+        layoutChanged(next == 0 ? "Cell " + std::to_string(sel) + " is not scrambled."
+                                : "Cell " + std::to_string(sel) + " is scrambled with " + looks[next] + " (Save to show it).");
     } else if (button.id == "borders") {
         working_.layout.setBorders(!working_.layout.borders());
         layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");

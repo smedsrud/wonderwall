@@ -61,27 +61,21 @@ Command parseCommand(const std::string &line)
         return command;
     }
     if (verb == "scramble" || verb == "stoy") { // "stoy" is the old name
-        // scramble on [LOOK] [cells|screen]: LOOK static or v1 .. v4; cells: only
-        // the cells marked to be scrambled; screen: the whole screen. Neither:
-        // the marked cells if there are any, otherwise the whole screen.
-        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v4] [cells|screen]";
-        if (words.size() < 2 || words.size() > 4)
+        // scramble on [LOOK]: the whole screen; LOOK static or v1 .. v4. (Single
+        // cells are scrambled in the profile: config scramble CELL LOOK.)
+        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v4]";
+        if (words.size() < 2 || words.size() > 3)
             return error(usage);
         if (words[1] == "on") command.toggle = Command::Toggle::On;
         else if (words[1] == "off") command.toggle = Command::Toggle::Off;
         else if (words[1] == "toggle") command.toggle = Command::Toggle::Flip;
         else return error(usage);
-        for (std::size_t i = 2; i < words.size(); ++i) {
-            const std::string &w = words[i];
+        if (words.size() == 3) {
+            const std::string &w = words[2];
             const bool look = w == "static" || (w.size() == 2 && w[0] == 'v' && w[1] >= '1' && w[1] <= '4'); // v1 .. v4, as image::kMaxStoyLook
-            const bool where = w == "cells" || w == "screen";
-            if (words[1] == "off" || (look && !command.style.empty()) || (where && (command.cells || command.screen)) ||
-                (!look && !where))
+            if (words[1] == "off" || !look)
                 return error(usage);
-            if (look)
-                command.style = w;
-            else
-                (w == "cells" ? command.cells : command.screen) = true;
+            command.style = w;
         }
         command.kind = Command::Kind::Stoy;
         return command;

@@ -535,20 +535,14 @@ void testCommandParser()
             "stoy refuses unknown looks, and off takes none");
     require(parseCommand("stoy toggle").toggle == Command::Toggle::Flip, "stoy toggle");
     {
-        const Command c = parseCommand("scramble on v2 cells");
-        require(c.kind == Command::Kind::Stoy && c.style == "v2" && c.cells && parseCommand("scramble on cells").cells &&
-                    !parseCommand("scramble on").cells && parseCommand("scramble on v4").style == "v4" &&
+        const Command c = parseCommand("scramble on v2");
+        require(c.kind == Command::Kind::Stoy && c.style == "v2" && parseCommand("scramble on v4").style == "v4" &&
                     parseCommand("scramble on v5").kind == Command::Kind::Invalid,
-                "scramble on [LOOK] [cells]");
-        require(parseCommand("scramble on cells cells").kind == Command::Kind::Invalid &&
-                    parseCommand("scramble off cells").kind == Command::Kind::Invalid &&
+                "scramble on [LOOK]");
+        require(parseCommand("scramble on cells").kind == Command::Kind::Invalid &&
+                    parseCommand("scramble off v1").kind == Command::Kind::Invalid &&
                     parseCommand("scramble on v1 v2").kind == Command::Kind::Invalid,
-                "scramble refuses doubled or misplaced words");
-        const Command screen = parseCommand("scramble on v1 screen");
-        require(screen.screen && !screen.cells && screen.style == "v1" && !parseCommand("scramble on").screen &&
-                    parseCommand("scramble on cells screen").kind == Command::Kind::Invalid &&
-                    parseCommand("scramble on screen screen").kind == Command::Kind::Invalid,
-                "scramble on screen: the whole screen, even with cells marked");
+                "scramble refuses extra or misplaced words (single cells: config scramble CELL LOOK)");
     }
     require(parseCommand("quit").kind == Command::Kind::Quit, "quit");
     require(parseCommand("status").kind == Command::Kind::Report, "status");
@@ -888,12 +882,15 @@ void testConfigCli()
     require(run({"delete", "1"}).exitCode == 0 && saved().layout.cells().size() == 1, "delete down to one cell");
     require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
     saveProfile(fs, P, start);
-    r = run({"scramble", "2", "on"});
-    require(r.exitCode == 0 && saved().layout.findCell(2)->scramble && run({"show"}).out.find("(scrambled)") != std::string::npos,
-            "config scramble marks a cell and show lists it");
-    require(run({"scramble", "2", "v1"}).exitCode == 2 && run({"scramble", "2", "off"}).exitCode == 0 &&
-                !saved().layout.findCell(2)->scramble,
-            "config scramble: off clears it, anything else is refused");
+    r = run({"scramble", "2", "v2"});
+    require(r.exitCode == 0 && saved().layout.findCell(2)->scramble == "v2" &&
+                run({"show"}).out.find("(scrambled: v2)") != std::string::npos,
+            "config scramble sets a cell's look and show lists it");
+    require(run({"scramble", "2", "on"}).exitCode == 0 && saved().layout.findCell(2)->scramble == "static",
+            "config scramble CELL on: TV static");
+    require(run({"scramble", "2", "v7"}).exitCode != 0 && saved().layout.findCell(2)->scramble == "static" &&
+                run({"scramble", "2", "off"}).exitCode == 0 && saved().layout.findCell(2)->scramble.empty(),
+            "config scramble: off clears it, an unknown look is refused");
 
     {
         std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
@@ -991,6 +988,24 @@ void testAdminView()
     require(!view.dirty(), "after a successful save nothing is unsaved");
     action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::F10});
     require(action.kind == AdminView::Action::Kind::Close, "F10 closes when everything is saved");
+
+    // "Scramble this cell" goes off -> static -> v1 .. v4 -> off; Save keeps it.
+    clickCell(view, 1);
+    {
+        std::string seen;
+        for (int i = 0; i < 6; ++i) {
+            clickButton(view, "scramble");
+            const std::string look = view.profile().layout.findCell(1)->scramble;
+            seen += (look.empty() ? "off" : look) + " ";
+        }
+        require(seen == "static v1 v2 v3 v4 off ", "admin: Scramble this cell goes through the looks");
+        clickButton(view, "scramble");
+        clickButton(view, "scramble");
+        action = clickButton(view, "save");
+        require(action.kind == AdminView::Action::Kind::Save && action.profile.layout.findCell(1)->scramble == "v1",
+                "admin: Save hands over the cell's scramble look");
+        view.onSaved(true, "");
+    }
 
     // Start/stop are forwarded to the platform.
     clickCell(view, 1);
@@ -1553,11 +1568,20 @@ void testDeleteCellAndBorders()
     LayoutModel back;
     {
         LayoutModel s(1, 2);
-        require(!s.anyScramble(), "scramble: no cell is marked at first (F9: the whole screen)");
-        require(s.setScramble(2, true) && !s.setScramble(9, true) && s.anyScramble(), "scramble: marked per cell (F9: those cells)");
+        require(s.findCell(2)->scramble.empty(), "scramble: no cell is scrambled at first");
+        require(s.setScramble(2, "v3") && !s.setScramble(9, "v1") && !s.setScramble(1, "v9") && s.findCell(2)->scramble == "v3",
+                "scramble: a look per cell");
         LayoutModel t;
-        require(LayoutModel::fromJson(s.toJson(), &t) && t.findCell(2)->scramble && !t.findCell(1)->scramble,
+        require(LayoutModel::fromJson(s.toJson(), &t) && t.findCell(2)->scramble == "v3" && t.findCell(1)->scramble.empty(),
                 "scramble: saved in and read from the profile");
+        LayoutModel old;
+        require(LayoutModel::fromJson(R"({"version":1,"rowWeights":[1],"columnWeights":[1,1],"cells":[)"
+                                      R"({"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1,"scramble":true},)"
+                                      R"({"id":2,"row":0,"column":1,"rowSpan":1,"columnSpan":1,"scramble":"v1"}]})",
+                                      &old) &&
+                    old.findCell(1)->scramble == "static" && old.findCell(2)->scramble == "v1",
+                "scramble: an older profile's true is TV static");
+        require(s.setScramble(2, "off") && s.findCell(2)->scramble.empty(), "scramble: off clears it");
     }
     require(LayoutModel::fromJson(m.toJson(), &back) && back.borders() &&
                 m.toJson().find("borders") != std::string::npos,

@@ -45,7 +45,13 @@ The project will validate each platform approach before claiming that external w
               "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
 ```
 
-**Scramble** (privacy mask): **F9** scrambles. When cells are marked (Admin View: tick "Scramble this cell" and Save; terminal: `config scramble CELL on`), F9 covers only those cells and the rest of the wall stays visible and usable; with no cell marked it covers the whole screen. **Shift+F9** always covers the whole screen. F9 again turns it off. While the whole screen is scrambled, the keys **0** .. **4** pick the look: 0 is TV static, 1, 2 and 3 show `scramble-v1.png`, `scramble-v2.png` and `scramble-v3.png` from the folder of the profile (one picture over the whole screen, scaled to cover it: cut off at the edges, never stretched), and 4 is a text crawl: the text of `scramble-v4.txt` runs up the screen and away into the distance over a field of stars (paragraphs separated by empty lines; without the file a built-in text). The keys 5 .. 9 do nothing. From a terminal: `scramble on` (as F9), `scramble on screen` (as Shift+F9), `scramble on cells` (only the marked cells), with a look if wanted: `scramble on v4`, `scramble on v2 screen`. Files are read each time scramble turns on, so a replaced one shows the next time; a missing or broken picture gives a built-in broken screen, never the apps. `stoy` is an old name for the same command.
+**Scramble** (privacy mask), two ways:
+
+- **The whole screen: F9**, whatever the cells are set to; F9 again turns it off. While it is on, the keys **0** .. **4** pick the look (5 .. 9 do nothing). From a terminal: `scramble on`, `scramble on v2`, `scramble off`.
+- **Single cells**, each with its own look, all the time: in Admin View select the cell, click **Scramble this cell** until it shows the look (off, static, v1, v2, v3, v4), and **Save**. From a terminal: `config scramble CELL v2` (`off` to show it again). The cell stays covered, above its app, until it is set to off; the rest of the wall stays visible and usable.
+
+The looks: **static** is TV static; **v1**, **v2** and **v3** show `scramble-v1.png`, `scramble-v2.png` and `scramble-v3.png` from the folder of the profile, scaled to cover the screen or the cell (cut off at the edges, never stretched); **v4** is a text crawl: the text of `scramble-v4.txt` runs up and away into the distance over a field of stars (paragraphs separated by empty lines; without the file a built-in text). Files are read each time a mask is made, so a replaced one shows the next time; a missing or broken picture gives a built-in broken screen, never the apps. `stoy` is an old name for the scramble command.
+
 
 
 

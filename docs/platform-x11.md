@@ -26,12 +26,12 @@ appears. There is nothing to work around. WonderWall simply is the session.
 | Process escapes with `setsid()` | Still killed: ownership is tracked by ancestry, not by process group |
 | Scramble | Opaque override-redirect window, kept on top of every newly mapped window |
 | F10 recovery | `XGrabKey` on the root window (works with NumLock/CapsLock) |
-| Admin/test control | Line-based FIFO (`start N`, `stop N`, `scramble on|off|toggle [static|v1 .. v4] [cells|screen]`, `quit`) and an atomically written status file |
+| Admin/test control | Line-based FIFO (`start N`, `stop N`, `scramble on|off|toggle [static|v1 .. v4]`, `quit`) and an atomically written status file |
 | Broken profile | Never a black screen: falls back to the last profile that loaded (`<profile>.last-good`), else a safe default (one empty cell); the status file's first line says `profile last-good` / `profile default` and why |
 
 Layout and applications come from a WonderWall profile (`--profile`), parsed
 by the shared core in `src/core`. Each app is an argv list, so nothing is
-split or expanded by a shell. F9 toggles scramble in WonderWall only: the cells marked in Admin View, or the whole screen when none is marked (Shift+F9: always the whole screen; 0 .. 4 pick the look while the whole screen is scrambled).
+split or expanded by a shell. F9 toggles scramble of the whole screen in WonderWall only (0 .. 4 then pick the look). Cells scrambled in the profile (Admin View or `config scramble CELL LOOK`) get their own override-redirect mask each, with their own look, all the time, below Admin View.
 
 ## Admin View
 

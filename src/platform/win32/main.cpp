@@ -65,7 +65,6 @@ constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cel
 constexpr UINT_PTR kTimerTick = 1;
 constexpr int kHotkeyF10 = 1;
 constexpr int kHotkeyF9 = 2;
-constexpr int kHotkeyCells = 3;               // Shift+F9: always the whole screen
 constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9 (0 .. 4 are looks), from the keyboard hook
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
@@ -245,15 +244,25 @@ BOOL CALLBACK demoteAboveStoy(HWND hwnd, LPARAM)
     return TRUE;
 }
 
-bool stoyCells = false;        // "scramble on cells": only the cells marked in Admin View
-std::vector<HWND> cellMasks;   // one window per marked cell
+// A scramble mask: the whole screen (F9, stoyWindow) or one cell scrambled in
+// the profile. Each shows its own look made for its own size: TV static, a
+// picture from scramble-vN.png (or a built-in broken screen), or the text
+// crawl. Cell masks are there all the time, above the apps and below Admin
+// View; the whole-screen mask covers everything.
+struct Mask {
+    HWND window = nullptr;
+    ww::image::StoyStyle look{};
+    std::vector<std::uint8_t> picture; // B,G,R,255 at the window's size: a picture, or the crawl's frame
+    int w = 0, h = 0;
+};
+Mask screenMask;
+std::vector<Mask> cellMasks;
 
 void raiseStoy()
 {
-    if (stoyOn && stoyCells) {
-        for (HWND mask : cellMasks)
-            SetWindowPos(mask, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    } else if (stoyOn) {
+    for (const Mask &m : cellMasks)
+        SetWindowPos(m.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (stoyOn) {
         EnumWindows(demoteAboveStoy, 0); // top to bottom, stops at STOY
         SetWindowPos(stoyWindow, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -272,8 +281,6 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
     if (code == HC_ACTION) {
         const auto *key = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam);
         const DWORD vk = key->vkCode;
-        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)
-            return CallNextHookEx(nullptr, code, wparam, lparam); // for Shift+F9
         const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
         if (down && vk >= '0' && vk <= '9')
             PostMessageW(controlWindow, kMsgLook, vk - '0', 0); // 0 .. 4 pick the look (5 .. 9: nothing)
@@ -287,34 +294,26 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
 
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
-// Scramble looks v1 ..: one still picture of the whole screen, made when
-// scramble turns on. "scramble on cells" covers only the marked cells, each
-// with its own window showing its part of the same picture (or static).
-struct StoyPlan {
-    std::vector<std::uint8_t> picture; // empty: static
-    int w = 0, h = 0;
-    POINT origin{};                    // the monitor's top left on the desktop
-};
-StoyPlan stoyPlan;
-void planStoy(int w, int h, POINT origin);
-void crawlTick(); // v4: the next frame of the text crawl
+void planMask(Mask &m);      // the look, made for the mask's size
+void crawlFrameFor(Mask &m); // v4: the next frame
 
-void invalidateStoy()
+// Static and the crawl move: one timer for every mask, 25 ticks a second.
+void updateStoyTimer()
 {
-    InvalidateRect(stoyWindow, nullptr, FALSE);
-    for (HWND mask : cellMasks)
-        InvalidateRect(mask, nullptr, FALSE);
+    const auto moving = [](const Mask &m) { return m.look == ww::image::StoyStyle::Static || m.look == ww::image::StoyStyle::Crawl; };
+    if ((stoyOn && moving(screenMask)) || std::any_of(cellMasks.begin(), cellMasks.end(), moving))
+        SetTimer(controlWindow, kTimerStoy, 40, nullptr);
+    else
+        KillTimer(controlWindow, kTimerStoy);
 }
 
+// F9: the whole screen, whatever the cells are set to.
 void setStoy(bool on)
 {
-    for (HWND mask : cellMasks)
-        DestroyWindow(mask);
-    cellMasks.clear();
     stoyOn = on;
-    if (on && !stoyCells && !stoyKeyboardHook)
+    if (on && !stoyKeyboardHook)
         stoyKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, stoyKeyboardProc, GetModuleHandleW(nullptr), 0);
-    if ((!on || stoyCells) && stoyKeyboardHook) { // only the cells: the keyboard stays with the apps
+    if (!on && stoyKeyboardHook) {
         UnhookWindowsHookEx(stoyKeyboardHook);
         stoyKeyboardHook = nullptr;
     }
@@ -324,57 +323,53 @@ void setStoy(bool on)
         info.cbSize = sizeof info;
         GetMonitorInfoW(monitor, &info);
         const RECT m = info.rcMonitor;
-        planStoy(m.right - m.left, m.bottom - m.top, {m.left, m.top});
-        if (stoyCells) {
-            ShowWindow(stoyWindow, SW_HIDE);
-            const auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top});
-            for (std::size_t i = 0; i < rects.size(); ++i) {
-                if (!profile.layout.cells()[i].scramble)
-                    continue;
-                const ww::Rect &r = rects[i];
-                if (HWND mask = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStoyClass,
-                                                L"WonderWall scramble cell", WS_POPUP | WS_VISIBLE, area.left + r.x,
-                                                area.top + r.y, r.width, r.height, nullptr, nullptr,
-                                                GetModuleHandleW(nullptr), nullptr))
-                    cellMasks.push_back(mask);
-            }
-            if (cellMasks.empty()) {
-                log(L"scramble on cells: no cell is marked (Admin View: Scramble this cell)");
-                stoyOn = false;
-                return;
-            }
-        } else {
-            SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        if (stoyStyle == ww::image::StoyStyle::Crawl)
-            SetTimer(controlWindow, kTimerStoy, 40, nullptr); // the crawl: 25 frames a second
-        else if (stoyPlan.picture.empty())
-            SetTimer(controlWindow, kTimerStoy, 66, nullptr); // about 15 frames of static a second
-        else
-            KillTimer(controlWindow, kTimerStoy); // a still picture
-        invalidateStoy();
+        screenMask.window = stoyWindow;
+        screenMask.look = stoyStyle;
+        screenMask.w = m.right - m.left;
+        screenMask.h = m.bottom - m.top;
+        planMask(screenMask);
+        SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, screenMask.w, screenMask.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(stoyWindow, nullptr, FALSE);
+        log(L"scramble on %ls", widen(ww::image::stoyStyleName(stoyStyle)).c_str());
     } else {
-        KillTimer(controlWindow, kTimerStoy);
         ShowWindow(stoyWindow, SW_HIDE);
-    }
-    if (stoyOn)
-        log(L"scramble on %ls%ls", widen(ww::image::stoyStyleName(stoyStyle)).c_str(), stoyCells ? L" (marked cells)" : L"");
-    else
+        screenMask.picture.clear();
         log(L"scramble off");
+    }
+    updateStoyTimer();
 }
 
-// F9 scrambles the cells marked in Admin View, or the whole screen when none
-// is marked; Shift+F9 always the whole screen. F9 again turns it off;
-// Shift+F9 over marked cells switches to the whole screen.
-void scrambleKey(bool cells)
+// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Save; or config scramble CELL LOOK): made at start, and again after Save.
+void updateCellMasks()
 {
-    if (stoyOn && (cells || !stoyCells)) {
-        setStoy(false);
-        return;
+    for (const Mask &m : cellMasks)
+        DestroyWindow(m.window);
+    cellMasks.clear();
+    const auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top});
+    std::wstring list;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const ww::LayoutCell &cell = profile.layout.cells()[i];
+        Mask m;
+        if (cell.scramble.empty() || !ww::image::parseStoyStyle(cell.scramble, &m.look))
+            continue;
+        const ww::Rect &r = rects[i];
+        m.w = std::max(1, r.width);
+        m.h = std::max(1, r.height);
+        m.window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStoyClass, L"WonderWall scramble cell",
+                                   WS_POPUP, area.left + r.x, area.top + r.y, m.w, m.h, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+        if (!m.window)
+            continue;
+        planMask(m);
+        cellMasks.push_back(std::move(m));
+        ShowWindow(cellMasks.back().window, SW_SHOWNOACTIVATE);
+        list += (list.empty() ? L"" : L", ") + std::to_wstring(cell.id) + L" (" + widen(cell.scramble) + L")";
     }
-    stoyCells = cells;
-    setStoy(true);
+    raiseStoy();
+    updateStoyTimer();
+    if (!list.empty())
+        log(L"scrambled cells: %ls", list.c_str());
 }
 
 // Decide what a newly shown or moved top-level window is.
@@ -803,8 +798,12 @@ void writeStatus()
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "scramble %s%s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "",
-                 stoyOn && stoyCells ? " cells" : "");
+    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::string scrambled;
+    for (const auto &cell : profile.layout.cells())
+        if (!cell.scramble.empty())
+            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
+    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
     std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
     if (admin.open && admin.view) {
         // Admin View geometry in screen pixels, for automated tests and support.
@@ -958,8 +957,6 @@ bool handleCommand(const std::wstring &line)
     case ww::Command::Kind::Stoy:
         if (!command.style.empty())
             ww::image::parseStoyStyle(command.style, &stoyStyle);
-        if (command.toggle != ww::Command::Toggle::Off)
-            stoyCells = command.cells || (!command.screen && profile.layout.anyScramble());
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         break;
@@ -1273,18 +1270,26 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 openAdmin(L"F10");
             }
         } else if (wparam == kHotkeyF9) {
-            scrambleKey(profile.layout.anyScramble()); // the marked cells, or the whole screen
-        } else if (wparam == kHotkeyCells) {
-            scrambleKey(false); // Shift: always the whole screen
+            setStoy(!stoyOn); // the whole screen, whatever the cells are set to
         }
         return 0;
     case WM_TIMER:
         if (wparam == kTimerStoy) {
-            if (stoyOn) {
-                if (stoyStyle == ww::image::StoyStyle::Crawl)
-                    crawlTick();
-                invalidateStoy(); // next frame of static or of the crawl
-            }
+            // The crawl moves every tick (25 a second), static on 3 of 5 (15 a second).
+            static unsigned tick = 0;
+            const bool staticFrame = ++tick % 5 < 3;
+            const auto step = [&](Mask &m) {
+                if (m.look == ww::image::StoyStyle::Crawl) {
+                    crawlFrameFor(m);
+                    InvalidateRect(m.window, nullptr, FALSE);
+                } else if (m.look == ww::image::StoyStyle::Static && staticFrame) {
+                    InvalidateRect(m.window, nullptr, FALSE);
+                }
+            };
+            for (Mask &m : cellMasks)
+                step(m);
+            if (stoyOn)
+                step(screenMask);
         } else if (wparam == kTimerFrame) {
             animateTickers();
         } else {
@@ -1292,7 +1297,7 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case kMsgLook:
-        if (stoyOn && !stoyCells && wparam <= static_cast<WPARAM>(ww::image::kMaxStoyLook)) {
+        if (stoyOn && wparam <= static_cast<WPARAM>(ww::image::kMaxStoyLook)) {
             stoyStyle = static_cast<ww::image::StoyStyle>(wparam);
             setStoy(true);
         }
@@ -1324,20 +1329,20 @@ BITMAPINFO dibInfo(int w, int h)
 std::wstring logoPathFor(const std::wstring &profilePath);
 
 // v4: the text is painted once into a column (Consolas, with GDI), then every
-// frame of the crawl is made from it.
+// frame of every crawl is made from it.
 ww::image::Gray crawlText;
 ULONGLONG crawlStart = 0;
 
-void crawlTick()
+void loadCrawlText()
 {
-    ww::image::crawlFrame(crawlText, stoyPlan.w, stoyPlan.h, static_cast<double>(GetTickCount64() - crawlStart) / 1000.0,
-                          &stoyPlan.picture);
-}
-
-void planCrawl(const std::vector<std::string> &lines)
-{
+    const std::wstring logo = logoPathFor(profilePathForSave);
+    const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(ww::image::StoyStyle::Crawl));
+    std::string text, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(narrow(file), &text, &error))
+        log(L"scramble v4: cannot read %ls (%ls), showing the built-in text", file.c_str(), widen(error).c_str());
     int w = 0, h = 0;
-    const ww::ui::DisplayList list = ww::image::crawlColumn(lines, 48, winMeasure, &w, &h);
+    const ww::ui::DisplayList list = ww::image::crawlColumn(ww::image::crawlLines(text), 48, winMeasure, &w, &h);
     const BITMAPINFO info = dibInfo(w, h);
     void *bits = nullptr;
     HDC dc = CreateCompatibleDC(nullptr);
@@ -1355,46 +1360,50 @@ void planCrawl(const std::vector<std::string> &lines)
         DeleteObject(bitmap);
     DeleteDC(dc);
     crawlStart = GetTickCount64();
-    crawlTick();
 }
 
-void planStoy(int w, int h, POINT origin)
+void crawlFrameFor(Mask &m)
 {
-    stoyPlan = {};
-    stoyPlan.origin = origin;
-    if (stoyStyle == ww::image::StoyStyle::Static)
+    ww::image::crawlFrame(crawlText, m.w, m.h, static_cast<double>(GetTickCount64() - crawlStart) / 1000.0, &m.picture);
+}
+
+void planMask(Mask &m)
+{
+    m.picture.clear();
+    if (m.look == ww::image::StoyStyle::Static)
         return;
-    const std::wstring logo = logoPathFor(profilePathForSave);
-    const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(stoyStyle)); // 8: "logo.png"
-    std::string png, error;
-    ww::NativeFileSystem fs;
-    const bool found = fs.read(narrow(file), &png, &error);
-    if (stoyStyle == ww::image::StoyStyle::Crawl) {
-        if (!found)
-            log(L"scramble v4: cannot read %ls (%ls), showing the built-in text", file.c_str(), widen(error).c_str());
-        stoyPlan.w = w;
-        stoyPlan.h = h;
-        planCrawl(ww::image::crawlLines(png));
+    if (m.look == ww::image::StoyStyle::Crawl) {
+        loadCrawlText(); // read now, so a replaced scramble-v4.txt shows
+        crawlFrameFor(m);
         return;
     }
-    if (!found)
+    const std::wstring logo = logoPathFor(profilePathForSave);
+    const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(m.look)); // 8: "logo.png"
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(narrow(file), &png, &error))
         log(L"scramble %ls: cannot read %ls (%ls), showing a built-in broken screen",
-            widen(ww::image::stoyStyleName(stoyStyle)).c_str(), file.c_str(), widen(error).c_str());
-    stoyPlan.picture = ww::image::stoyPicture(stoyStyle, w, h, static_cast<std::uint32_t>(GetTickCount64()), png);
-    stoyPlan.w = w;
-    stoyPlan.h = h;
+            widen(ww::image::stoyStyleName(m.look)).c_str(), file.c_str(), widen(error).c_str());
+    m.picture = ww::image::stoyPicture(m.look, m.w, m.h, static_cast<std::uint32_t>(GetTickCount64()), png);
 }
 
-// Paints the full-screen mask or one cell's mask: its part of the picture, or static.
-void paintStoy(HDC target, HWND hwnd, int w, int h)
+const Mask *maskOf(HWND hwnd)
 {
-    if (!stoyPlan.picture.empty()) {
-        RECT where{};
-        GetWindowRect(hwnd, &where);
-        const BITMAPINFO info = dibInfo(stoyPlan.w, stoyPlan.h);
-        SetDIBitsToDevice(target, stoyPlan.origin.x - where.left, stoyPlan.origin.y - where.top,
-                          static_cast<DWORD>(stoyPlan.w), static_cast<DWORD>(stoyPlan.h), 0, 0, 0,
-                          static_cast<UINT>(stoyPlan.h), stoyPlan.picture.data(), &info, DIB_RGB_COLORS);
+    if (hwnd == stoyWindow)
+        return &screenMask;
+    for (const Mask &m : cellMasks)
+        if (m.window == hwnd)
+            return &m;
+    return nullptr;
+}
+
+// Paints a mask: its picture or crawl frame, or static.
+void paintMask(HDC target, const Mask *m, int w, int h)
+{
+    if (m && !m->picture.empty() && m->picture.size() == static_cast<std::size_t>(m->w) * static_cast<std::size_t>(m->h) * 4) {
+        const BITMAPINFO info = dibInfo(m->w, m->h);
+        SetDIBitsToDevice(target, 0, 0, static_cast<DWORD>(m->w), static_cast<DWORD>(m->h), 0, 0, 0, static_cast<UINT>(m->h),
+                          m->picture.data(), &info, DIB_RGB_COLORS);
         return;
     }
     if (stoyTiles.empty())
@@ -1419,7 +1428,7 @@ LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         HDC dc = BeginPaint(hwnd, &ps);
         RECT r{};
         GetClientRect(hwnd, &r);
-        paintStoy(dc, hwnd, r.right, r.bottom);
+        paintMask(dc, maskOf(hwnd), r.right, r.bottom);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1721,7 +1730,6 @@ int wmain(int argc, wchar_t **argv)
     if (!RegisterHotKey(controlWindow, kHotkeyF10, MOD_NOREPEAT, VK_F10))
         log(L"warning: F10 hotkey is already taken (%lu)", GetLastError());
     RegisterHotKey(controlWindow, kHotkeyF9, MOD_NOREPEAT, VK_F9);
-    RegisterHotKey(controlWindow, kHotkeyCells, MOD_NOREPEAT | MOD_SHIFT, VK_F9);
 
     completionPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
     HANDLE thread = CreateThread(nullptr, 0, jobThread, nullptr, 0, nullptr);
@@ -1748,6 +1756,7 @@ int wmain(int argc, wchar_t **argv)
     }
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(ww::Clock::now());
+    updateCellMasks(); // cells scrambled in the profile are covered from the start
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
 

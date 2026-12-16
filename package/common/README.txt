@@ -20,7 +20,6 @@ Change it from a terminal, also over SSH:
   wonderwall --profile profile.json config help
   wonderwall --profile profile.json --send "scramble on v1"
 
-Keys: F9 scrambles the cells marked in Admin View ("Scramble this cell",
-then Save), or the whole screen when none is marked; Shift+F9 always the
-whole screen. While the whole screen is scrambled, 0 is TV
-static, 1 .. 3 the pictures and 4 the text crawl. F10 opens Admin View.
+Keys: F9 scrambles the whole screen; then 0 is TV static, 1 .. 3 the
+pictures and 4 the text crawl. Single cells: Admin View, "Scramble this
+cell" (off, static, v1 .. v4), then Save; or "config scramble 2 v4". F10 opens Admin View.

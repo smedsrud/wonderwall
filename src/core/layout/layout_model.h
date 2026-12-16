@@ -28,7 +28,7 @@ struct LayoutCell
     int column = 0;
     int rowSpan = 1;
     int columnSpan = 1;
-    bool scramble = false; // scrambled by "scramble on cells" (the rest of the screen stays visible)
+    std::string scramble; // "" or a scramble look ("static", "v1" .. "v4"): the cell is always covered with it
 };
 
 class LayoutModel
@@ -96,16 +96,9 @@ public:
     std::vector<int> rowEdges(const Rect &area) const;
 
     bool borders() const noexcept { return borders_; }
-    // Mark a cell to be scrambled on its own ("scramble on cells").
-    bool setScramble(int cellId, bool on, std::string *error = nullptr);
-    // Is any cell marked? Then F9 and "scramble on" cover only those cells.
-    bool anyScramble() const noexcept
-    {
-        for (const auto &cell : cells_)
-            if (cell.scramble)
-                return true;
-        return false;
-    }
+    // A cell scrambled on its own, always, with this look ("static", "v1" ..
+    // "v4"); "" or "off": not scrambled. The rest of the screen stays visible.
+    bool setScramble(int cellId, const std::string &look, std::string *error = nullptr);
     void setBorders(bool on) noexcept { borders_ = on; }
     static constexpr int borderWidth() noexcept { return 4; }
 

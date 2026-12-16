@@ -1,5 +1,6 @@
 #include "core/layout/layout_model.h"
 
+#include "core/image/image.h"
 #include "core/json/json.h"
 
 #include <algorithm>
@@ -60,9 +61,9 @@ LayoutModel LayoutModel::standardThreeCell()
 {
     LayoutModel model(2, 2);
     model.cells_ = {
-        {1, 0, 0, 2, 1, false},
-        {2, 0, 1, 1, 1, false},
-        {3, 1, 1, 1, 1, false}
+        {1, 0, 0, 2, 1, {}},
+        {2, 0, 1, 1, 1, {}},
+        {3, 1, 1, 1, 1, {}}
     };
     return model;
 }
@@ -88,7 +89,7 @@ bool LayoutModel::setDimensions(int rowCount, int columnCount, std::string *erro
     int id = 1;
     for (int row = 0; row < rowCount; ++row) {
         for (int column = 0; column < columnCount; ++column)
-            newCells.push_back({id++, row, column, 1, 1, false});
+            newCells.push_back({id++, row, column, 1, 1, {}});
     }
 
     rowWeights_ = std::move(newRows);
@@ -316,7 +317,7 @@ bool LayoutModel::mergeCells(int firstId, int secondId, std::string *error)
 
     LayoutCell merged;
     merged.id = std::min(a.id, b.id);
-    merged.scramble = a.scramble || b.scramble; // what was hidden stays hidden
+    merged.scramble = a.scramble.empty() ? b.scramble : a.scramble; // what was hidden stays hidden
     merged.row = std::min(a.row, b.row);
     merged.column = std::min(a.column, b.column);
     merged.rowSpan = orientation == Orientation::Vertical ? a.rowSpan + b.rowSpan : a.rowSpan;
@@ -458,14 +459,19 @@ std::vector<int> trackEdges(const std::vector<double> &weights, int origin, int 
 }
 }
 
-bool LayoutModel::setScramble(int cellId, bool on, std::string *error)
+bool LayoutModel::setScramble(int cellId, const std::string &look, std::string *error)
 {
     const int index = indexOfCell(cellId);
     if (index < 0) {
         setError(error, "No cell " + std::to_string(cellId) + ".");
         return false;
     }
-    cells_[static_cast<std::size_t>(index)].scramble = on;
+    image::StoyStyle style{};
+    if (look != "" && look != "off" && !image::parseStoyStyle(look, &style)) {
+        setError(error, "Unknown scramble look '" + look + "': off, static, v1, v2, v3 or v4.");
+        return false;
+    }
+    cells_[static_cast<std::size_t>(index)].scramble = look == "off" ? std::string() : look;
     return true;
 }
 
@@ -529,8 +535,8 @@ json::Value LayoutModel::toJsonValue() const
         item.set("column", json::Value::number(cell.column));
         item.set("rowSpan", json::Value::number(cell.rowSpan));
         item.set("columnSpan", json::Value::number(cell.columnSpan));
-        if (cell.scramble)
-            item.set("scramble", json::Value::boolean(true));
+        if (!cell.scramble.empty())
+            item.set("scramble", json::Value::string(cell.scramble));
         cells.push(item);
     }
     root.set("cells", cells);
@@ -605,13 +611,17 @@ bool LayoutModel::fromJsonValue(const json::Value &root, LayoutModel *out, std::
                 return false;
             }
         }
-        LayoutCell parsed{fields[0], fields[1], fields[2], fields[3], fields[4], false};
-        if (const json::Value *flag = item.find("scramble")) {
-            if (!flag->isBool()) {
-                setError(error, "Cell field 'scramble' must be true or false.");
+        LayoutCell parsed{fields[0], fields[1], fields[2], fields[3], fields[4], {}};
+        if (const json::Value *look = item.find("scramble")) {
+            image::StoyStyle style{};
+            if (look->isBool()) { // older profiles: true = scrambled (with TV static)
+                parsed.scramble = look->asBool() ? "static" : "";
+            } else if (look->isString() && image::parseStoyStyle(look->asString(), &style)) {
+                parsed.scramble = look->asString();
+            } else {
+                setError(error, "Cell field 'scramble' must be static, v1, v2, v3 or v4.");
                 return false;
             }
-            parsed.scramble = flag->asBool();
         }
         candidate.cells_.push_back(std::move(parsed));
     }
