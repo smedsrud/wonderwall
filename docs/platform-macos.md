@@ -36,8 +36,10 @@ Admin View saves over the profile.
 | Save | *Save*: writes the profile, stops the apps and restarts with the new layout |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
 | STOY (privacy mask) | F9 toggles it; `echo "stoy on" > /tmp/ww` from a terminal |
+| **Get out of STOY / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also when the screen is black |
 
-On a MacBook, F9/F10 may need the fn key.
+F9/F10 are global hotkeys; on a MacBook they may need the fn key, which is
+why Ctrl+Option+Cmd+0 does the same as F10.
 
 ## Moving app windows into cells
 

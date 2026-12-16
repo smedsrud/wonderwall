@@ -13,6 +13,7 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h> // RegisterEventHotKey: global F9/F10, no extra permission
 
 #include "core/admin/admin_view.h"
 #include "core/profile/profile.h"
@@ -78,7 +79,7 @@ bool stoyOn = false;
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
-struct Cell {
+struct WallCell {
     int id = 0;
     pid_t pid = 0;       // process (group leader, or the app's pid) while running
     bool placed = false; // window moved into the cell at least once
@@ -97,9 +98,9 @@ std::string appBundleOf(const std::string &program)
         return program.substr(0, end);
     return {};
 }
-std::vector<Cell> cells;
+std::vector<WallCell> cells;
 
-Cell *findCell(int id)
+WallCell *findCell(int id)
 {
     for (auto &cell : cells)
         if (cell.id == id)
@@ -126,7 +127,7 @@ class PosixBackend final : public ww::ProcessBackend
 public:
     bool start(int cellId, const std::vector<std::string> &command, std::string *error) override
     {
-        Cell *cell = findCell(cellId);
+        WallCell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
         const std::string bundle = appBundleOf(command.front());
@@ -180,7 +181,7 @@ public:
     // Mac apps start through Launch Services (NSWorkspace) as a new instance
     // per cell: running the binary inside the bundle directly makes some
     // apps (sandboxed ones such as Notes) quit at once.
-    bool startBundle(Cell &cell, const std::string &bundle, const std::vector<std::string> &command,
+    bool startBundle(WallCell &cell, const std::string &bundle, const std::vector<std::string> &command,
                      std::string *error)
     {
         NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:bundle.c_str()]];
@@ -220,7 +221,7 @@ public:
 
     void requestStop(int cellId) override
     {
-        Cell *cell = findCell(cellId);
+        WallCell *cell = findCell(cellId);
         if (!cell)
             return;
         if (cell->app)
@@ -231,7 +232,7 @@ public:
 
     void forceStop(int cellId) override
     {
-        Cell *cell = findCell(cellId);
+        WallCell *cell = findCell(cellId);
         if (!cell)
             return;
         if (cell->app)
@@ -382,7 +383,7 @@ void buildCells()
 {
     cells.clear();
     for (const auto &layoutCell : profile.layout.cells()) {
-        Cell cell;
+        WallCell cell;
         cell.id = layoutCell.id;
         cells.push_back(cell);
     }
@@ -623,7 +624,47 @@ static std::unique_ptr<ww::AdminView> adminView;
 
 @end
 
+// Global hotkeys: work even when WonderWall is not the active app and the
+// screen is black (STOY). F10 is the recovery path on every platform.
+enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11 };
+
+static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
+{
+    EventHotKeyID hotKey{};
+    GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof hotKey, nullptr,
+                      &hotKey);
+    const UInt32 which = hotKey.id;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (which == kHotKeyF9) {
+            [appDelegate setStoy:!stoyOn];
+        } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
+            // Inside Admin View F10 acts as Close, as on the other platforms.
+            ww::ui::InputEvent input;
+            input.kind = ww::ui::InputEvent::Kind::KeyDown;
+            input.key = ww::ui::Key::F10;
+            [appDelegate.adminWidget send:input];
+        } else {
+            [appDelegate openAdmin:"F10"]; // also turns STOY off
+        }
+    });
+    return noErr;
+}
+
 @implementation WonderWallDelegate
+
+- (void)registerHotKeys
+{
+    EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
+    InstallApplicationEventHandler(&onHotKey, 1, &spec, nullptr, nullptr);
+    EventHotKeyRef ref = nullptr;
+    const OSType signature = 'WWal';
+    RegisterEventHotKey(kVK_F10, 0, EventHotKeyID{signature, kHotKeyF10}, GetApplicationEventTarget(), 0, &ref);
+    RegisterEventHotKey(kVK_F9, 0, EventHotKeyID{signature, kHotKeyF9}, GetApplicationEventTarget(), 0, &ref);
+    // MacBook keyboards send F10 only with fn; Ctrl+Option+Cmd+0 needs no fn.
+    RegisterEventHotKey(kVK_ANSI_0, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyRecovery},
+                        GetApplicationEventTarget(), 0, &ref);
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 toggles STOY");
+}
 
 - (void)buildMenu
 {
@@ -677,6 +718,7 @@ static std::unique_ptr<ww::AdminView> adminView;
 {
     (void)note;
     [self buildMenu];
+    [self registerHotKeys];
     const ww::Rect area = screenArea();
     // The Admin View window covers the usable screen, like on the kiosk.
     NSRect frame = [NSScreen mainScreen].visibleFrame;
