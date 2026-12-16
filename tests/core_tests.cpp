@@ -10,6 +10,7 @@
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/clock.h"
 
 #include <chrono>
 #include <clocale>
@@ -1173,6 +1174,45 @@ void testLogFile()
     std::filesystem::remove_all(dir);
 }
 
+void testClock()
+{
+    using namespace ww::ui;
+    require(segmentsFor('8') == 0x7f && segmentsFor('1') == 0x06 && segmentsFor('-') == 0x40 && segmentsFor('x') == 0,
+            "clock: seven-segment shapes");
+    require(offsetLabel(0) == "UTC" && offsetLabel(60) == "UTC+01:00" && offsetLabel(-210) == "UTC-03:30",
+            "clock: offset labels");
+    const ClockTime z = utcClock(1797415445);
+    require(z.year == 2026 && z.month == 12 && z.day == 16 && z.hour == 10 && z.minute == 4 && z.second == 5,
+            "clock: UTC from a time_t");
+    const int offset = utcOffsetMinutes(1797415445);
+    require(offset > -1440 && offset < 1440 && offset % 15 == 0, "clock: the local offset is sane");
+    require(isClockCommand({"wonderwall:clock"}) && !isClockCommand({"wonderwall:clock", "x"}) && !isClockCommand({"clock"}),
+            "clock: the catalog command");
+
+    DisplayList list;
+    const Rect area{100, 50, 600, 400};
+    renderClock(&list, area, ClockTime{2026, 12, 16, 10, 24, 5}, z, 60);
+    int fills = 0;
+    bool inside = true;
+    std::string texts;
+    for (const auto &c : list.commands()) {
+        if (c.kind == DrawCommand::Kind::Fill) {
+            ++fills;
+            inside = inside && c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
+                     c.rect.y + c.rect.height <= area.y + area.height && c.rect.width > 0 && c.rect.height > 0;
+        } else if (c.kind == DrawCommand::Kind::Text) {
+            texts += c.text + "|";
+        }
+    }
+    require(fills > 40 && inside, "clock: the face is drawn inside its cell");
+    require(texts.find("LOCAL  UTC+01:00") != std::string::npos &&
+                texts.find("ZULU  UTC") != std::string::npos,
+            "clock: local and Zulu labels");
+    DisplayList tiny;
+    renderClock(&tiny, Rect{0, 0, 10, 10}, ClockTime{}, ClockTime{}, 0);
+    require(!tiny.commands().empty(), "clock: a tiny cell still gets its background, without crashing");
+}
+
 int main()
 {
     testBasicEditing();
@@ -1200,6 +1240,7 @@ int main()
     testPngDecoder();
     testImageScaleAndNoise();
     testLogFile();
+    testClock();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }
