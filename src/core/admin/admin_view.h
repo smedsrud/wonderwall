@@ -56,6 +56,8 @@ public:
 
     // The platform reports how a Save went.
     void onSaved(bool ok, const std::string &error);
+    // A notice from the platform, shown in the message bar (e.g. a missing permission).
+    void setMessage(std::string message) { message_ = std::move(message); }
 
     const Profile &profile() const noexcept { return working_; }
     int selectedCell() const noexcept { return selected_; }

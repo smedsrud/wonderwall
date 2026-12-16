@@ -544,14 +544,24 @@ static NSColor *toNSColor(ww::ui::Color c)
     self.stoyWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                          NSWindowCollectionBehaviorStationary;
 
-    if (!AXIsProcessTrusted())
+    if (!AXIsProcessTrusted()) {
         log("Accessibility permission is missing: apps start, but their windows are not moved into "
-            "cells. Allow WonderWall (or your terminal) under System Settings > Privacy & Security > "
-            "Accessibility.");
+            "cells. Allow the terminal you start WonderWall from under System Settings > Privacy & "
+            "Security > Accessibility, then start WonderWall again.");
+        // Shows the macOS dialog that leads to the right settings page.
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES};
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
 
     supervisor->startAll(Clock::now());
-    // On the Mac, Admin View opens at start: it is where the UX is tried out.
-    [self openAdmin:profileSource == ww::ProfileSource::Profile ? "start" : "the profile could not be used"];
+    // Admin View opens at start only when there is nothing to show yet or
+    // the profile could not be used; otherwise the apps are the point.
+    if (profileSource != ww::ProfileSource::Profile)
+        [self openAdmin:"the profile could not be used"];
+    else if (profile.apps.empty())
+        [self openAdmin:"the profile has no apps yet"];
+    else
+        log("running; Cmd+, opens Admin View, Cmd+Q quits");
 
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25
                                                   target:self
@@ -593,6 +603,10 @@ static NSColor *toNSColor(ww::ui::Color c)
     [self.adminWindow makeKeyAndOrderFront:nil];
     [self.adminWindow makeFirstResponder:self.adminWidget];
     [NSApp activateIgnoringOtherApps:YES];
+    if (!AXIsProcessTrusted())
+        adminView->setMessage("Accessibility permission missing: windows cannot be moved into cells. "
+                              "System Settings > Privacy & Security > Accessibility: allow your terminal, "
+                              "then restart WonderWall.");
     [self.adminWidget setNeedsDisplay:YES];
     log("Admin View opened (%s)", why);
 }

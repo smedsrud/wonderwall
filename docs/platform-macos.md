@@ -1,7 +1,10 @@
 # macOS: development platform
 
 On the Mac, WonderWall is for development and for trying out Admin View. It
-is not a kiosk here: Admin View opens in a normal window at start.
+is not a kiosk here. There is no WonderWall "wall" window: the apps are
+ordinary windows, and WonderWall moves and sizes them into the cells on
+screen. Admin View opens in a normal window when the profile has no apps or
+could not be used; otherwise press **Cmd+,**.
 
 ## Build and run
 

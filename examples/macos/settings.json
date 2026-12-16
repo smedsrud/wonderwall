@@ -45,34 +45,6 @@
         "--no-default-browser-check",
         "--app=https://e24.no"
       ]
-    },
-    {
-      "id": "calculator",
-      "name": "Calculator",
-      "command": [
-        "/System/Applications/Calculator.app"
-      ]
-    },
-    {
-      "id": "textedit",
-      "name": "TextEdit",
-      "command": [
-        "/System/Applications/TextEdit.app"
-      ]
-    },
-    {
-      "id": "notes",
-      "name": "Notes",
-      "command": [
-        "/System/Applications/Notes.app"
-      ]
-    },
-    {
-      "id": "calendar",
-      "name": "Calendar",
-      "command": [
-        "/System/Applications/Calendar.app"
-      ]
     }
   ]
 }

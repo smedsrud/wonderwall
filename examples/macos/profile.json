@@ -42,11 +42,11 @@
     },
     {
       "cell": 2,
-      "app": "calculator"
+      "app": "chrome-2"
     },
     {
       "cell": 3,
-      "app": "notes"
+      "app": "chrome-3"
     }
   ]
 }
