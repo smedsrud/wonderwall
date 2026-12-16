@@ -730,7 +730,12 @@ void drawAdmin()
     ww::ui::DisplayList list;
     admin.view->render(&list, [](int id) {
         const ww::CellStatus *status = supervisor->find(id);
-        return status ? std::string(ww::stateName(status->state)) : std::string();
+        if (!status)
+            return std::string();
+        std::string text = ww::stateName(status->state);
+        if (status->state != ww::CellState::Running && !status->lastError.empty())
+            text += ": " + status->lastError;
+        return text;
     });
     for (const auto &cmd : list.commands()) {
         XSetForeground(dpy, admin.gc, pixelFor(cmd.color));

@@ -419,6 +419,7 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         const LayoutCell &cell = cells[i];
         const AppSpec *app = working_.appForCell(cell.id);
         std::string state = status ? status(cell.id) : std::string();
+        state = state.substr(0, state.find(':')); // the detail is shown in the panel
         if (state == "empty")
             state.clear(); // "(no app)" already says it
         out->fill(r, app ? c::cell : c::cellEmpty);
@@ -454,6 +455,15 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     out->text(px, panel_.y + kMargin, c::text, fit("WonderWall - Admin View", pw, m));
     out->text(px, panel_.y + kMargin + m.lineHeight + 4, c::textDim,
               fit("Cell " + std::to_string(selected_) + (dirty() ? "   * unsaved changes" : ""), pw, m));
+    // State of the selected cell, with the reason if it is not running.
+    const std::string selectedState = status ? status(selected_) : std::string();
+    if (!selectedState.empty() && selectedState != "empty") {
+        const std::string word = selectedState.substr(0, selectedState.find(':'));
+        const ui::Color color = word == "running" ? c::running
+                                : (word == "failed" || word == "waiting") ? c::problem
+                                                                         : c::textDim;
+        out->text(px, panel_.y + kMargin + 2 * (m.lineHeight + 4), color, fit(selectedState, pw, m));
+    }
     bool headingDone = false;
     for (const auto &button : buttons()) {
         if (!headingDone && button.id.rfind("app", 0) == 0) {

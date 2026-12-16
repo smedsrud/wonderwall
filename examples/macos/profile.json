@@ -3,16 +3,50 @@
   "restart": true,
   "layout": {
     "version": 1,
-    "rowWeights": [1, 1],
-    "columnWeights": [1, 1],
+    "rowWeights": [
+      1,
+      1
+    ],
+    "columnWeights": [
+      1,
+      1
+    ],
     "cells": [
-      {"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
-      {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
-      {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}
+      {
+        "id": 1,
+        "row": 0,
+        "column": 0,
+        "rowSpan": 2,
+        "columnSpan": 1
+      },
+      {
+        "id": 2,
+        "row": 0,
+        "column": 1,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 3,
+        "row": 1,
+        "column": 1,
+        "rowSpan": 1,
+        "columnSpan": 1
+      }
     ]
   },
   "apps": [
-    {"cell": 1, "app": "textedit"},
-    {"cell": 2, "app": "calculator"}
+    {
+      "cell": 1,
+      "app": "chrome-1"
+    },
+    {
+      "cell": 2,
+      "app": "calculator"
+    },
+    {
+      "cell": 3,
+      "app": "notes"
+    }
   ]
 }

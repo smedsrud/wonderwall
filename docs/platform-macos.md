@@ -31,7 +31,7 @@ Admin View saves over the profile.
 | Choose an app | Click it in the *Application* list (from `settings.json`) |
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile, stops the apps and restarts with the new layout |
-| Leave | *Close*, Esc or the window's close button (asks once if unsaved) |
+| Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
 | STOY (privacy mask) | F9 toggles it; `echo "stoy on" > /tmp/ww` from a terminal |
 
 On a MacBook, F9/F10 may need the fn key.
@@ -44,9 +44,32 @@ Security > Accessibility*, then allow the terminal you start WonderWall from
 (Terminal or iTerm). The status file `/tmp/ww.status` shows
 `accessibility granted` or `missing`.
 
-Apps are started by their executable inside the `.app` bundle (see
-`examples/macos/settings.json`), so WonderWall knows their process. Apps that
-only start through Launch Services may not work this way yet.
+Mac apps are given by their bundle, e.g. `"command": ["/System/Applications/Notes.app"]`,
+and start through Launch Services as a new instance per cell; anything after
+the bundle is passed to the app as arguments. Plain programs (a path without
+`.app`) are run directly.
+
+## A browser in a cell
+
+Chrome with `--app=URL` gives a browser window without tabs or address bar.
+Each cell needs its own `--user-data-dir`, otherwise the second window opens
+in the first Chrome (WonderWall warns about this):
+
+```json
+{"id": "chrome-1", "name": "Browser 1",
+ "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-chrome-1",
+             "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
+```
+
+Firefox works the same way with `--profile DIR --no-remote` (the folder must
+exist). Safari cannot run several independent instances, so it is not
+suitable for more than one cell.
+
+## When a cell shows "failed"
+
+Select the cell in Admin View: the side panel shows the reason, for example
+`failed: crash loop: exited unexpectedly` (the app quit five times within a
+minute). The terminal that started WonderWall logs every start and exit.
 
 ## Status and control
 

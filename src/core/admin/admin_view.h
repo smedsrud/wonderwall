@@ -47,7 +47,8 @@ public:
     AdminView(Profile profile, Settings settings, Rect screen,
               ui::FontMetrics metrics = ui::FontMetrics());
 
-    // Cell state text for the preview, e.g. "running", from the supervisor.
+    // Cell state from the supervisor: "running", or "failed: <reason>".
+    // The word before ':' colours the preview; the selected cell shows all.
     using StatusText = std::function<std::string(int cellId)>;
 
     Action handle(const ui::InputEvent &event);

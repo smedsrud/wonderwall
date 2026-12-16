@@ -660,6 +660,8 @@ void testBrowserLint()
             "separate --user-data-dir per cell is fine (case-insensitive .exe)");
     w = lint({cmdApp(1, "", {"msedge.exe", "--user-data-dir=X"}), cmdApp(2, "", {"msedge.exe", "--user-data-dir=X"})});
     require(w.size() == 1 && w[0].find("same profile directory") != std::string::npos, "shared profile dir is flagged");
+    w = lint({cmdApp(1, "", {"/Applications/Google Chrome.app"}), cmdApp(2, "", {"/Applications/Google Chrome.app"})});
+    require(w.size() == 1 && w[0].find("chromium") != std::string::npos, "macOS .app bundles are recognised");
     w = lint({cmdApp(1, "", {"firefox", "--profile", "/p1"}), cmdApp(2, "", {"firefox"}), cmdApp(3, "", {"firefox"})});
     require(w.size() == 1 && w[0].find("cells 2, 3") == 0 && w[0].find("--profile DIR") != std::string::npos,
             "firefox cells sharing the default profile are flagged");

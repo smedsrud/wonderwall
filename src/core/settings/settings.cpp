@@ -179,15 +179,20 @@ void resolveApps(Profile *profile, const Settings &settings)
 namespace {
 std::string programFamily(const std::string &program)
 {
-    std::string name = program.substr(program.find_last_of("/\\") + 1);
+    // macOS: ".../Google Chrome.app" or ".../Google Chrome.app/Contents/MacOS/Google Chrome"
+    std::string path = program;
+    if (const auto app = path.find(".app"); app != std::string::npos)
+        path = path.substr(0, app);
+    std::string name = path.substr(path.find_last_of("/\\") + 1);
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0)
         name.resize(name.size() - 4);
     if (name == "chrome" || name == "google-chrome" || name == "google-chrome-stable" ||
-        name == "chromium" || name == "chromium-browser")
+        name == "chromium" || name == "chromium-browser" || name == "google chrome")
         return "chromium";
-    if (name == "msedge" || name == "microsoft-edge" || name == "microsoft-edge-stable")
+    if (name == "msedge" || name == "microsoft-edge" || name == "microsoft-edge-stable" ||
+        name == "microsoft edge")
         return "edge";
     if (name == "brave" || name == "brave-browser")
         return "brave";

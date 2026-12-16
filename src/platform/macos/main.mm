@@ -81,9 +81,23 @@ bool selfTest = false;
 
 struct Cell {
     int id = 0;
-    pid_t pid = 0;      // process-group leader while running
+    pid_t pid = 0;       // process (group leader, or the app's pid) while running
     bool placed = false; // window moved into the cell at least once
+    NSRunningApplication *app = nil; // set when started through Launch Services
 };
+
+// "/System/Applications/Notes.app" or ".../Notes.app/Contents/MacOS/Notes":
+// returns the .app bundle path, or empty for a plain executable.
+std::string appBundleOf(const std::string &program)
+{
+    const auto pos = program.find(".app");
+    if (pos == std::string::npos)
+        return {};
+    const auto end = pos + 4;
+    if (end == program.size() || program[end] == '/')
+        return program.substr(0, end);
+    return {};
+}
 std::vector<Cell> cells;
 
 Cell *findCell(int id)
@@ -116,6 +130,9 @@ public:
         Cell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
+        const std::string bundle = appBundleOf(command.front());
+        if (!bundle.empty())
+            return startBundle(*cell, bundle, command, error);
         int report[2];
         if (pipe(report) != 0) {
             *error = std::string("pipe: ") + std::strerror(errno);
@@ -161,15 +178,66 @@ public:
         return true;
     }
 
+    // Mac apps start through Launch Services (NSWorkspace) as a new instance
+    // per cell: running the binary inside the bundle directly makes some
+    // apps (sandboxed ones such as Notes) quit at once.
+    bool startBundle(Cell &cell, const std::string &bundle, const std::vector<std::string> &command,
+                     std::string *error)
+    {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:bundle.c_str()]];
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.createsNewApplicationInstance = YES;
+        config.activates = NO;
+        NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+        for (std::size_t i = 1; i < command.size(); ++i)
+            [arguments addObject:[NSString stringWithUTF8String:command[i].c_str()]];
+        config.arguments = arguments;
+        __block NSRunningApplication *started = nil;
+        __block NSString *failure = nil;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                              configuration:config
+                                          completionHandler:^(NSRunningApplication *app, NSError *err) {
+                                              started = app;
+                                              failure = err.localizedDescription;
+                                              dispatch_semaphore_signal(done);
+                                          }];
+        // The completion runs on a background queue, so waiting here is safe.
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) != 0) {
+            *error = bundle + ": Launch Services did not answer within 20 s";
+            return false;
+        }
+        if (!started) {
+            *error = bundle + ": " + (failure ? std::string(failure.UTF8String) : std::string("could not open"));
+            log("cell %d: cannot start %s", cell.id, error->c_str());
+            return false;
+        }
+        cell.app = started;
+        cell.pid = started.processIdentifier;
+        cell.placed = false;
+        log("cell %d: started %s (pid %d)", cell.id, bundle.c_str(), cell.pid);
+        return true;
+    }
+
     void requestStop(int cellId) override
     {
-        if (Cell *cell = findCell(cellId); cell && cell->pid > 0)
+        Cell *cell = findCell(cellId);
+        if (!cell)
+            return;
+        if (cell->app)
+            [cell->app terminate]; // polite: like Cmd+Q
+        else if (cell->pid > 0)
             kill(-cell->pid, SIGTERM);
     }
 
     void forceStop(int cellId) override
     {
-        if (Cell *cell = findCell(cellId); cell && cell->pid > 0)
+        Cell *cell = findCell(cellId);
+        if (!cell)
+            return;
+        if (cell->app)
+            [cell->app forceTerminate];
+        else if (cell->pid > 0)
             kill(-cell->pid, SIGKILL);
     }
 };
@@ -179,6 +247,15 @@ std::unique_ptr<ww::Supervisor> supervisor;
 
 void reapChildren()
 {
+    // Apps started through Launch Services are not our children: watch them.
+    for (auto &cell : cells) {
+        if (cell.app && cell.app.terminated) {
+            log("cell %d: app %d exited", cell.id, cell.pid);
+            cell.app = nil;
+            cell.pid = 0;
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
     int status = 0;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
@@ -310,7 +387,12 @@ static NSColor *toNSColor(ww::ui::Color c)
     ww::ui::DisplayList list;
     self.admin->render(&list, [](int id) {
         const ww::CellStatus *status = supervisor->find(id);
-        return status ? std::string(ww::stateName(status->state)) : std::string();
+        if (!status)
+            return std::string();
+        std::string text = ww::stateName(status->state);
+        if (status->state != ww::CellState::Running && !status->lastError.empty())
+            text += ": " + status->lastError;
+        return text;
     });
     for (const auto &cmd : list.commands()) {
         const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
@@ -396,9 +478,46 @@ static NSColor *toNSColor(ww::ui::Color c)
 
 @implementation WonderWallDelegate
 
+- (void)buildMenu
+{
+    // Without a menu the app has no visible way to quit once Admin View is closed.
+    NSMenu *bar = [[NSMenu alloc] init];
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    [bar addItem:appItem];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"WonderWall"];
+    NSMenuItem *admin = [[NSMenuItem alloc] initWithTitle:@"Admin View"
+                                                   action:@selector(showAdmin:)
+                                            keyEquivalent:@","];
+    admin.target = self;
+    [appMenu addItem:admin];
+    NSMenuItem *stoy = [[NSMenuItem alloc] initWithTitle:@"STOY on/off"
+                                                  action:@selector(toggleStoy:)
+                                           keyEquivalent:@"s"];
+    stoy.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    stoy.target = self;
+    [appMenu addItem:stoy];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Quit WonderWall (stops all apps)" action:@selector(terminate:) keyEquivalent:@"q"];
+    appItem.submenu = appMenu;
+    NSApp.mainMenu = bar;
+}
+
+- (void)showAdmin:(id)sender
+{
+    (void)sender;
+    [self openAdmin:"menu"];
+}
+
+- (void)toggleStoy:(id)sender
+{
+    (void)sender;
+    [self setStoy:!stoyOn];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
     (void)note;
+    [self buildMenu];
     const ww::Rect area = screenArea();
     // The Admin View window covers the usable screen, like on the kiosk.
     NSRect frame = [NSScreen mainScreen].visibleFrame;
@@ -457,6 +576,11 @@ static NSColor *toNSColor(ww::ui::Color c)
 - (void)openAdmin:(const char *)why
 {
     [self setStoy:NO];
+    if (self.adminWindow.visible && adminView) { // already open: just bring it forward
+        [self.adminWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
     const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                           static_cast<int>(self.adminWidget.bounds.size.height)};
     NSDictionary *attrs = @{NSFontAttributeName : self.adminWidget.font};
@@ -476,7 +600,7 @@ static NSColor *toNSColor(ww::ui::Color c)
 - (void)closeAdmin
 {
     [self.adminWindow orderOut:nil];
-    log("Admin View closed (F10 or the Dock icon opens it again)");
+    log("Admin View closed; WonderWall keeps running. Cmd+, or the Dock icon opens it, Cmd+Q quits.");
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)window
@@ -539,9 +663,12 @@ static NSColor *toNSColor(ww::ui::Color c)
         supervisor->tick(Clock::now());
         usleep(50000);
     }
-    for (auto &cell : cells)
-        if (cell.pid > 0)
+    for (auto &cell : cells) {
+        if (cell.app)
+            [cell.app forceTerminate];
+        else if (cell.pid > 0)
             kill(-cell.pid, SIGKILL);
+    }
 }
 
 - (void)restartWithSavedProfile
