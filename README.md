@@ -22,7 +22,7 @@ WonderWall owns the session instead of asking another desktop for permission:
 
 - **Ubuntu:** WonderWall is the X11 window manager ([docs](docs/platform-x11.md)). Runtime: libc, libX11, Xorg.
 - **Windows:** WonderWall is the shell; each cell runs in a Job Object ([docs](docs/platform-windows.md)). Runtime: Windows only.
-- **macOS (later):** Accessibility API adapter; also the main development platform.
+- **macOS:** development platform: Admin View in a window, apps placed through the Accessibility API ([docs](docs/platform-macos.md)). A product target later.
 - **Core** (`src/core`): layout, profiles, strict JSON, command lines and the cell supervisor (start/stop/restart, back-off, crash-loop guard, control protocol). C++20 standard library only.
 
 No Qt, no toolkit and no third-party libraries in the product. CMake is a build tool only.

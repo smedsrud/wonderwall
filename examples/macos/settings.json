@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "allowCustomCommands": false,
+  "apps": [
+    {"id": "calculator", "name": "Calculator", "command": ["/System/Applications/Calculator.app/Contents/MacOS/Calculator"]},
+    {"id": "textedit", "name": "TextEdit", "command": ["/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"]},
+    {"id": "clock", "name": "Clock", "command": ["/System/Applications/Clock.app/Contents/MacOS/Clock"]},
+    {"id": "notes", "name": "Notes", "command": ["/System/Applications/Notes.app/Contents/MacOS/Notes"]}
+  ]
+}
