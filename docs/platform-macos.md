@@ -1,0 +1,115 @@
+# macOS: development platform
+
+On the Mac, WonderWall is for development and for trying out Admin View.
+WonderWall draws a full-screen *wall* and shows the cells on it:
+
+- **Web cells** (a browser with `--app=URL`): WonderWall shows the page
+  itself with WebKit, inside the wall, with no window and no frame. Chrome
+  is not started on the Mac; on Ubuntu and Windows the same entry runs real
+  Chrome. Links that would open a new window load in the cell.
+- **Other programs** run as their own apps. Their windows are held in their
+  cells on top of the wall, but keep the macOS frame and title bar: macOS
+  does not let one app take over another app's windows.
+
+When every cell with an app is a web cell, the wall covers the whole screen
+and the menu bar and Dock are hidden while WonderWall is active. When
+WonderWall starts or becomes active, other apps are hidden (Cmd+Tab brings
+one back; `--keep-other-apps` turns this off).
+
+Admin View opens in a normal window when the profile has no apps or could
+not be used; otherwise press **Cmd+,**.
+
+Cells without an app show `logo.png` from the profile's folder, centred
+(`package/common/logo.png` is a placeholder; PNG with transparency works best). Replace the file and the wall
+picks up the new logo within a second.
+
+Layout and apps can also be changed from a terminal, e.g. over SSH:
+`wonderwall --profile ~/wonderwall-test/profile.json config show`; see
+[remote administration](remote-administration.md).
+
+## Build and run
+
+Requires the Xcode Command Line Tools (`xcode-select --install`) and CMake
+(`brew install cmake`, or the CMake app).
+
+```sh
+git clone -b development https://github.com/smedsrud/wonderwall.git
+cd wonderwall
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure      # core tests
+mkdir -p ~/wonderwall-test && cp package/macos/* package/common/* ~/wonderwall-test/   # profile, catalog, pictures
+./build/wonderwall --profile ~/wonderwall-test/profile.json --control /tmp/ww
+```
+
+`profile.json` and `settings.json` are copied out of the repository, because
+Admin View saves over the profile.
+
+## Using Admin View
+
+| Action | How |
+|---|---|
+| Select a cell | Click it, or use the arrow keys |
+| Resize | Drag a grid line |
+| Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
+| Choose an app | Click it in the *Application* list (from `settings.json`) |
+| Start / stop a cell | *Start* / *Stop* |
+| Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
+| Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
+| Scramble the whole screen | **F9** or **Ctrl+Option+Cmd+9**, whatever the cells are set to; then 0 .. 4 pick the look (0 static, 1 .. 3 the pictures, 4 the text crawl); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on v2"` |
+| Scramble single cells | Admin View: select the cell, **Scramble this cell** until it shows the look (off, static, v1 .. v4), **Save**; from a terminal `wonderwall --profile P config scramble 2 v4`. Covered all the time, above the app and below Admin View |
+| **Get out of scramble / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also during scramble |
+
+F9/F10 are global hotkeys; on a MacBook they need the fn key unless *Use F1,
+F2, etc. keys as standard function keys* is on, which is why Ctrl+Option+Cmd+9
+and +0 do the same without fn.
+
+When every cell is drawn by WonderWall itself (web pages, clock, news),
+WonderWall uses the whole screen and hides the Dock. The menu bar is hidden
+too (move the pointer to the top edge to see it), except on a MacBook with a
+camera notch: there the menu bar stays in the strip beside the notch and the
+cells start below it, so nothing is hidden behind the camera.
+
+## Moving app windows into cells
+
+WonderWall starts the apps in every case. To move their windows into the
+cells it needs the Accessibility permission: *System Settings > Privacy &
+Security > Accessibility*, then allow the terminal you start WonderWall from
+(Terminal or iTerm). The status file `/tmp/ww.status` shows
+`accessibility granted` or `missing`.
+
+Mac apps are given by their bundle, e.g. `"command": ["/System/Applications/Notes.app"]`,
+and start through Launch Services as a new instance per cell; anything after
+the bundle is passed to the app as arguments. Plain programs (a path without
+`.app`) are run directly.
+
+## A browser in a cell
+
+Chrome with `--app=URL` gives a browser window without tabs or address bar
+on Ubuntu and Windows, and a frameless web cell on the Mac (above). Each
+cell needs its own `--user-data-dir`, otherwise the second window opens in
+the first Chrome (Admin View refuses to save that):
+
+```json
+{"id": "chrome-1", "name": "Browser 1",
+ "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-chrome-1",
+             "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
+```
+
+Firefox works the same way with `--profile DIR --no-remote` (the folder must
+exist). Safari cannot run several independent instances, so it is not
+suitable for more than one cell.
+
+## When a cell shows "failed"
+
+Select the cell in Admin View: the side panel shows the reason, for example
+`failed: crash loop: exited unexpectedly` (the app quit five times within a
+minute). The terminal that started WonderWall logs every start and exit.
+
+## Status and control
+
+```sh
+cat /tmp/ww.status            # profile, settings, scramble, Admin View, every cell
+wonderwall --profile P --send "stop 2"   # start N, stop N, restart N, scramble on|off|toggle [LOOK], quit
+echo "stop 2" > /tmp/ww       # the same, when started with --control /tmp/ww
+```

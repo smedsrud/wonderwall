@@ -1,0 +1,273 @@
+#include "core/feed/rss.h"
+
+#include <cstdint>
+#include <initializer_list>
+
+namespace ww::feed {
+
+namespace {
+
+void appendUtf8(std::string *out, std::uint32_t cp)
+{
+    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+        cp = 0xFFFD;
+    if (cp < 0x80) {
+        out->push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out->push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out->push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+// Decodes &amp; &lt; &gt; &quot; &apos; &nbsp; &#NN; &#xHH; (others are kept as text).
+std::string decodeEntities(std::string_view s)
+{
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '&') {
+            out.push_back(s[i]);
+            continue;
+        }
+        const std::size_t end = s.find(';', i);
+        if (end == std::string_view::npos || end - i > 10) {
+            out.push_back('&');
+            continue;
+        }
+        const std::string_view name = s.substr(i + 1, end - i - 1);
+        std::uint32_t cp = 0;
+        bool ok = true;
+        if (name == "amp") cp = '&';
+        else if (name == "lt") cp = '<';
+        else if (name == "gt") cp = '>';
+        else if (name == "quot") cp = '"';
+        else if (name == "apos") cp = '\'';
+        else if (name == "nbsp") cp = ' ';
+        else if (name.size() > 1 && name[0] == '#') {
+            const bool hex = name[1] == 'x' || name[1] == 'X';
+            std::size_t k = hex ? 2 : 1;
+            if (k >= name.size())
+                ok = false;
+            for (; ok && k < name.size(); ++k) {
+                const char c = name[k];
+                int digit = -1;
+                if (c >= '0' && c <= '9') digit = c - '0';
+                else if (hex && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+                else if (hex && c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+                if (digit < 0 || cp > 0x10FFFF) {
+                    ok = false;
+                    break;
+                }
+                cp = cp * (hex ? 16u : 10u) + static_cast<std::uint32_t>(digit);
+            }
+        } else {
+            ok = false;
+        }
+        if (!ok) {
+            out.push_back('&');
+            continue;
+        }
+        appendUtf8(&out, cp);
+        i = end;
+    }
+    return out;
+}
+
+// Text content of an element body: CDATA kept as is, tags removed, entities
+// decoded outside CDATA. Feeds sometimes escape HTML inside the title
+// ("&lt;b&gt;"), so tags are removed again after decoding.
+std::string textOf(std::string_view body)
+{
+    std::string raw;
+    for (std::size_t i = 0; i < body.size();) {
+        if (body.compare(i, 9, "<![CDATA[") == 0) {
+            const std::size_t end = body.find("]]>", i + 9);
+            const std::size_t stop = end == std::string_view::npos ? body.size() : end;
+            // CDATA is literal: escape & so the decoding below leaves it alone.
+            for (char c : body.substr(i + 9, stop - i - 9)) {
+                if (c == '&')
+                    raw += "&amp;";
+                else
+                    raw.push_back(c);
+            }
+            i = end == std::string_view::npos ? body.size() : end + 3;
+        } else if (body[i] == '<') {
+            const std::size_t end = body.find('>', i);
+            i = end == std::string_view::npos ? body.size() : end + 1;
+            raw.push_back(' ');
+        } else {
+            raw.push_back(body[i++]);
+        }
+    }
+    std::string decoded = decodeEntities(raw);
+    std::string text;
+    bool inTag = false, space = true;
+    for (char c : decoded) {
+        if (c == '<') {
+            inTag = true;
+            continue;
+        }
+        if (inTag) {
+            inTag = c != '>';
+            continue;
+        }
+        const bool white = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        if (white) {
+            if (!space)
+                text.push_back(' ');
+            space = true;
+        } else {
+            text.push_back(c);
+            space = false;
+        }
+    }
+    while (!text.empty() && text.back() == ' ')
+        text.pop_back();
+    return text;
+}
+
+// An element name matches `name` exactly, or with one of the prefixes feeds
+// use for their own elements (atom:title, rss:item). Other prefixes are
+// different elements: media:title is not the title.
+bool sameName(std::string_view full, std::string_view name)
+{
+    if (full == name)
+        return true;
+    for (std::string_view prefix : {std::string_view("atom:"), std::string_view("rss:")}) {
+        if (full.size() == prefix.size() + name.size() && full.substr(0, prefix.size()) == prefix &&
+            full.substr(prefix.size()) == name)
+            return true;
+    }
+    return false;
+}
+
+std::size_t nameEnd(std::string_view xml, std::size_t k)
+{
+    while (k < xml.size() && xml[k] != '>' && xml[k] != ' ' && xml[k] != '/' && xml[k] != '\t' && xml[k] != '\n' &&
+           xml[k] != '\r')
+        ++k;
+    return k;
+}
+
+// Position just after the start tag of element `name` found in [from, limit);
+// npos if none. `selfClosing` tells whether it was `<name/>`.
+std::size_t findStart(std::string_view xml, std::string_view name, std::size_t from, std::size_t limit,
+                      bool *selfClosing)
+{
+    for (std::size_t i = xml.find('<', from); i != std::string_view::npos && i < limit; i = xml.find('<', i + 1)) {
+        const std::size_t k = nameEnd(xml, i + 1);
+        if (!sameName(xml.substr(i + 1, k - i - 1), name))
+            continue;
+        const std::size_t close = xml.find('>', k);
+        if (close == std::string_view::npos || close >= limit)
+            return std::string_view::npos;
+        if (selfClosing)
+            *selfClosing = xml[close - 1] == '/';
+        return close + 1;
+    }
+    return std::string_view::npos;
+}
+
+// Position of the end tag of `name` at or after `from`; npos if none.
+std::size_t findEnd(std::string_view xml, std::string_view name, std::size_t from)
+{
+    for (std::size_t i = xml.find("</", from); i != std::string_view::npos; i = xml.find("</", i + 2)) {
+        const std::size_t k = nameEnd(xml, i + 2);
+        if (sameName(xml.substr(i + 2, k - i - 2), name))
+            return i;
+    }
+    return std::string_view::npos;
+}
+
+// Text of the first of `names` (in that order of preference) inside [from, to).
+std::string field(std::string_view xml, std::size_t from, std::size_t to, std::initializer_list<std::string_view> names)
+{
+    for (std::string_view name : names) {
+        bool empty = false;
+        const std::size_t start = findStart(xml, name, from, to, &empty);
+        if (start == std::string_view::npos || empty)
+            continue;
+        const std::size_t end = findEnd(xml, name, start);
+        if (end == std::string_view::npos || end > to)
+            continue;
+        std::string text = textOf(xml.substr(start, end - start));
+        if (!text.empty())
+            return text;
+    }
+    return {};
+}
+
+} // namespace
+
+bool parse(std::string_view xml, Feed *feed, std::string *error, std::size_t maxItems, std::size_t maxBytes)
+{
+    *feed = Feed();
+    const auto fail = [&](const char *why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    if (xml.size() > maxBytes)
+        return fail("the feed is too large");
+    const bool rss = xml.find("<rss") != std::string_view::npos || xml.find("RDF") != std::string_view::npos ||
+                     xml.find("<channel") != std::string_view::npos;
+    const bool atom = !rss && xml.find("<feed") != std::string_view::npos;
+    if (!atom && !rss)
+        return fail("not an RSS or Atom feed");
+    const std::string_view itemName = atom ? "entry" : "item";
+
+    bool ignored = false;
+    const std::size_t firstItem = findStart(xml, itemName, 0, xml.size(), &ignored);
+    feed->title = field(xml, 0, firstItem == std::string_view::npos ? xml.size() : firstItem, {"title"});
+
+    std::size_t pos = 0;
+    while (feed->items.size() < maxItems) {
+        bool selfClosing = false;
+        const std::size_t bodyStart = findStart(xml, itemName, pos, xml.size(), &selfClosing);
+        if (bodyStart == std::string_view::npos)
+            break;
+        if (selfClosing) {
+            pos = bodyStart;
+            continue;
+        }
+        const std::size_t bodyEnd = findEnd(xml, itemName, bodyStart);
+        if (bodyEnd == std::string_view::npos)
+            break;
+        Item item;
+        item.title = field(xml, bodyStart, bodyEnd, {"title"});
+        item.summary = atom ? field(xml, bodyStart, bodyEnd, {"summary", "content"})
+                            : field(xml, bodyStart, bodyEnd, {"description", "content:encoded"});
+        item.date = field(xml, bodyStart, bodyEnd, {"pubDate", "dc:date", "updated", "published"});
+        item.source = feed->title;
+        if (!item.title.empty() || !item.summary.empty())
+            feed->items.push_back(std::move(item));
+        pos = bodyEnd + 1;
+    }
+    if (error)
+        error->clear();
+    return true;
+}
+
+std::string filePathOf(const std::string &url)
+{
+    if (url.rfind("file://", 0) != 0)
+        return {};
+    std::string path = url.substr(7);
+    if (path.rfind("localhost/", 0) == 0)
+        path = path.substr(9);
+#ifdef _WIN32
+    if (path.size() >= 3 && path[0] == '/' && path[2] == ':')
+        path = path.substr(1); // /C:/x.xml -> C:/x.xml
+#endif
+    return path;
+}
+
+} // namespace ww::feed

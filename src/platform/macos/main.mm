@@ -1,0 +1,2185 @@
+// WonderWall for macOS (development platform; product target later).
+//
+// What it does today:
+//  - Admin View in a normal window, painted from the core's DisplayList
+//    with a monospaced system font. This is where the Admin View UX is tried.
+//  - Starts the profile's apps with the shared supervisor (POSIX process
+//    groups) and, when WonderWall has the Accessibility permission, moves
+//    each app's main window into its cell (AXUIElement).
+//  - STOY as a screen-saver-level window of animated TV static; F10 or
+//    Ctrl+Option+Cmd+0 opens Admin View; control FIFO and status file like the other platforms.
+//
+// Only system frameworks (AppKit, ApplicationServices). No Qt, no libraries.
+
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
+
+#include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
+#include "core/image/image.h"
+#include "core/profile/profile.h"
+#include "core/settings/settings.h"
+#include "core/storage/profile_store.h"
+#include "core/supervisor/supervisor.h"
+#include "core/ui/clock.h"
+#include "core/ui/ticker.h"
+#include "platform/fs/native_file_system.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdarg>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+using Clock = ww::Clock;
+
+void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    std::fprintf(stderr, "[wonderwall] ");
+    std::vfprintf(stderr, fmt, args);
+    std::fprintf(stderr, "\n");
+    va_end(args);
+}
+
+std::string quoteFree(std::string text)
+{
+    for (char &c : text) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    return text;
+}
+
+// ---- state ---------------------------------------------------------------
+
+ww::Profile profile;
+ww::ProfileSource profileSource = ww::ProfileSource::Default;
+std::string profileProblem;
+std::string settingsLine = "settings missing";
+ww::Settings loadedSettings;
+std::string profilePath;
+std::string settingsPath;
+std::string controlPath;
+int controlFd = -1;
+std::string controlBuffer;
+bool stoyOn = false;
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "scramble on v1" changes it
+bool selfTest = false;
+bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
+
+struct WallCell {
+    int id = 0;
+    pid_t pid = 0;       // process (group leader, or the app's pid) while running
+    bool placed = false; // window moved into the cell at least once
+    NSRunningApplication *app = nil; // set when started through Launch Services
+    WKWebView *web = nil;            // set for a web cell (browser --app=URL)
+    NSObject *webDelegate = nil;     // keeps the web view's delegate alive
+    bool webExited = false;          // web cell stopped or its page process died
+    bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
+    bool builtinExited = false;        // the clock was stopped: reported like an exit
+    std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
+};
+
+// The wall's content view: web cells are its subviews.
+NSView *wallHost = nil;
+
+// logo.png next to the profile: shown in every cell without an app.
+NSImage *wallLogo = nil;
+
+std::string logoPath()
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+}
+
+// A browser started with --app=URL is shown by WonderWall itself (WebKit):
+// no window, no frame, just the page in its cell. Every other program runs
+// as its own app, its windows held in the cell.
+bool isWebCommand(const std::vector<std::string> &command)
+{
+    return !ww::browserAppUrl(command).empty();
+}
+
+// "/System/Applications/Notes.app" or ".../Notes.app/Contents/MacOS/Notes":
+// returns the .app bundle path, or empty for a plain executable.
+std::string appBundleOf(const std::string &program)
+{
+    const auto pos = program.find(".app");
+    if (pos == std::string::npos)
+        return {};
+    const auto end = pos + 4;
+    if (end == program.size() || program[end] == '/')
+        return program.substr(0, end);
+    return {};
+}
+std::vector<WallCell> cells;
+
+WallCell *findCell(int id)
+{
+    for (auto &cell : cells)
+        if (cell.id == id)
+            return &cell;
+    return nullptr;
+}
+
+// With only web cells (and empty ones) WonderWall uses the whole screen and
+// hides the menu bar and Dock while it is active. Native app windows cannot
+// go under the menu bar, so with any of those the visible frame is used.
+bool wallFullScreen()
+{
+    for (const auto &app : profile.apps) {
+        if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command) &&
+            !ww::ui::isTickerCommand(app.command))
+            return false;
+    }
+    return true;
+}
+
+// Height of the camera notch strip at the top of the screen (MacBooks since
+// 2021), 0 on other screens. Nothing can be shown there, so the wall starts
+// below it and the menu bar stays in it.
+CGFloat notchHeight()
+{
+    if (@available(macOS 12.0, *))
+        return [NSScreen mainScreen].safeAreaInsets.top;
+    return 0;
+}
+
+// The wall's frame in Cocoa coordinates.
+NSRect wallFrame()
+{
+    NSScreen *screen = [NSScreen mainScreen];
+    if (!wallFullScreen())
+        return screen.visibleFrame;
+    NSRect frame = screen.frame;
+    frame.size.height -= notchHeight();
+    return frame;
+}
+
+// Cells use the wall's frame, in top-left-origin coordinates (the same
+// convention as the Accessibility API).
+ww::Rect screenArea()
+{
+    NSScreen *screen = [NSScreen mainScreen];
+    const NSRect full = screen.frame;
+    if (wallFullScreen()) {
+        const int notch = static_cast<int>(std::ceil(notchHeight()));
+        return {0, notch, static_cast<int>(full.size.width), static_cast<int>(full.size.height) - notch};
+    }
+    const NSRect visible = screen.visibleFrame;
+    const int top = static_cast<int>(NSMaxY(full) - NSMaxY(visible));
+    return {static_cast<int>(visible.origin.x), top, static_cast<int>(visible.size.width),
+            static_cast<int>(visible.size.height)};
+}
+
+// ---- processes -------------------------------------------------------------
+
+class PosixBackend final : public ww::ProcessBackend
+{
+public:
+    bool start(int cellId, const std::vector<std::string> &command, std::string *error) override
+    {
+        WallCell *cell = findCell(cellId);
+        if (!cell || command.empty())
+            return false;
+        if (const std::string url = ww::browserAppUrl(command); !url.empty())
+            return startWeb(*cell, url, error);
+        if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
+            cell->clock = true;
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isTickerCommand(command)) { // drawn by the wall; feeds fetched on each tick
+            cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(command));
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            log("cell %d: showing news from %zu feed(s)", cellId, command.size() - 1);
+            return true;
+        }
+        const std::string bundle = appBundleOf(command.front());
+        if (!bundle.empty())
+            return startBundle(*cell, bundle, command, error);
+        int report[2];
+        if (pipe(report) != 0) {
+            *error = std::string("pipe: ") + std::strerror(errno);
+            return false;
+        }
+        fcntl(report[0], F_SETFD, FD_CLOEXEC);
+        fcntl(report[1], F_SETFD, FD_CLOEXEC);
+        const pid_t pid = fork();
+        if (pid < 0) {
+            *error = std::string("fork: ") + std::strerror(errno);
+            close(report[0]);
+            close(report[1]);
+            return false;
+        }
+        if (pid == 0) {
+            close(report[0]);
+            setsid(); // own process group: stop signals the whole tree
+            std::vector<char *> argv;
+            for (const auto &arg : command)
+                argv.push_back(const_cast<char *>(arg.c_str()));
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            const int code = errno;
+            [[maybe_unused]] ssize_t n = write(report[1], &code, sizeof code);
+            _exit(127);
+        }
+        close(report[1]);
+        int childErrno = 0;
+        ssize_t n;
+        do {
+            n = read(report[0], &childErrno, sizeof childErrno);
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n == static_cast<ssize_t>(sizeof childErrno)) {
+            waitpid(pid, nullptr, 0);
+            *error = command[0] + ": " + std::strerror(childErrno);
+            log("cell %d: cannot start %s", cellId, error->c_str());
+            return false;
+        }
+        cell->pid = pid;
+        cell->placed = false;
+        log("cell %d: started pid %d (%s)", cellId, pid, command[0].c_str());
+        return true;
+    }
+
+    // Mac apps start through Launch Services (NSWorkspace) as a new instance
+    // per cell: running the binary inside the bundle directly makes some
+    // apps (sandboxed ones such as Notes) quit at once.
+    bool startBundle(WallCell &cell, const std::string &bundle, const std::vector<std::string> &command,
+                     std::string *error)
+    {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:bundle.c_str()]];
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.createsNewApplicationInstance = YES;
+        config.activates = NO;
+        NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+        for (std::size_t i = 1; i < command.size(); ++i)
+            [arguments addObject:[NSString stringWithUTF8String:command[i].c_str()]];
+        config.arguments = arguments;
+        __block NSRunningApplication *started = nil;
+        __block NSString *failure = nil;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                              configuration:config
+                                          completionHandler:^(NSRunningApplication *app, NSError *err) {
+                                              started = app;
+                                              failure = err.localizedDescription;
+                                              dispatch_semaphore_signal(done);
+                                          }];
+        // The completion runs on a background queue, so waiting here is safe.
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) != 0) {
+            *error = bundle + ": Launch Services did not answer within 20 s";
+            return false;
+        }
+        if (!started) {
+            *error = bundle + ": " + (failure ? std::string(failure.UTF8String) : std::string("could not open"));
+            log("cell %d: cannot start %s", cell.id, error->c_str());
+            return false;
+        }
+        cell.app = started;
+        cell.startedAt = std::chrono::steady_clock::now();
+        cell.pid = started.processIdentifier;
+        cell.placed = false;
+        log("cell %d: started %s (pid %d)", cell.id, bundle.c_str(), cell.pid);
+        return true;
+    }
+
+    bool startWeb(WallCell &cell, const std::string &url, std::string *error);
+
+    void requestStop(int cellId) override
+    {
+        WallCell *cell = findCell(cellId);
+        if (!cell)
+            return;
+        if (cell->clock || cell->ticker)
+            stopBuiltin(*cell);
+        else if (cell->web)
+            stopWeb(*cell);
+        else if (cell->app)
+            [cell->app terminate]; // polite: like Cmd+Q
+        else if (cell->pid > 0)
+            kill(-cell->pid, SIGTERM);
+    }
+
+    static void stopBuiltin(WallCell &cell)
+    {
+        cell.clock = false;
+        cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+        cell.builtinExited = true;
+    }
+
+    static void stopWeb(WallCell &cell)
+    {
+        [cell.web stopLoading];
+        [cell.web removeFromSuperview];
+        cell.web = nil;
+        cell.webDelegate = nil;
+        cell.webExited = true; // reported on the next tick, like a process exit
+    }
+
+    void forceStop(int cellId) override
+    {
+        WallCell *cell = findCell(cellId);
+        if (!cell)
+            return;
+        if (cell->clock || cell->ticker)
+            stopBuiltin(*cell);
+        else if (cell->web)
+            stopWeb(*cell);
+        else if (cell->app)
+            [cell->app forceTerminate];
+        else if (cell->pid > 0)
+            kill(-cell->pid, SIGKILL);
+    }
+};
+
+} // namespace
+
+// Follows one web cell: links that open a new window load in the cell,
+// and a crashed page process counts as an exit (the supervisor restarts it).
+@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+@property(nonatomic) int cellId;
+@end
+
+@implementation WebCellDelegate
+
+- (WKWebView *)webView:(WKWebView *)webView
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+               forNavigationAction:(WKNavigationAction *)action
+                    windowFeatures:(WKWindowFeatures *)features
+{
+    (void)configuration;
+    (void)features;
+    [webView loadRequest:action.request]; // no pop-up windows on the wall
+    return nil;
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+    log("cell %d: the page's web process ended", self.cellId);
+    if (WallCell *cell = findCell(self.cellId); cell && cell->web == webView) {
+        [webView removeFromSuperview];
+        cell->web = nil;
+        cell->webDelegate = nil;
+        cell->webExited = true;
+    }
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    (void)webView;
+    (void)navigation;
+    log("cell %d: page did not load: %s", self.cellId, error.localizedDescription.UTF8String);
+}
+
+@end
+
+namespace {
+
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string *error)
+{
+    NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+    if (!address || !address.scheme) {
+        *error = "not a web address: " + url;
+        return false;
+    }
+    if (!wallHost) {
+        *error = "the wall is not ready";
+        return false;
+    }
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone; // video plays by itself
+    const ww::Rect r = profile.layout.cellRect(
+        cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
+    WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
+    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
+    delegate.cellId = cell.id;
+    web.navigationDelegate = delegate;
+    web.UIDelegate = delegate;
+    web.allowsBackForwardNavigationGestures = YES;
+    [wallHost addSubview:web];
+    [web loadRequest:[NSURLRequest requestWithURL:address]];
+    cell.web = web;
+    cell.webDelegate = delegate;
+    cell.webExited = false;
+    cell.pid = 0;
+    cell.placed = true;
+    log("cell %d: showing %s", cell.id, url.c_str());
+    return true;
+}
+
+PosixBackend backend;
+std::unique_ptr<ww::Supervisor> supervisor;
+
+void reapChildren()
+{
+    for (auto &cell : cells) {
+        if (cell.builtinExited) {
+            cell.builtinExited = false;
+            log("cell %d: clock stopped", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
+        if (cell.webExited) {
+            cell.webExited = false;
+            log("cell %d: web page closed", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+    // Apps started through Launch Services are not our children: watch them.
+    for (auto &cell : cells) {
+        if (cell.app && cell.app.terminated) {
+            log("cell %d: app %d exited", cell.id, cell.pid);
+            cell.app = nil;
+            cell.pid = 0;
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+    int status = 0;
+    pid_t pid;
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for (auto &cell : cells) {
+            if (cell.pid != pid)
+                continue;
+            kill(-cell.pid, SIGKILL); // take the rest of the group with it
+            log("cell %d: process %d exited", cell.id, pid);
+            cell.pid = 0;
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+}
+
+// The ticker's clock: seconds since WonderWall started (steady).
+double wallSeconds()
+{
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// News cells: fetch every feed that is due. file:// addresses are read
+// directly (a local feed works offline); the rest go through NSURLSession and
+// are delivered on the main thread, if the cell still shows that ticker.
+void fetchFeeds()
+{
+    const double now = wallSeconds();
+    for (auto &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        const std::weak_ptr<ww::ui::TickerSource> weak = cell.ticker;
+        const int cellId = cell.id;
+        for (const std::string &url : cell.ticker->due(now)) {
+            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+                ww::NativeFileSystem fs;
+                std::string body, error;
+                const bool ok = fs.read(path, &body, &error);
+                cell.ticker->deliver(url, ok, body, error, now);
+                log("cell %d: feed %s: %s", cellId, url.c_str(), ok ? "read" : error.c_str());
+                continue;
+            }
+            NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+            if (!address || !address.scheme) {
+                cell.ticker->deliver(url, false, "", "not a web address", now);
+                continue;
+            }
+            NSURLRequest *request = [NSURLRequest requestWithURL:address
+                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                 timeoutInterval:20];
+            const std::string feedUrl = url; // blocks capture references as references: copy it
+            NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+                dataTaskWithRequest:request
+                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
+                      std::string body = data ? std::string(static_cast<const char *>(data.bytes), data.length)
+                                              : std::string();
+                      std::string why = failure ? std::string(failure.localizedDescription.UTF8String) : std::string();
+                      if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
+                          const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
+                          if (status >= 400)
+                              why = "HTTP " + std::to_string(status);
+                      }
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          if (const auto source = weak.lock()) {
+                              source->deliver(feedUrl, why.empty(), body, why, wallSeconds());
+                              log("cell %d: feed %s: %s (%zu stories in the cell)", cellId, feedUrl.c_str(),
+                                  why.empty() ? "fetched" : why.c_str(), source->items().size());
+                          }
+                      });
+                  }];
+            [task resume];
+        }
+    }
+}
+
+// Keep every window of each running app in its cell. Needs the
+// Accessibility permission (System Settings > Privacy & Security). Runs on
+// every tick: a window that is moved, resized or minimised goes back, and
+// extra windows the app opens land in its cell too.
+bool sameValue(AXUIElementRef window, CFStringRef attribute, AXValueType type, void *wanted)
+{
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue(window, attribute, &value) != kAXErrorSuccess || !value)
+        return false;
+    bool same = false;
+    if (type == static_cast<AXValueType>(kAXValueCGPointType)) {
+        CGPoint have{};
+        AXValueGetValue(static_cast<AXValueRef>(value), type, &have);
+        const CGPoint *want = static_cast<CGPoint *>(wanted);
+        same = std::fabs(have.x - want->x) < 1 && std::fabs(have.y - want->y) < 1;
+    } else {
+        CGSize have{};
+        AXValueGetValue(static_cast<AXValueRef>(value), type, &have);
+        const CGSize *want = static_cast<CGSize *>(wanted);
+        same = std::fabs(have.width - want->width) < 1 && std::fabs(have.height - want->height) < 1;
+    }
+    CFRelease(value);
+    return same;
+}
+
+void placeWindows()
+{
+    if (!AXIsProcessTrusted())
+        return;
+    const ww::Rect area = screenArea();
+    for (auto &cell : cells) {
+        if (cell.pid <= 0)
+            continue;
+        AXUIElementRef app = AXUIElementCreateApplication(cell.pid);
+        CFArrayRef windows = nullptr;
+        if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, reinterpret_cast<CFTypeRef *>(&windows)) ==
+                kAXErrorSuccess && windows) {
+            const ww::Rect r = profile.layout.cellRect(cell.id, area);
+            CGPoint position = CGPointMake(r.x, r.y);
+            CGSize size = CGSizeMake(r.width, r.height);
+            for (CFIndex i = 0; i < CFArrayGetCount(windows); ++i) {
+                auto window = static_cast<AXUIElementRef>(const_cast<void *>(CFArrayGetValueAtIndex(windows, i)));
+                CFTypeRef subrole = nullptr;
+                const bool standard =
+                    AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole) == kAXErrorSuccess &&
+                    subrole && CFEqual(subrole, kAXStandardWindowSubrole);
+                if (subrole)
+                    CFRelease(subrole);
+                if (!standard)
+                    continue; // dialogs, menus and popups stay where the app puts them
+                CFTypeRef minimized = nullptr;
+                if (AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute, &minimized) == kAXErrorSuccess &&
+                    minimized) {
+                    if (CFBooleanGetValue(static_cast<CFBooleanRef>(minimized)))
+                        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute, kCFBooleanFalse);
+                    CFRelease(minimized);
+                }
+                const auto pointType = static_cast<AXValueType>(kAXValueCGPointType);
+                const auto sizeType = static_cast<AXValueType>(kAXValueCGSizeType);
+                if (!sameValue(window, kAXSizeAttribute, sizeType, &size)) {
+                    AXValueRef v = AXValueCreate(sizeType, &size);
+                    AXUIElementSetAttributeValue(window, kAXSizeAttribute, v);
+                    CFRelease(v);
+                }
+                if (!sameValue(window, kAXPositionAttribute, pointType, &position)) {
+                    AXValueRef v = AXValueCreate(pointType, &position);
+                    AXUIElementSetAttributeValue(window, kAXPositionAttribute, v);
+                    CFRelease(v);
+                }
+                if (!cell.placed)
+                    log("cell %d: window placed at %d,%d %dx%d", cell.id, r.x, r.y, r.width, r.height);
+                cell.placed = true;
+            }
+        }
+        if (windows)
+            CFRelease(windows);
+        CFRelease(app);
+    }
+}
+
+// ---- profile and settings ------------------------------------------------
+
+// Notices `wonderwall config ...` (or an editor) changing the files.
+ww::ChangeWatch fileWatch;
+ww::ChangeWatch logoWatch;
+int watchTicks = 0;
+
+void loadEverything()
+{
+    ww::NativeFileSystem fs;
+    fileWatch.setPaths({profilePath, settingsPath});
+    logoWatch.setPaths({logoPath()}); // a new logo is shown without restarting the apps
+    wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
+    fileWatch.reset(fs);
+    logoWatch.reset(fs);
+    ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
+    profile = std::move(loaded.profile);
+    profileSource = loaded.source;
+    profileProblem.clear();
+    for (const auto &problem : loaded.problems)
+        log("profile: %s", problem.c_str());
+    if (loaded.needsAdmin())
+        profileProblem = loaded.problems.empty() ? std::string() : loaded.problems.front();
+
+    const ww::LoadedSettings settings = ww::loadSettings(fs, settingsPath);
+    if (!settings.problem.empty()) {
+        log("settings: %s (failing closed)", settings.problem.c_str());
+        settingsLine = "settings broken error=\"" + quoteFree(settings.problem) + "\"";
+    } else if (settings.found) {
+        settingsLine = "settings ok apps=" + std::to_string(settings.settings.apps.size()) +
+                       (settings.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
+    }
+    loadedSettings = settings.settings;
+    ww::resolveApps(&profile, settings.settings);
+    for (const auto &warning : ww::lintProfile(profile))
+        log("warning: %s", warning.c_str());
+}
+
+// One Cell per layout cell, and a supervisor for the profile's apps.
+void buildCells()
+{
+    cells.clear();
+    for (const auto &layoutCell : profile.layout.cells()) {
+        WallCell cell;
+        cell.id = layoutCell.id;
+        cells.push_back(cell);
+    }
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+}
+
+std::string cellState(int id)
+{
+    const ww::CellStatus *status = supervisor ? supervisor->find(id) : nullptr;
+    if (!status)
+        return std::string();
+    std::string text = ww::stateName(status->state);
+    if (status->state != ww::CellState::Running && !status->lastError.empty())
+        text += ": " + status->lastError;
+    return text;
+}
+
+// WonderWall owns the screen: hide every other app, so only the wall and
+// the cell apps are visible (on Linux and Windows nothing else runs at all).
+// Cmd+Tab still brings an app back; clicking the wall hides them again.
+void showOnlyWall()
+{
+    if (keepOtherApps || selfTest)
+        return;
+    const pid_t self = getpid();
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.processIdentifier == self)
+            continue;
+        bool cellApp = false;
+        for (const auto &cell : cells)
+            cellApp = cellApp || (cell.pid > 0 && cell.pid == app.processIdentifier);
+        if (cellApp)
+            [app unhide];
+        else if (!app.hidden)
+            [app hide];
+    }
+}
+
+} // namespace
+
+static NSColor *toNSColor(ww::ui::Color c)
+{
+    return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:1.0];
+}
+
+// Big text (DrawCommand::size): the monospaced system font, made once per size.
+static NSFont *fontForSize(int size)
+{
+    static std::map<int, NSFont *> fonts;
+    if (const auto it = fonts.find(size); it != fonts.end())
+        return it->second;
+    NSFont *font = [NSFont monospacedSystemFontOfSize:std::max(6.0, size * 0.8) weight:NSFontWeightRegular];
+    fonts[size] = font;
+    return font;
+}
+
+// What the core lays big text out with: the real size of that font.
+static ww::ui::FontMetrics macMeasure(int size)
+{
+    static std::map<int, ww::ui::FontMetrics> cache;
+    if (const auto it = cache.find(size); it != cache.end())
+        return it->second;
+    NSFont *font = fontForSize(size);
+    ww::ui::FontMetrics m;
+    m.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : font}].width));
+    m.lineHeight = static_cast<int>(std::ceil(font.ascender - font.descender + font.leading));
+    return cache[size] = m;
+}
+
+// Paints a core DisplayList into the current (flipped) view.
+static void paint(const ww::ui::DisplayList &list, NSFont *font)
+{
+    bool clipped = false;
+    for (const auto &cmd : list.commands()) {
+        const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Clip:
+            if (clipped)
+                [NSGraphicsContext restoreGraphicsState];
+            clipped = cmd.rect.width > 0 && cmd.rect.height > 0;
+            if (clipped) {
+                [NSGraphicsContext saveGraphicsState];
+                NSRectClip(r);
+            }
+            break;
+        case ww::ui::DrawCommand::Kind::Fill:
+            [toNSColor(cmd.color) setFill];
+            NSRectFill(r);
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            [toNSColor(cmd.color) setFill];
+            NSFrameRectWithWidth(r, cmd.thickness);
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            NSString *text = [NSString stringWithUTF8String:cmd.text.c_str()];
+            if (!text)
+                break;
+            NSDictionary *attrs = @{NSFontAttributeName : cmd.size > 0 ? fontForSize(cmd.size) : font,
+                                    NSForegroundColorAttributeName : toNSColor(cmd.color)};
+            [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
+            break;
+        }
+        }
+    }
+    if (clipped)
+        [NSGraphicsContext restoreGraphicsState];
+}
+
+// ---- wall backdrop ---------------------------------------------------------
+// WonderWall's own surface: covers the usable screen just above the desktop,
+// so every app window sits on top of it, held in its cell. Empty, starting
+// and failed cells show their name and state here.
+
+// Borderless windows cannot take the keyboard by default; the wall must,
+// so text fields in web cells can be typed into.
+@interface WallWindow : NSWindow
+@end
+
+@implementation WallWindow
+
+- (BOOL)canBecomeKeyWindow
+{
+    return YES;
+}
+
+@end
+
+@interface WallView : NSView
+@property(nonatomic, strong) NSFont *font;
+@property(nonatomic, strong) NSFont *bigFont;
+@end
+
+@implementation WallView
+
+- (BOOL)isFlipped
+{
+    return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    (void)event;
+    showOnlyWall();
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    namespace c = ww::ui::colors;
+    const ww::Rect area{0, 0, static_cast<int>(self.bounds.size.width), static_cast<int>(self.bounds.size.height)};
+    ww::ui::DisplayList list;
+    list.fill(area, profile.layout.borders() ? c::divider : c::background); // the gaps are the borders
+    const auto rects = profile.layout.cellRects(area);
+    if (profile.layout.borders())
+        for (const ww::Rect &r : rects)
+            list.fill(r, c::background);
+    const auto &layoutCells = profile.layout.cells();
+    const int line = static_cast<int>(std::ceil(self.font.ascender - self.font.descender)) + 4;
+    for (std::size_t i = 0; i < layoutCells.size(); ++i) {
+        const ww::Rect r = rects[i];
+        const int id = layoutCells[i].id;
+        const ww::AppSpec *app = profile.appForCell(id);
+        const std::string state = cellState(id);
+        const std::string word = state.substr(0, state.find(':'));
+        if (const WallCell *wc = findCell(id); wc && wc->clock) {
+            const std::time_t now = std::time(nullptr);
+            ww::ui::FontMetrics metrics;
+            metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
+            metrics.lineHeight = line;
+            ww::ui::renderClock(&list, r, ww::ui::localClock(now), ww::ui::utcClock(now), ww::ui::utcOffsetMinutes(now),
+                                metrics);
+            continue;
+        }
+        if (const WallCell *wc = findCell(id); wc && wc->ticker) {
+            ww::ui::renderTicker(&list, r, wc->ticker->items(), wc->ticker->status(), wallSeconds(), macMeasure);
+            continue;
+        }
+        if (!app && wallLogo)
+            continue; // only the logo, drawn below
+        list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
+        const ww::ui::Color edge = word == "running" ? c::running
+                                   : (word == "failed" || word == "waiting") ? c::problem
+                                                                             : c::divider;
+        list.frame({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, edge, 1);
+        const int x = r.x + 16;
+        int y = r.y + 14;
+        const std::string name = !app ? "(no app)" : !app->name.empty() ? app->name : app->appId;
+        list.text(x, y, c::text, "Cell " + std::to_string(id) + "  " + name);
+        y += line;
+        if (!state.empty() && state != "empty")
+            list.text(x, y, word == "running" ? c::textDim : edge, word == "running" ? "running - waiting for its window" : state);
+        if (!app)
+            list.text(x, y, c::textDim, "Cmd+, opens Admin View to choose an app");
+    }
+    paint(list, self.font);
+
+    // Empty cells: the logo, centred, at most 60 % of the cell, aspect kept.
+    if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
+        for (std::size_t i = 0; i < layoutCells.size(); ++i) {
+            const WallCell *wc = findCell(layoutCells[i].id);
+            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->ticker)))
+                continue;
+            const ww::Rect r = rects[i];
+            const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
+            const double w = wallLogo.size.width * scale, h = wallLogo.size.height * scale;
+            [wallLogo drawInRect:NSMakeRect(r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h)
+                        fromRect:NSZeroRect
+                       operation:NSCompositingOperationSourceOver
+                        fraction:1.0
+                  respectFlipped:YES
+                           hints:nil];
+        }
+    }
+}
+
+@end
+
+// ---- Admin View window -----------------------------------------------------
+
+@interface AdminViewWidget : NSView
+@property(nonatomic) ww::AdminView *admin;
+@property(nonatomic, strong) NSFont *font;
+@property(nonatomic) CGFloat ascent;
+- (void)send:(const ww::ui::InputEvent &)event;
+@end
+
+@interface WonderWallDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property(nonatomic, strong) NSWindow *adminWindow;
+@property(nonatomic, strong) AdminViewWidget *adminWidget;
+@property(nonatomic, strong) NSWindow *stoyWindow;
+@property(nonatomic, strong) NSMutableArray<NSWindow *> *cellMasks; // one per cell scrambled in the profile
+@property(nonatomic, strong) NSWindow *wallWindow;
+@property(nonatomic, strong) WallView *wallView;
+@property(nonatomic, strong) NSTimer *timer;
+- (void)openAdmin:(const char *)why;
+- (void)layoutWall;
+- (void)closeAdmin;
+- (void)setStoy:(BOOL)on;
+- (void)apply:(const ww::AdminView::Action &)action;
+- (void)writeStatus;
+- (void)readControl;
+- (void)stopAllCells;
+- (void)applySavedProfile;
+- (void)updateCellMasks;
+- (void)applyProfileFromDisk:(const std::string &)message;
+- (void)runSelfTest;
+@end
+
+static WonderWallDelegate *appDelegate = nil;
+static std::unique_ptr<ww::AdminView> adminView;
+
+// The STOY mask. Borderless windows cannot take keyboard focus by default;
+// this one can, so the way out works even if the global hotkeys do not
+// (another app may own F10, or macOS may refuse the hotkey).
+@interface StoyWindow : NSWindow
+@end
+
+// F9 scrambles the whole screen, whatever the cells are set to; F9 again
+// turns it off. Single cells are scrambled in the profile (Admin View).
+static void scrambleKey()
+{
+    [appDelegate setStoy:!stoyOn];
+}
+
+// While the whole screen is scrambled: 0 is TV static, 1 .. 4 the looks v1 .. v4.
+static bool scrambleLookKey(unsigned short keyCode)
+{
+    static const unsigned short digits[] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25}; // the keys 0 .. 9
+    static const unsigned short keypad[] = {82, 83, 84, 85, 86, 87, 88, 89, 91, 92};
+    for (int n = 0; n <= ww::image::kMaxStoyLook; ++n) { // 5 .. 9: nothing
+        if (keyCode == digits[n] || keyCode == keypad[n]) {
+            stoyStyle = static_cast<ww::image::StoyStyle>(n);
+            [appDelegate setStoy:YES];
+            return true;
+        }
+    }
+    return false;
+}
+
+@implementation StoyWindow
+
+- (BOOL)canBecomeKeyWindow
+{
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    const NSEventModifierFlags chord = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    if (event.keyCode == 109 || (event.keyCode == 29 && (mods & chord) == chord))
+        [appDelegate openAdmin:"key in STOY"]; // F10 or Ctrl+Option+Cmd+0: also turns STOY off
+    else if (event.keyCode == 101 || (event.keyCode == 25 && (mods & chord) == chord))
+        scrambleKey(); // F9 or Ctrl+Option+Cmd+9
+    else if ((mods & chord) == 0)
+        scrambleLookKey(event.keyCode); // 0 .. 4: another look
+}
+
+@end
+
+// A scramble mask: the whole screen (F9) or one cell. Each shows its own look,
+// made for its own size: TV static (a few noise tiles shown in turn at random
+// offsets), a picture (scramble-vN.png, covering it), or the text crawl.
+@interface StoyView : NSView
+@property(nonatomic, strong) NSTimer *timer;
+@property(nonatomic) ww::image::StoyStyle look;
+- (void)setRunning:(BOOL)running;
+- (void)nextFrame:(NSTimer *)timer;
+@end
+
+// B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
+static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, int h)
+{
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CFDataRef data = CFDataCreate(nullptr, pixels.data(), static_cast<CFIndex>(pixels.size())); // copies
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGImageRef image = CGImageCreate(static_cast<std::size_t>(w), static_cast<std::size_t>(h), 8, 32,
+                                     static_cast<std::size_t>(w) * 4, space,
+                                     static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst), provider, nullptr,
+                                     false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    CGColorSpaceRelease(space);
+    return image;
+}
+
+// The file of a look next to the profile (read each time a mask is made, so a
+// replaced file shows the next time).
+static std::string readLookFile(ww::image::StoyStyle look, bool *found)
+{
+    const std::string dir = logoPath().substr(0, logoPath().size() - std::strlen("logo.png"));
+    const std::string file = dir + ww::image::stoyFileName(look);
+    std::string bytes, error;
+    ww::NativeFileSystem fs;
+    *found = fs.read(file, &bytes, &error);
+    if (!*found)
+        log("scramble %s: cannot read %s (%s), showing a built-in %s", ww::image::stoyStyleName(look), file.c_str(),
+            error.c_str(), look == ww::image::StoyStyle::Crawl ? "text" : "broken screen");
+    return bytes;
+}
+
+// v4: the text, painted once into a column with the system font; every frame
+// of every crawl (whole screen or cell) is made from it.
+static ww::image::Gray crawlText;
+static std::chrono::steady_clock::time_point crawlStart = std::chrono::steady_clock::now();
+
+static void makeCrawlText()
+{
+    bool found = false;
+    const std::vector<std::string> lines = ww::image::crawlLines(readLookFile(ww::image::StoyStyle::Crawl, &found));
+    int w = 0, h = 0;
+    const int size = 56;
+    const ww::ui::DisplayList list = ww::image::crawlColumn(lines, size, macMeasure, &w, &h);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels.data(), static_cast<std::size_t>(w), static_cast<std::size_t>(h), 8,
+                                                 static_cast<std::size_t>(w) * 4, space,
+                                                 static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) |
+                                                     static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst));
+    CGColorSpaceRelease(space);
+    if (context) {
+        CGContextTranslateCTM(context, 0, h); // top-left origin, like the core's coordinates
+        CGContextScaleCTM(context, 1, -1);
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:context flipped:YES]];
+        paint(list, fontForSize(size));
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextFlush(context);
+        CGContextRelease(context);
+    }
+    crawlText = ww::image::grayFromBgra(pixels.data(), w, h, w * 4);
+    crawlStart = std::chrono::steady_clock::now();
+}
+
+@implementation StoyView {
+    std::vector<CGImageRef> tiles_;
+    std::size_t frame_;
+    CGImageRef picture_; // a picture look, or the crawl's current frame
+}
+
+- (void)dealloc
+{
+    [self.timer invalidate];
+    if (picture_)
+        CGImageRelease(picture_);
+    for (CGImageRef tile : tiles_)
+        CGImageRelease(tile);
+}
+
+- (void)makeTiles
+{
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        if (CGImageRef image = imageFromBgra(ww::image::noiseTile(256, seed * 2654435761u, 2), 256, 256))
+            tiles_.push_back(image);
+    }
+}
+
+- (void)setPicture:(CGImageRef)picture
+{
+    if (picture_)
+        CGImageRelease(picture_);
+    picture_ = picture;
+}
+
+// The crawl at this view's size in points (light enough for 30 frames a second).
+- (void)crawlFrame
+{
+    const int w = std::max(1, static_cast<int>(self.bounds.size.width)), h = std::max(1, static_cast<int>(self.bounds.size.height));
+    std::vector<std::uint8_t> frame;
+    ww::image::crawlFrame(crawlText, w, h, std::chrono::duration<double>(std::chrono::steady_clock::now() - crawlStart).count(),
+                          &frame);
+    [self setPicture:imageFromBgra(frame, w, h)];
+}
+
+// Starts (or stops) the look: pictures are made now, at this view's size.
+- (void)setRunning:(BOOL)running
+{
+    [self.timer invalidate];
+    self.timer = nil;
+    [self setPicture:nil];
+    if (!running)
+        return;
+    const bool crawl = self.look == ww::image::StoyStyle::Crawl;
+    if (crawl) {
+        if (crawlText.pixels.empty())
+            makeCrawlText();
+        [self crawlFrame];
+    } else if (self.look != ww::image::StoyStyle::Static) { // a still picture: no timer
+        const CGFloat scale = self.window ? self.window.backingScaleFactor : 1; // sharp on Retina
+        const int w = std::max(1, static_cast<int>(self.bounds.size.width * scale));
+        const int h = std::max(1, static_cast<int>(self.bounds.size.height * scale));
+        bool found = false;
+        const std::string png = readLookFile(self.look, &found);
+        [self setPicture:imageFromBgra(ww::image::stoyPicture(self.look, w, h, arc4random(), png), w, h)];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (tiles_.empty() && !crawl)
+        [self makeTiles];
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:crawl ? 1.0 / 30 : 1.0 / 15
+                                                  target:self
+                                                selector:@selector(nextFrame:)
+                                                userInfo:nil
+                                                 repeats:YES];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)nextFrame:(NSTimer *)timer
+{
+    (void)timer;
+    ++frame_;
+    if (self.look == ww::image::StoyStyle::Crawl)
+        [self crawlFrame];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    CGContextRef context = [NSGraphicsContext currentContext].CGContext;
+    if (self.look != ww::image::StoyStyle::Static && picture_) {
+        CGContextDrawImage(context, self.bounds, picture_);
+        return;
+    }
+    if (tiles_.empty()) {
+        [NSColor.grayColor setFill];
+        NSRectFill(self.bounds);
+        return;
+    }
+    CGImageRef tile = tiles_[frame_ % tiles_.size()];
+    const CGFloat size = 256;
+    const CGFloat dx = -static_cast<CGFloat>(arc4random_uniform(256)), dy = -static_cast<CGFloat>(arc4random_uniform(256));
+    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+    CGContextSaveGState(context);
+    CGContextClipToRect(context, self.bounds);
+    CGContextDrawTiledImage(context, CGRectMake(dx, dy, size, size), tile);
+    CGContextRestoreGState(context);
+}
+
+@end
+
+@implementation AdminViewWidget
+
+- (BOOL)isFlipped
+{
+    return YES; // top-left origin, like the core's coordinates
+}
+
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    if (!self.admin)
+        return;
+    ww::ui::DisplayList list;
+    self.admin->render(&list, cellState);
+    paint(list, self.font);
+}
+
+- (void)send:(const ww::ui::InputEvent &)event
+{
+    if (!self.admin)
+        return;
+    const auto action = self.admin->handle(event);
+    [appDelegate apply:action];
+    [self setNeedsDisplay:YES];
+    [appDelegate writeStatus];
+}
+
+- (ww::ui::InputEvent)mouse:(NSEvent *)event kind:(ww::ui::InputEvent::Kind)kind
+{
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    ww::ui::InputEvent input;
+    input.kind = kind;
+    input.x = static_cast<int>(p.x);
+    input.y = static_cast<int>(p.y);
+    return input;
+}
+
+// Grid lines that can be dragged show a resize pointer.
+- (void)updateTrackingAreas
+{
+    for (NSTrackingArea *area in self.trackingAreas)
+        [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:NSTrackingMouseMoved | NSTrackingActiveAlways |
+                                                               NSTrackingInVisibleRect
+                                                         owner:self
+                                                      userInfo:nil]];
+    [super updateTrackingAreas];
+}
+
+- (void)showCursorFor:(NSEvent *)event
+{
+    if (!adminView)
+        return;
+    const ww::ui::InputEvent at = [self mouse:event kind:ww::ui::InputEvent::Kind::MouseMove];
+    switch (adminView->cursorAt(at.x, at.y)) {
+    case ww::AdminView::Cursor::ResizeColumns: [NSCursor.resizeLeftRightCursor set]; break;
+    case ww::AdminView::Cursor::ResizeRows: [NSCursor.resizeUpDownCursor set]; break;
+    case ww::AdminView::Cursor::Arrow: [NSCursor.arrowCursor set]; break;
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event
+{
+    [self showCursorFor:event];
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseDown]];
+}
+
+- (void)mouseDragged:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseMove]];
+    [self showCursorFor:event];
+}
+
+- (void)mouseUp:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseUp]];
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    ww::ui::InputEvent input;
+    input.kind = ww::ui::InputEvent::Kind::KeyDown;
+    switch (event.keyCode) {
+    case 123: input.key = ww::ui::Key::Left; break;
+    case 124: input.key = ww::ui::Key::Right; break;
+    case 125: input.key = ww::ui::Key::Down; break;
+    case 126: input.key = ww::ui::Key::Up; break;
+    case 36: case 76: input.key = ww::ui::Key::Enter; break;
+    case 53: input.key = ww::ui::Key::Escape; break;
+    case 109: input.key = ww::ui::Key::F10; break;
+    case 48: input.key = ww::ui::Key::Tab; break;
+    case 101: // F9: scramble the whole screen, as on the other platforms
+        scrambleKey();
+        return;
+    default: return;
+    }
+    [self send:input];
+}
+
+@end
+
+// Global hotkeys: work even when WonderWall is not the active app and the
+// screen is black (STOY). F10 is the recovery path on every platform.
+enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11, kHotKeyStoy = 12 };
+
+static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
+{
+    EventHotKeyID hotKey{};
+    GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof hotKey, nullptr,
+                      &hotKey);
+    const UInt32 which = hotKey.id;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (which == kHotKeyF9 || which == kHotKeyStoy) {
+            scrambleKey(); // the whole screen
+        } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
+            // Inside Admin View F10 acts as Close, as on the other platforms.
+            ww::ui::InputEvent input;
+            input.kind = ww::ui::InputEvent::Kind::KeyDown;
+            input.key = ww::ui::Key::F10;
+            [appDelegate.adminWidget send:input];
+        } else {
+            [appDelegate openAdmin:"F10"]; // also turns STOY off
+        }
+    });
+    return noErr;
+}
+
+@implementation WonderWallDelegate
+
+- (void)registerHotKeys
+{
+    EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
+    InstallApplicationEventHandler(&onHotKey, 1, &spec, nullptr, nullptr);
+    EventHotKeyRef ref = nullptr;
+    const OSType signature = 'WWal';
+    RegisterEventHotKey(kVK_F10, 0, EventHotKeyID{signature, kHotKeyF10}, GetApplicationEventTarget(), 0, &ref);
+    RegisterEventHotKey(kVK_F9, 0, EventHotKeyID{signature, kHotKeyF9}, GetApplicationEventTarget(), 0, &ref);
+    // MacBook keyboards send F9/F10 only with fn; Ctrl+Option+Cmd+0 and +9 need no fn.
+    RegisterEventHotKey(kVK_ANSI_0, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyRecovery},
+                        GetApplicationEventTarget(), 0, &ref);
+    RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyStoy},
+                        GetApplicationEventTarget(), 0, &ref);
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the whole screen, 0 .. 4 then pick the look");
+}
+
+- (void)buildMenu
+{
+    // Without a menu the app has no visible way to quit once Admin View is closed.
+    NSMenu *bar = [[NSMenu alloc] init];
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    [bar addItem:appItem];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"WonderWall"];
+    NSMenuItem *admin = [[NSMenuItem alloc] initWithTitle:@"Admin View"
+                                                   action:@selector(showAdmin:)
+                                            keyEquivalent:@","];
+    admin.target = self;
+    [appMenu addItem:admin];
+    NSMenuItem *stoy = [[NSMenuItem alloc] initWithTitle:@"Scramble on/off"
+                                                  action:@selector(toggleStoy:)
+                                           keyEquivalent:@"s"];
+    stoy.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    stoy.target = self;
+    [appMenu addItem:stoy];
+    NSMenuItem *wall = [[NSMenuItem alloc] initWithTitle:@"Show only WonderWall (hide other apps)"
+                                                  action:@selector(showWall:)
+                                           keyEquivalent:@"w"];
+    wall.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    wall.target = self;
+    [appMenu addItem:wall];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Quit WonderWall (stops all apps)" action:@selector(terminate:) keyEquivalent:@"q"];
+    appItem.submenu = appMenu;
+    NSApp.mainMenu = bar;
+}
+
+- (void)showAdmin:(id)sender
+{
+    (void)sender;
+    [self openAdmin:"menu"];
+}
+
+// Size the wall for the current profile. If every cell is drawn by
+// WonderWall (web pages, clock, news) it uses the whole screen and hides the
+// Dock while WonderWall is active; the menu bar is hidden too, except on a
+// screen with a notch, where it sits in the strip beside the camera that
+// cannot show anything else anyway.
+- (void)layoutWall
+{
+    const NSRect wall = wallFrame();
+    [self.wallWindow setFrame:wall display:YES];
+    self.wallView.frame = NSMakeRect(0, 0, wall.size.width, wall.size.height);
+    if (!selfTest) {
+        NSApplicationPresentationOptions options = NSApplicationPresentationDefault;
+        if (wallFullScreen())
+            options = notchHeight() > 0
+                          ? NSApplicationPresentationHideDock
+                          : NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+        NSApp.presentationOptions = options;
+    }
+    [self updateCellMasks]; // cells scrambled in the profile, at their new places
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)note
+{
+    (void)note;
+    showOnlyWall(); // WonderWall in front means only WonderWall on screen
+}
+
+- (void)showWall:(id)sender
+{
+    (void)sender;
+    showOnlyWall();
+}
+
+- (void)toggleStoy:(id)sender
+{
+    (void)sender;
+    scrambleKey(); // as F9
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+    (void)note;
+    [self buildMenu];
+    [self registerHotKeys];
+    const ww::Rect area = screenArea();
+    // The Admin View window covers the usable screen, like on the kiosk.
+    NSRect frame = [NSScreen mainScreen].visibleFrame;
+    self.adminWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                             NSWindowStyleMaskMiniaturizable
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    self.adminWindow.title = @"WonderWall - Admin View";
+    self.adminWindow.level = NSModalPanelWindowLevel; // above the masks over scrambled cells
+    self.adminWindow.delegate = self;
+    self.adminWindow.releasedWhenClosed = NO;
+    self.adminWidget = [[AdminViewWidget alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    self.adminWidget.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
+    self.adminWindow.contentView = self.adminWidget;
+    (void)area;
+
+    // The wall: WonderWall's surface behind the apps. Its level is just above
+    // the desktop icons, so app windows are always in front of it while it
+    // still hides the desktop. Clicking it makes WonderWall the active app
+    // (Cmd+, then opens Admin View).
+    const NSRect wall = wallFrame();
+    self.wallWindow = [[WallWindow alloc] initWithContentRect:wall
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    self.wallWindow.level = kCGDesktopIconWindowLevel + 1;
+    self.wallWindow.releasedWhenClosed = NO;
+    self.wallWindow.backgroundColor = toNSColor(ww::ui::colors::background);
+    self.wallWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                         NSWindowCollectionBehaviorStationary |
+                                         NSWindowCollectionBehaviorIgnoresCycle;
+    self.wallView = [[WallView alloc] initWithFrame:NSMakeRect(0, 0, wall.size.width, wall.size.height)];
+    self.wallView.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightRegular];
+    self.wallWindow.contentView = self.wallView;
+    wallHost = self.wallView;
+    [self layoutWall];
+    [self.wallWindow orderFrontRegardless];
+
+    self.stoyWindow = [[StoyWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    self.stoyWindow.backgroundColor = NSColor.grayColor;
+    self.stoyWindow.contentView = [[StoyView alloc] initWithFrame:NSMakeRect(0, 0, [NSScreen mainScreen].frame.size.width,
+                                                                             [NSScreen mainScreen].frame.size.height)];
+    self.stoyWindow.level = NSScreenSaverWindowLevel;
+    self.stoyWindow.releasedWhenClosed = NO;
+    self.stoyWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                         NSWindowCollectionBehaviorStationary;
+
+    if (!AXIsProcessTrusted()) {
+        log("Accessibility permission is missing: apps start, but their windows are not moved into "
+            "cells. Allow the terminal you start WonderWall from under System Settings > Privacy & "
+            "Security > Accessibility, then start WonderWall again.");
+        // Shows the macOS dialog that leads to the right settings page.
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES};
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
+
+    supervisor->startAll(Clock::now());
+    showOnlyWall();
+    // A starting app may bring itself to the front (Chrome does, despite
+    // activates = NO). In its first seconds WonderWall takes focus back:
+    // WonderWall opens as WonderWall, not as the last app it started.
+    [[NSWorkspace sharedWorkspace].notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                    for (const auto &cell : cells) {
+                        if (cell.app && app && cell.app.processIdentifier == app.processIdentifier &&
+                            std::chrono::steady_clock::now() - cell.startedAt < std::chrono::seconds(8)) {
+                            [NSApp activateIgnoringOtherApps:YES];
+                            return;
+                        }
+                    }
+                }];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.wallWindow makeKeyWindow];
+    // Admin View opens at start only when there is nothing to show yet or
+    // the profile could not be used; otherwise the apps are the point.
+    if (profileSource != ww::ProfileSource::Profile)
+        [self openAdmin:"the profile could not be used"];
+    else if (profile.apps.empty())
+        [self openAdmin:"the profile has no apps yet"];
+    else
+        log("running; Cmd+, opens Admin View, Cmd+Q quits");
+
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                  target:self
+                                                selector:@selector(tick:)
+                                                userInfo:nil
+                                                 repeats:YES];
+    // News cells move: a ticker scrolls, a carousel slides. Redraw just those
+    // cells, about 30 times a second while they move.
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 30
+                                     target:self
+                                   selector:@selector(animateTickers:)
+                                   userInfo:nil
+                                    repeats:YES];
+    if (selfTest)
+        [self runSelfTest];
+}
+
+- (void)animateTickers:(NSTimer *)timer
+{
+    (void)timer;
+    const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
+                        static_cast<int>(self.wallView.bounds.size.height)};
+    const double now = wallSeconds();
+    for (const auto &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        const ww::Rect r = profile.layout.cellRect(cell.id, area);
+        if (ww::ui::tickerAnimating(r, cell.ticker->items().size(), now))
+            [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+    }
+}
+
+- (void)tick:(NSTimer *)timer
+{
+    (void)timer;
+    reapChildren();
+    fetchFeeds();
+    supervisor->tick(Clock::now());
+    placeWindows();
+    [self readControl];
+    if (++watchTicks >= 4) { // once a second: did someone change the profile or catalog?
+        watchTicks = 0;
+        ww::NativeFileSystem fs;
+        if (logoWatch.changed(fs)) {
+            wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
+            log("logo %s %s", logoPath().c_str(), wallLogo ? "changed" : "removed");
+            [self.wallView setNeedsDisplay:YES];
+        }
+        if (fileWatch.changed(fs)) {
+            if (ww::loadProfile(fs, profilePath).source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used; keeping the current profile", profilePath.c_str());
+            } else {
+                log("profile or catalog changed on disk; restarting the apps with it");
+                [self applyProfileFromDisk:"The profile was changed from the command line; the apps restarted with it."];
+            }
+        }
+    }
+    [self writeStatus];
+    [self.adminWidget setNeedsDisplay:YES];
+    [self.wallView setNeedsDisplay:YES];
+}
+
+- (ww::ui::FontMetrics)adminMetrics
+{
+    NSDictionary *attrs = @{NSFontAttributeName : self.adminWidget.font};
+    const NSSize m = [@"M" sizeWithAttributes:attrs];
+    ww::ui::FontMetrics metrics;
+    metrics.charWidth = static_cast<int>(std::ceil(m.width));
+    metrics.lineHeight = static_cast<int>(std::ceil(m.height)) + 2;
+    return metrics;
+}
+
+- (void)openAdmin:(const char *)why
+{
+    [self setStoy:NO];
+    if (self.adminWindow.visible && adminView) { // already open: just bring it forward
+        [self.adminWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+    const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
+                          static_cast<int>(self.adminWidget.bounds.size.height)};
+    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+    self.adminWidget.admin = adminView.get();
+    [self.adminWindow makeKeyAndOrderFront:nil];
+    [self.adminWindow makeFirstResponder:self.adminWidget];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (!AXIsProcessTrusted())
+        adminView->setMessage("Accessibility permission missing: windows cannot be moved into cells. "
+                              "System Settings > Privacy & Security > Accessibility: allow your terminal, "
+                              "then restart WonderWall.");
+    [self.adminWidget setNeedsDisplay:YES];
+    log("Admin View opened (%s)", why);
+}
+
+- (void)closeAdmin
+{
+    [self.adminWindow orderOut:nil];
+    showOnlyWall();
+    log("Admin View closed; WonderWall keeps running. Cmd+, or the Dock icon opens it, Cmd+Q quits.");
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)window
+{
+    (void)window;
+    // The close button behaves like Admin View's own Close (asks once if unsaved).
+    ww::ui::InputEvent input;
+    input.kind = ww::ui::InputEvent::Kind::KeyDown;
+    input.key = ww::ui::Key::Escape;
+    [self.adminWidget send:input];
+    return NO;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible
+{
+    (void)app;
+    if (!visible)
+        [self openAdmin:"Dock"];
+    return YES;
+}
+
+// F9: the whole screen, whatever the cells are set to.
+- (void)setStoy:(BOOL)on
+{
+    stoyOn = on;
+    StoyView *view = static_cast<StoyView *>(self.stoyWindow.contentView);
+    if (on) {
+        view.look = stoyStyle;
+        // Take the keyboard as well, so F10/Esc and 0 .. 4 reach the mask directly.
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.stoyWindow makeKeyAndOrderFront:nil];
+        [self.stoyWindow orderFrontRegardless];
+        [view setRunning:YES];
+        log("scramble on %s", ww::image::stoyStyleName(stoyStyle));
+    } else {
+        [self.stoyWindow orderOut:nil];
+        [view setRunning:NO];
+        log("scramble off");
+    }
+}
+
+// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Save): each is covered by its own mask with its own look, all the time,
+// above the apps and below Admin View. Made again whenever the profile or the
+// screen changes.
+- (void)updateCellMasks
+{
+    for (NSWindow *mask in self.cellMasks) {
+        [static_cast<StoyView *>(mask.contentView) setRunning:NO];
+        [mask orderOut:nil];
+    }
+    if (!self.cellMasks)
+        self.cellMasks = [NSMutableArray array];
+    [self.cellMasks removeAllObjects];
+    crawlText = {}; // a replaced scramble-v4.txt shows
+    const NSRect wall = wallFrame();
+    const auto rects = profile.layout.cellRects({0, 0, static_cast<int>(wall.size.width), static_cast<int>(wall.size.height)});
+    std::string list;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        ww::image::StoyStyle look{};
+        const ww::LayoutCell &cell = profile.layout.cells()[i];
+        if (cell.scramble.empty() || !ww::image::parseStoyStyle(cell.scramble, &look))
+            continue;
+        const ww::Rect &r = rects[i];
+        const NSRect frame = NSMakeRect(wall.origin.x + r.x, wall.origin.y + wall.size.height - r.y - r.height, r.width, r.height);
+        NSWindow *mask = [[NSWindow alloc] initWithContentRect:frame
+                                                     styleMask:NSWindowStyleMaskBorderless
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+        mask.releasedWhenClosed = NO;
+        mask.level = NSFloatingWindowLevel; // over every app window; Admin View is above
+        mask.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary;
+        mask.title = @"WonderWall scramble cell";
+        StoyView *view = [[StoyView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        view.look = look;
+        mask.contentView = view;
+        [mask orderFrontRegardless];
+        [view setRunning:YES];
+        [self.cellMasks addObject:mask];
+        list += (list.empty() ? "" : ", ") + std::to_string(cell.id) + " (" + cell.scramble + ")";
+    }
+    if (!list.empty())
+        log("scrambled cells: %s", list.c_str());
+}
+
+- (void)apply:(const ww::AdminView::Action &)action
+{
+    using Kind = ww::AdminView::Action::Kind;
+    switch (action.kind) {
+    case Kind::Save: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveProfile(fs, profilePath, action.profile, &error);
+        adminView->onSaved(ok, error);
+        if (ok)
+            [self applySavedProfile];
+        else
+            log("profile save failed: %s", error.c_str());
+        break;
+    }
+    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
+    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::Close: [self closeAdmin]; break;
+    case Kind::Nothing: break;
+    }
+}
+
+- (void)stopAllCells
+{
+    supervisor->stopAll(Clock::now());
+    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    while (Clock::now() < deadline && !supervisor->allDown()) {
+        reapChildren();
+        supervisor->tick(Clock::now());
+        usleep(50000);
+    }
+    for (auto &cell : cells) {
+        if (cell.app)
+            [cell.app forceTerminate];
+        else if (cell.pid > 0)
+            kill(-cell.pid, SIGKILL);
+    }
+}
+
+// After Save: stop the apps, load the saved profile and start them again,
+// in this process. Admin View stays open with the new profile, so the
+// operator sees the result (re-executing WonderWall closed it, which looked
+// like a crash).
+- (void)applySavedProfile
+{
+    log("profile saved; restarting the apps with the new layout");
+    [self applyProfileFromDisk:"Saved. The apps restart with the new layout; Close to see them."];
+}
+
+// Stop the apps, load profile and catalog from disk, start them again.
+- (void)applyProfileFromDisk:(const std::string &)message
+{
+    [self stopAllCells];
+    loadEverything();
+    buildCells();
+    [self layoutWall];
+    supervisor->startAll(Clock::now());
+    if (adminView && self.adminWindow.visible) {
+        const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
+                              static_cast<int>(self.adminWidget.bounds.size.height)};
+        adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        self.adminWidget.admin = adminView.get();
+        adminView->setMessage(profileSource == ww::ProfileSource::Profile
+                                  ? message
+                                  : "The profile could not be read back: " + profileProblem);
+    }
+    [self.wallView setNeedsDisplay:YES];
+    [self writeStatus];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note
+{
+    (void)note;
+    [self stopAllCells];
+    if (!controlPath.empty())
+        unlink(controlPath.c_str());
+}
+
+- (void)readControl
+{
+    // The inbox: `wonderwall --profile P --send "stoy on"` (also over SSH)
+    // leaves lines in P.commands. Taking the file by renaming it means a line
+    // written meanwhile goes to a new file and is never lost.
+    const std::string inbox = profilePath + ".commands", taken = inbox + ".taken";
+    if (std::rename(inbox.c_str(), taken.c_str()) == 0) {
+        ww::NativeFileSystem fs;
+        std::string text, error;
+        fs.read(taken, &text, &error);
+        std::remove(taken.c_str());
+        controlBuffer += text;
+        if (!text.empty() && text.back() != '\n')
+            controlBuffer += '\n';
+        log("control: commands from %s", inbox.c_str());
+    }
+    char chunk[512];
+    ssize_t n;
+    while (controlFd >= 0 && (n = read(controlFd, chunk, sizeof chunk)) > 0) {
+        controlBuffer.append(chunk, static_cast<size_t>(n));
+        if (controlBuffer.size() > 4096)
+            controlBuffer.clear();
+    }
+    size_t newline;
+    while ((newline = controlBuffer.find('\n')) != std::string::npos) {
+        std::string line = controlBuffer.substr(0, newline);
+        controlBuffer.erase(0, newline + 1);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        const ww::Command command = ww::parseCommand(line);
+        switch (command.kind) {
+        case ww::Command::Kind::Quit: [NSApp terminate:nil]; return;
+        case ww::Command::Kind::Stoy:
+            if (!command.style.empty())
+                ww::image::parseStoyStyle(command.style, &stoyStyle);
+            [self setStoy:command.toggle == ww::Command::Toggle::On ||
+                          (command.toggle == ww::Command::Toggle::Flip && !stoyOn)];
+            break;
+        case ww::Command::Kind::Invalid: log("control: %s", command.error.c_str()); break;
+        case ww::Command::Kind::Report: break;
+        default: supervisor->apply(command, Clock::now()); break;
+        }
+    }
+}
+
+- (void)writeStatus
+{
+    if (controlPath.empty())
+        return;
+    const std::string path = controlPath + ".status";
+    const std::string tmp = path + ".tmp";
+    FILE *file = std::fopen(tmp.c_str(), "w");
+    if (!file)
+        return;
+    const std::string problem = quoteFree(profileProblem);
+    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource), problem.empty() ? "" : " error=\"",
+                 problem.c_str(), problem.empty() ? "" : "\"");
+    std::fprintf(file, "%s\n", settingsLine.c_str());
+    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::string scrambled;
+    for (const auto &cell : profile.layout.cells())
+        if (!cell.scramble.empty())
+            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
+    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
+    std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
+    std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
+    for (const auto &cell : cells) {
+        if (cell.ticker)
+            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
+                         quoteFree(cell.ticker->status()).c_str());
+    }
+    for (const auto &cell : cells) {
+        const std::string extra = " pid=" + std::to_string(cell.pid) + (cell.placed ? " placed=1" : " placed=0");
+        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+    }
+    std::fclose(file);
+    std::rename(tmp.c_str(), path.c_str());
+}
+
+// --self-test: used by CI on the macOS runner. Drives Admin View through its
+// own API, renders it into an image, and exits with 0 or 1.
+- (void)runSelfTest
+{
+    int failures = 0;
+    const auto check = [&](bool ok, const char *what) {
+        std::printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    check(self.adminWindow.visible, "Admin View window is shown");
+    check(adminView != nullptr && adminView->profile().layout.cells().size() == 3, "profile has three cells");
+    const ww::Rect r2 = adminView->previewCellRect(2);
+    ww::ui::InputEvent click;
+    click.kind = ww::ui::InputEvent::Kind::MouseDown;
+    click.x = r2.x + r2.width / 2;
+    click.y = r2.y + r2.height / 2;
+    [self.adminWidget send:click];
+    check(adminView->selectedCell() == 2, "clicking cell 2 selects it");
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "split-h") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+        }
+    }
+    check(adminView->profile().layout.cells().size() == 4, "Split adds a cell");
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "insert-row") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+            break;
+        }
+    }
+    check(adminView->profile().layout.cells().size() > 4, "+ Row adds cells");
+    check(self.wallWindow.visible, "the wall is shown behind the apps");
+
+    // Render the view into a bitmap: proves the drawing code runs on macOS.
+    NSBitmapImageRep *bitmap = [self.adminWidget bitmapImageRepForCachingDisplayInRect:self.adminWidget.bounds];
+    [self.adminWidget cacheDisplayInRect:self.adminWidget.bounds toBitmapImageRep:bitmap];
+    NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    const char *out = std::getenv("WW_SELFTEST_PNG");
+    if (out && png)
+        [png writeToFile:[NSString stringWithUTF8String:out] atomically:YES];
+    check(png.length > 1000, "Admin View renders to an image");
+    NSColor *centre = [bitmap colorAtX:static_cast<NSInteger>(r2.x + 4) y:static_cast<NSInteger>(r2.y + 40)];
+    check(centre != nil, "rendered pixels can be read back");
+
+    // Save applies the profile in this process and keeps Admin View open.
+    const std::size_t wanted = adminView->profile().layout.cells().size();
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "save") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+            break;
+        }
+    }
+    check(profile.layout.cells().size() == wanted && cells.size() == wanted, "Save loads the saved layout");
+    check(self.adminWindow.visible && adminView && !adminView->dirty() &&
+              adminView->message().find("Saved") == 0,
+          "Admin View stays open after Save and says so");
+    // The wall: with logo.png next to the profile, empty cells show it.
+    if (wallLogo) {
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *wallOut = std::getenv("WW_SELFTEST_WALL_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:wallOut]
+                 atomically:YES];
+        // Count non-background pixels in the middle of an empty cell.
+        const ww::Rect r = profile.layout.cellRects(
+            {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)})[0];
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int drawn = 0, total = 0;
+        for (int y = r.y + r.height * 2 / 5; y < r.y + r.height * 3 / 5; y += 3) {
+            for (int x = r.x + r.width / 5; x < r.x + r.width * 4 / 5; x += 3) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                const ww::ui::Color bg = ww::ui::colors::background;
+                ++total;
+                if (px && std::fabs(px.redComponent * 255 - bg.r) + std::fabs(px.blueComponent * 255 - bg.b) > 40)
+                    ++drawn;
+            }
+        }
+        check(total > 0 && drawn * 20 > total, "an empty cell shows logo.png");
+    } else {
+        std::printf("note: no logo.png next to the profile; logo check skipped\n");
+    }
+
+    // A web cell: a browser --app command is shown by WonderWall itself.
+    {
+        std::string error;
+        const std::vector<std::string> web = {"/Applications/Google Chrome.app",
+                                              "--app=data:text/html,<body style='margin:0;background:rgb(0,200,0)'>"};
+        const bool started = backend.start(1, web, &error);
+        WallCell *cell = findCell(1);
+        check(started && cell && cell->web && cell->web.superview == self.wallView, "a --app cell becomes a web view in the wall");
+        __block NSImage *shot = nil;
+        __block bool loaded = false;
+        const auto deadline = Clock::now() + std::chrono::seconds(15);
+        while (cell && cell->web && !loaded && Clock::now() < deadline) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+            loaded = !cell->web.loading && cell->web.estimatedProgress >= 1.0;
+        }
+        if (loaded) {
+            __block bool done = false;
+            [cell->web takeSnapshotWithConfiguration:nil
+                                   completionHandler:^(NSImage *image, NSError *) {
+                                       shot = image;
+                                       done = true;
+                                   }];
+            while (!done && Clock::now() < deadline)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        }
+        bool green = false;
+        if (shot) {
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:shot.TIFFRepresentation];
+            NSColor *c = [[rep colorAtX:rep.pixelsWide / 2 y:rep.pixelsHigh / 2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            green = c && c.greenComponent > 0.6 && c.redComponent < 0.3 && c.blueComponent < 0.3;
+        }
+        check(green, "the web cell shows the page, edge to edge");
+        backend.requestStop(1);
+        check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
+    }
+    // The clock: drawn by the wall in its cell, no process.
+    {
+        std::string error;
+        const bool started = backend.start(2, {"wonderwall:clock"}, &error);
+        WallCell *cell = findCell(2);
+        check(started && cell && cell->clock && cell->pid == 0, "the clock starts without a process");
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *clockOut = std::getenv("WW_SELFTEST_CLOCK_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:clockOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            2, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int bright = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                bright += px && px.greenComponent > 0.7 ? 1 : 0;
+            }
+        check(bright > 50, "the clock cell shows its digits");
+        backend.requestStop(2);
+        check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
+    }
+    // News: a local feed (file://) in cell 1, the tall one, shown as a carousel.
+    {
+        const std::string feedPath = profilePath + ".feed.xml";
+        FILE *feed = std::fopen(feedPath.c_str(), "w");
+        std::fputs("<rss><channel><title>Test</title><item><title>First story</title>"
+                   "<description>Something happened.</description></item>"
+                   "<item><title>Second story</title></item></channel></rss>",
+                   feed);
+        std::fclose(feed);
+        std::string error;
+        const bool started = backend.start(1, {"wonderwall:rss", "file://" + feedPath}, &error);
+        WallCell *cell = findCell(1);
+        fetchFeeds();
+        check(started && cell && cell->ticker && cell->ticker->items().size() == 2, "a news cell reads its feed");
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *newsOut = std::getenv("WW_SELFTEST_NEWS_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:newsOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            1, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int bright = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                bright += px && px.greenComponent > 0.7 ? 1 : 0;
+            }
+        check(bright > 100, "the news cell shows the story");
+        backend.requestStop(1);
+        check(cell && !cell->ticker && cell->builtinExited, "stopping a news cell reports an exit");
+        std::remove(feedPath.c_str());
+    }
+    // STOY: television static, not a black screen.
+    {
+        [self setStoy:YES];
+        StoyView *view = static_cast<StoyView *>(self.stoyWindow.contentView);
+        NSBitmapImageRep *a = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:a];
+        NSBitmapImageRep *b = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view nextFrame:nil];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:b];
+        int levels[256] = {}, distinct = 0, changed = 0, samples = 0;
+        for (NSInteger y = 0; y < a.pixelsHigh; y += 37)
+            for (NSInteger x = 0; x < a.pixelsWide; x += 41) {
+                NSUInteger pa[4] = {}, pb[4] = {};
+                [a getPixel:pa atX:x y:y];
+                [b getPixel:pb atX:x y:y];
+                if (levels[pa[0] & 255]++ == 0)
+                    ++distinct;
+                changed += pa[0] != pb[0] ? 1 : 0;
+                ++samples;
+            }
+        check(stoyOn && view.timer != nil, "STOY animates");
+        check(distinct > 32, "STOY shows static, not a black screen");
+        check(changed * 2 > samples, "STOY's static changes from frame to frame");
+        [self setStoy:NO];
+        check(!stoyOn && view.timer == nil, "STOY off stops the animation");
+        // The broken-screen looks: one still picture, in colour.
+        for (const auto style : {ww::image::StoyStyle::V1, ww::image::StoyStyle::V2}) {
+            stoyStyle = style;
+            [self setStoy:YES];
+            NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            int coloured = 0, bright = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 3)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 7) {
+                    NSUInteger p[4] = {};
+                    [rep getPixel:p atX:x y:y];
+                    coloured += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}) > 80 ? 1 : 0;
+                    bright += p[0] > 180 && p[1] > 180 && p[2] > 180 ? 1 : 0;
+                }
+            const bool lcd = style == ww::image::StoyStyle::V1; // no scramble-vN.png here: the built-in pictures
+            check(view.timer == nil && (lcd ? coloured > 200 : bright > 50),
+                  lcd ? "STOY v1 without scramble-v1.png shows a built-in broken LCD" : "STOY v2 without scramble-v2.png shows cracked glass");
+            [self setStoy:NO];
+        }
+        // v4: the text crawl animates, in gold over the stars.
+        stoyStyle = ww::image::StoyStyle::Crawl;
+        [self setStoy:YES];
+        int gold = 0;
+        for (int frame = 0; frame < 2; ++frame) { // the text enters from the bottom within a moment
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+            NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            gold = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 2)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 3) {
+                    NSUInteger p[4] = {};
+                    [rep getPixel:p atX:x y:y];
+                    gold += p[0] > 180 && p[1] > 140 && p[2] < 140 ? 1 : 0;
+                }
+        }
+        check(view.timer != nil && gold > 20, "scramble v4 is an animated text crawl");
+        [self setStoy:NO];
+        stoyStyle = ww::image::StoyStyle::Static;
+        // A cell scrambled in the profile is covered all the time with its own
+        // look; F9 covers the whole screen whatever the cells are set to.
+        const ww::LayoutModel before = profile.layout;
+        const int scrambledCell = profile.layout.cells().size() > 1 ? profile.layout.cells()[1].id : 1;
+        profile.layout.setScramble(scrambledCell, "v4");
+        [self updateCellMasks];
+        check(!stoyOn && self.cellMasks.count == 1 &&
+                  static_cast<StoyView *>(self.cellMasks.firstObject.contentView).look == ww::image::StoyStyle::Crawl &&
+                  static_cast<StoyView *>(self.cellMasks.firstObject.contentView).timer != nil,
+              "a cell scrambled with v4 is covered by its own crawl, without F9");
+        scrambleKey(); // F9
+        check(stoyOn && self.stoyWindow.visible && self.cellMasks.count == 1, "F9 covers the whole screen; the cell stays covered");
+        scrambleKey(); // F9 again
+        check(!stoyOn && !self.stoyWindow.visible && self.cellMasks.count == 1, "F9 again: the scrambled cell stays covered");
+        profile.layout.setScramble(scrambledCell, "off");
+        [self updateCellMasks];
+        check(self.cellMasks.count == 0, "a cell set to off is shown again");
+        profile.layout = before;
+    }
+    std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
+    std::fflush(stdout);
+    [self stopAllCells];
+    std::exit(failures ? 1 : 0);
+}
+
+@end
+
+int main(int argc, char **argv)
+{
+    bool configCommand = false;
+    std::vector<std::string> configArgs;
+    std::string sendLine; // --send "stoy on": for the WonderWall that runs with this profile
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--send" && i + 1 < argc) {
+            sendLine = argv[++i];
+            continue;
+        }
+        if (arg == "config") { // the rest are config words: no GUI at all
+            configCommand = true;
+            configArgs.assign(argv + i + 1, argv + argc);
+            break;
+        }
+        if (arg == "--profile" && i + 1 < argc) {
+            profilePath = argv[++i];
+        } else if (arg == "--settings" && i + 1 < argc) {
+            settingsPath = argv[++i];
+        } else if (arg == "--control" && i + 1 < argc) {
+            controlPath = argv[++i];
+        } else if (arg == "--self-test") {
+            selfTest = true;
+        } else if (arg == "--keep-other-apps") {
+            keepOtherApps = true;
+        } else {
+            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
+                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4], quit)\n"
+                                 "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
+            return 2;
+        }
+    }
+    if (profilePath.empty() && configCommand) {
+        std::fputs(ww::cli::usage().c_str(), configArgs.empty() || configArgs[0] != "help" ? stderr : stdout);
+        return configArgs.empty() || configArgs[0] != "help" ? 2 : 0;
+    }
+    if (profilePath.empty()) {
+        std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n");
+        return 2;
+    }
+    if (settingsPath.empty()) {
+        const auto slash = profilePath.find_last_of('/');
+        settingsPath = (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
+                       "settings.json";
+    }
+    if (configCommand) {
+        ww::NativeFileSystem fs;
+        const ww::cli::Result result = ww::cli::config(configArgs, fs, profilePath, settingsPath);
+        std::fputs(result.out.c_str(), stdout);
+        std::fputs(result.err.c_str(), stderr);
+        return result.exitCode;
+    }
+    if (!sendLine.empty()) {
+        // Queued in PROFILE.commands; the running WonderWall takes it within a
+        // second. Works from any terminal, also over SSH.
+        const ww::Command command = ww::parseCommand(sendLine);
+        if (command.kind == ww::Command::Kind::Invalid) {
+            std::fprintf(stderr, "%s\n", command.error.c_str());
+            return 2;
+        }
+        const std::string inbox = profilePath + ".commands";
+        FILE *file = std::fopen(inbox.c_str(), "a");
+        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
+            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+            return 1;
+        }
+        std::fclose(file);
+        std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
+        return 0;
+    }
+    std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
+    loadEverything();
+    buildCells();
+    signal(SIGPIPE, SIG_IGN);
+
+    if (!controlPath.empty()) {
+        unlink(controlPath.c_str());
+        if (mkfifo(controlPath.c_str(), 0600) == 0)
+            controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        else
+            log("cannot create control FIFO %s: %s", controlPath.c_str(), std::strerror(errno));
+    }
+
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        appDelegate = [[WonderWallDelegate alloc] init];
+        app.delegate = appDelegate;
+        [app run];
+    }
+    return 0;
+}

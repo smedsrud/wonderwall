@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "allowCustomCommands": false,
+  "apps": [
+    {
+      "id": "chrome-1",
+      "name": "VG",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-chrome-1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.vg.no"
+      ]
+    },
+    {
+      "id": "chrome-2",
+      "name": "NRK",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-chrome-2",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.nrk.no"
+      ]
+    },
+    {
+      "id": "chrome-3",
+      "name": "Yr",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-chrome-3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.yr.no"
+      ]
+    },
+    {
+      "id": "chrome-4",
+      "name": "E24",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-chrome-4",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://e24.no"
+      ]
+    },
+    {
+      "id": "calendar",
+      "name": "Kalender",
+      "command": [
+        "/System/Applications/Calendar.app"
+      ]
+    },
+    {
+      "id": "clock",
+      "name": "Klokke",
+      "command": [
+        "wonderwall:clock"
+      ]
+    },
+    {
+      "id": "news",
+      "name": "Nyheter (NRK)",
+      "command": [
+        "wonderwall:rss",
+        "https://www.nrk.no/toppsaker.rss"
+      ]
+    },
+    {
+      "id": "cert-eu",
+      "name": "CERT-EU security advisories",
+      "command": [
+        "wonderwall:rss",
+        "https://cert.europa.eu/publications/security-advisories-rss"
+      ]
+    }
+  ]
+}

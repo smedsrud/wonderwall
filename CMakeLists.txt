@@ -6,37 +6,143 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC OFF)
-set(CMAKE_AUTORCC OFF)
-
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
-
-add_library(wonderwall_layout
-    src/core/layout/layout_model.cpp
-    src/core/layout/layout_model.h
-)
-target_link_libraries(wonderwall_layout PUBLIC Qt6::Core)
-target_include_directories(wonderwall_layout PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-
-add_executable(wonderwall
-    src/main.cpp
-    src/main_window.cpp
-    src/main_window.h
-)
-target_link_libraries(wonderwall PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_layout)
+# Platform shell: x11 (Ubuntu window manager), win32 (Windows shell), macos
+# (development platform) or none (core and tests only).
+if(WIN32)
+    set(_ww_default_platform win32)
+elseif(APPLE)
+    set(_ww_default_platform macos)
+else()
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+        set(_ww_default_platform x11)
+    else()
+        set(_ww_default_platform none)
+    endif()
+endif()
+set(WONDERWALL_PLATFORM ${_ww_default_platform} CACHE STRING "Platform shell: x11, win32, macos or none")
+set_property(CACHE WONDERWALL_PLATFORM PROPERTY STRINGS x11 win32 macos none)
+option(WONDERWALL_E2E "Register end-to-end tests (x11: needs Xvfb, xterm, xdotool)" OFF)
+option(WONDERWALL_FUZZ "Build the profile fuzzer (requires Clang)" OFF)
+option(WONDERWALL_QT_SHELL "Build the old Qt 6 development shell" OFF)
 
 if(MSVC)
-    target_compile_options(wonderwall PRIVATE /W4 /permissive-)
-    target_compile_options(wonderwall_layout PRIVATE /W4 /permissive-)
+    # Static CRT everywhere: the .exe runs on a clean Windows with no
+    # redistributables, and mixing /MT and /MD fails to link.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+# The core needs nothing but a C++20 compiler.
+add_subdirectory(src/core)
+if(WONDERWALL_FUZZ)
+    # Instrument the core so the fuzzer gets coverage feedback from it.
+    target_compile_options(wonderwall_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+endif()
+
+# Atomic file access for the current OS (POSIX or Win32), used by the shells.
+add_library(wonderwall_fs STATIC src/platform/fs/native_file_system.cpp src/platform/fs/native_file_system.h)
+target_link_libraries(wonderwall_fs PUBLIC wonderwall_core)
+target_include_directories(wonderwall_fs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(wonderwall_fs PRIVATE /W4 /permissive- /utf-8)
 else()
-    target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_options(wonderwall_layout PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(wonderwall_fs PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
 
 include(CTest)
+
+if(WONDERWALL_PLATFORM STREQUAL "x11")
+    find_package(X11 REQUIRED)
+    add_executable(wonderwall src/platform/x11/main.cpp)
+    target_link_libraries(wonderwall PRIVATE X11::X11 wonderwall_core wonderwall_fs)
+    target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    # Runtime needs only libc and libX11 (+ its own libxcb/libXau/libXdmcp).
+    target_link_options(wonderwall PRIVATE -static-libstdc++ -static-libgcc)
+    if(BUILD_TESTING AND WONDERWALL_E2E)
+        add_test(NAME e2e_x11
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/x11_test.sh $<TARGET_FILE:wonderwall>)
+        add_test(NAME e2e_x11_admin
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/x11_admin.sh $<TARGET_FILE:wonderwall>)
+        # Each test starts its own Xvfb on its own display number.
+        set_tests_properties(e2e_x11 PROPERTIES ENVIRONMENT "DISPLAY_NUM=97")
+        set_tests_properties(e2e_x11_admin PROPERTIES ENVIRONMENT "DISPLAY_NUM=95")
+    endif()
+elseif(WONDERWALL_PLATFORM STREQUAL "win32")
+    add_executable(wonderwall src/platform/win32/main.cpp)
+    add_executable(win32_probe tests/e2e/win32_probe.cpp) # e2e test helper
+    foreach(target wonderwall win32_probe)
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+                                                     _WIN32_WINNT=0x0A00)
+        target_link_libraries(${target} PRIVATE user32 kernel32)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -municode)
+            target_link_options(${target} PRIVATE -municode -static)
+        endif()
+    endforeach()
+    target_link_libraries(wonderwall PRIVATE wonderwall_core wonderwall_fs winhttp)
+elseif(WONDERWALL_PLATFORM STREQUAL "macos")
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    add_executable(wonderwall src/platform/macos/main.mm)
+    set_target_properties(wonderwall PROPERTIES OBJCXX_STANDARD 20)
+    # System frameworks only.
+    target_link_libraries(wonderwall PRIVATE wonderwall_core wonderwall_fs
+                          "-framework AppKit" "-framework ApplicationServices" "-framework Carbon"
+                          "-framework WebKit")
+    target_compile_options(wonderwall PRIVATE -fobjc-arc -Wall -Wextra)
+elseif(NOT WONDERWALL_PLATFORM STREQUAL "none")
+    message(FATAL_ERROR "Unknown WONDERWALL_PLATFORM '${WONDERWALL_PLATFORM}'")
+endif()
+
+# The delivery: one folder with the program and everything it reads (profile,
+# app catalog, logo.png, scramble-v1..3.png, scramble-v4.txt, a start script). Copy it to a USB
+# stick or the target machine as it is:
+#   cmake --install build --prefix /Volumes/USB/WonderWall   (Windows: add --config Release)
+# The files come from package/common (all platforms) and package/<platform>.
+if(TARGET wonderwall)
+    set(_package_dir "${WONDERWALL_PLATFORM}")
+    if(WONDERWALL_PLATFORM STREQUAL "x11")
+        set(_package_dir "linux")
+    elseif(WONDERWALL_PLATFORM STREQUAL "win32")
+        set(_package_dir "windows")
+    endif()
+    install(TARGETS wonderwall RUNTIME DESTINATION .)
+    install(DIRECTORY package/common/ DESTINATION .)
+    install(DIRECTORY package/${_package_dir}/ DESTINATION . USE_SOURCE_PERMISSIONS)
+endif()
+
+if(WONDERWALL_QT_SHELL)
+    set(CMAKE_AUTOMOC ON)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
+    add_executable(wonderwall-qt-shell src/main.cpp src/main_window.cpp src/main_window.h)
+    target_link_libraries(wonderwall-qt-shell PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_core)
+    if(MSVC)
+        target_compile_options(wonderwall-qt-shell PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(wonderwall-qt-shell PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
 if(BUILD_TESTING)
-    add_executable(layout_model_tests tests/layout_model_tests.cpp)
-    target_link_libraries(layout_model_tests PRIVATE wonderwall_layout Qt6::Core)
-    add_test(NAME layout_model_tests COMMAND layout_model_tests)
+    add_executable(core_tests tests/core_tests.cpp)
+    target_link_libraries(core_tests PRIVATE wonderwall_core)
+    target_compile_definitions(core_tests PRIVATE WW_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_test(NAME core_tests COMMAND core_tests)
+    add_executable(fs_tests tests/fs_tests.cpp)
+    target_link_libraries(fs_tests PRIVATE wonderwall_fs)
+    add_test(NAME fs_tests COMMAND fs_tests)
+endif()
+
+if(WONDERWALL_FUZZ)
+    add_executable(fuzz_profile tests/fuzz_profile.cpp)
+    target_link_libraries(fuzz_profile PRIVATE wonderwall_core)
+    target_compile_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_admin tests/fuzz_admin.cpp)
+    target_link_libraries(fuzz_admin PRIVATE wonderwall_core)
+    target_compile_options(fuzz_admin PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_admin PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()

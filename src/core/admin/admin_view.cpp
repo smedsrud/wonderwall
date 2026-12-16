@@ -1,0 +1,488 @@
+#include "core/admin/admin_view.h"
+
+#include "core/admin/profile_edit.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <iterator>
+
+namespace ww {
+
+namespace {
+constexpr int kMargin = 16;
+constexpr int kGap = 8;
+constexpr int kDividerTolerance = 6;
+constexpr int kMinTrackPixels = 24;
+
+bool contains(const Rect &r, int x, int y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
+std::string fit(const std::string &text, int width, const ui::FontMetrics &m)
+{
+    const int maxChars = std::max(0, width / std::max(1, m.charWidth));
+    if (ui::textLength(text) <= maxChars)
+        return text;
+    // Cut on a code-point boundary and mark the cut.
+    std::string out;
+    int chars = 0;
+    for (std::size_t i = 0; i < text.size() && chars < maxChars - 1; ++i) {
+        out.push_back(text[i]);
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+            ++chars;
+        while (i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) & 0xC0) == 0x80)
+            out.push_back(text[++i]);
+    }
+    return maxChars > 0 ? out + "~" : std::string();
+}
+}
+
+AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMetrics metrics)
+    : working_(std::move(profile)), settings_(std::move(settings)), screen_(screen), metrics_(metrics)
+{
+    savedJson_ = working_.toJson();
+    const int panelWidth = std::clamp(screen.width / 4, 300, 440);
+    const int barHeight = metrics_.lineHeight * 2 + kGap * 2;
+    panel_ = {screen.x + screen.width - panelWidth, screen.y, panelWidth, screen.height - barHeight};
+    bar_ = {screen.x, screen.y + screen.height - barHeight, screen.width, barHeight};
+    // The preview keeps the screen's aspect ratio, so it shows the real layout.
+    const int availW = screen.width - panelWidth - 2 * kMargin;
+    const int availH = screen.height - barHeight - 2 * kMargin;
+    int w = availW, h = screen.height > 0 ? availW * screen.height / std::max(1, screen.width) : availH;
+    if (h > availH) {
+        h = availH;
+        w = availH * screen.width / std::max(1, screen.height);
+    }
+    preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
+    if (!working_.layout.cells().empty())
+        selected_ = working_.layout.cells().front().id;
+}
+
+bool AdminView::dirty() const
+{
+    return working_.toJson() != savedJson_;
+}
+
+Rect AdminView::previewCellRect(int cellId) const
+{
+    return working_.layout.cellRect(cellId, preview_);
+}
+
+int AdminView::cellAt(int x, int y) const
+{
+    const auto rects = working_.layout.cellRects(preview_);
+    const auto &cells = working_.layout.cells();
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (contains(rects[i], x, y))
+            return cells[i].id;
+    }
+    return 0;
+}
+
+const LayoutCell *AdminView::neighbour(int dx, int dy) const
+{
+    return working_.layout.findCell(edit::neighbour(working_, selected_, dx, dy));
+}
+
+std::vector<AdminView::Button> AdminView::buttons() const
+{
+    std::vector<Button> list;
+    const int x = panel_.x + kMargin;
+    const int fullW = panel_.width - 2 * kMargin;
+    const int halfW = (fullW - kGap) / 2;
+    const int h = metrics_.lineHeight + 12;
+    int y = panel_.y + kMargin + metrics_.lineHeight * 3 + kGap; // below title and cell header
+    const LayoutCell *sel = working_.layout.findCell(selected_);
+    const bool have = sel != nullptr;
+    const bool canGrowColumns = working_.layout.columns() < LayoutModel::maxTracks();
+    const bool canGrowRows = working_.layout.rows() < LayoutModel::maxTracks();
+
+    const auto pair = [&](Button a, Button b) {
+        a.rect = {x, y, halfW, h};
+        b.rect = {x + halfW + kGap, y, halfW, h};
+        list.push_back(std::move(a));
+        list.push_back(std::move(b));
+        y += h + kGap;
+    };
+    pair({"split-h", "Split |", {}, have && (sel->columnSpan > 1 || canGrowColumns)},
+         {"split-v", "Split -", {}, have && (sel->rowSpan > 1 || canGrowRows)});
+    pair({"merge-right", "Merge right", {}, neighbour(1, 0) != nullptr},
+         {"merge-down", "Merge down", {}, neighbour(0, 1) != nullptr});
+    pair({"insert-column", "+ Column", {}, have && canGrowColumns},
+         {"insert-row", "+ Row", {}, have && canGrowRows});
+    const bool borders = working_.layout.borders();
+    pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
+         {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
+    {
+        const std::string look = have ? sel->scramble : std::string();
+        list.push_back({"scramble", "Scramble this cell: " + (look.empty() ? std::string("off") : look), {x, y, fullW, h}, have,
+                        !look.empty()});
+        y += h + kGap;
+    }
+
+    y += metrics_.lineHeight + kGap; // "Application" heading
+    const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
+    const auto appButton = [&](std::string id, std::string label, bool active) {
+        Button b{std::move(id), std::move(label), {x, y, fullW, h}, have, active};
+        list.push_back(std::move(b));
+        y += h + 4;
+    };
+    appButton("app:", "(none)", have && !current);
+    for (const auto &app : settings_.apps)
+        appButton("app:" + app.id, app.name.empty() ? app.id : app.name,
+                  current && current->appId == app.id);
+    if (current && current->appId.empty())
+        appButton("app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
+                  true);
+    y += kGap;
+    pair({"start", "Start", {}, have && current != nullptr},
+         {"stop", "Stop", {}, have && current != nullptr});
+
+    // Save / Discard / Close sit at the bottom of the panel.
+    const int bottom = panel_.y + panel_.height - kMargin - h;
+    const int thirdW = (fullW - 2 * kGap) / 3;
+    list.push_back({"save", "Save", {x, bottom, thirdW, h}, dirty(), dirty()});
+    list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
+    list.push_back({"close", "Close", {x + 2 * (thirdW + kGap), bottom, thirdW, h}, true});
+    return list;
+}
+
+void AdminView::select(int cellId)
+{
+    if (working_.layout.findCell(cellId)) {
+        selected_ = cellId;
+        confirmClose_ = false;
+    }
+}
+
+void AdminView::moveSelection(int dx, int dy)
+{
+    const Rect r = previewCellRect(selected_);
+    // A point just outside the selected cell, in the middle of that side.
+    const int x = dx < 0 ? r.x - 2 : dx > 0 ? r.x + r.width + 1 : r.x + r.width / 2;
+    const int y = dy < 0 ? r.y - 2 : dy > 0 ? r.y + r.height + 1 : r.y + r.height / 2;
+    if (const int id = cellAt(x, y))
+        select(id);
+}
+
+AdminView::Cursor AdminView::cursorAt(int x, int y) const
+{
+    Drag drag;
+    if (drag_.active)
+        drag = drag_;
+    else if (!hitDivider(x, y, &drag))
+        return Cursor::Arrow;
+    return drag.columns ? Cursor::ResizeColumns : Cursor::ResizeRows;
+}
+
+bool AdminView::hitDivider(int x, int y, Drag *drag) const
+{
+    if (!contains(preview_, x, y))
+        return false;
+    const auto xs = working_.layout.columnEdges(preview_);
+    for (std::size_t i = 1; i + 1 < xs.size(); ++i) {
+        if (std::abs(x - xs[i]) > kDividerTolerance)
+            continue;
+        // Only where the line is visible: the cell left of it must end there.
+        const int left = cellAt(xs[i] - 1, y);
+        const LayoutCell *cell = working_.layout.findCell(left);
+        if (cell && cell->column + cell->columnSpan == static_cast<int>(i)) {
+            *drag = {true, true, static_cast<int>(i)};
+            return true;
+        }
+    }
+    const auto ys = working_.layout.rowEdges(preview_);
+    for (std::size_t i = 1; i + 1 < ys.size(); ++i) {
+        if (std::abs(y - ys[i]) > kDividerTolerance)
+            continue;
+        const int above = cellAt(x, ys[i] - 1);
+        const LayoutCell *cell = working_.layout.findCell(above);
+        if (cell && cell->row + cell->rowSpan == static_cast<int>(i)) {
+            *drag = {true, false, static_cast<int>(i)};
+            return true;
+        }
+    }
+    return false;
+}
+
+void AdminView::dragTo(int x, int y)
+{
+    const auto edges = drag_.columns ? working_.layout.columnEdges(preview_)
+                                     : working_.layout.rowEdges(preview_);
+    const auto i = static_cast<std::size_t>(drag_.edge);
+    if (drag_.edge < 1 || i + 1 >= edges.size()) {
+        drag_.active = false; // the line no longer exists (layout changed mid-drag)
+        return;
+    }
+    const int lo = edges[i - 1] + kMinTrackPixels;
+    const int hi = edges[i + 1] - kMinTrackPixels;
+    if (lo >= hi)
+        return;
+    const int pos = std::clamp(drag_.columns ? x : y, lo, hi);
+    const double first = pos - edges[i - 1];
+    const double second = edges[i + 1] - pos;
+    if (drag_.columns)
+        working_.layout.resizeColumnDivider(drag_.edge - 1, first, second);
+    else
+        working_.layout.resizeRowDivider(drag_.edge - 1, first, second);
+}
+
+void AdminView::layoutChanged(const std::string &what)
+{
+    message_ = what;
+    confirmClose_ = false;
+    drag_.active = false; // a drag never survives a layout change
+}
+
+AdminView::Action AdminView::press(const Button &button)
+{
+    Action action;
+    if (!button.enabled)
+        return action;
+    std::string error;
+    const int sel = selected_;
+    if (button.id == "split-h" || button.id == "split-v") {
+        if (edit::split(&working_, sel, button.id == "split-h" ? Orientation::Horizontal : Orientation::Vertical,
+                        nullptr, &error))
+            layoutChanged("Cell " + std::to_string(sel) + " split.");
+        else
+            message_ = error;
+    } else if (button.id == "merge-right" || button.id == "merge-down") {
+        const int other = edit::neighbour(working_, sel, button.id == "merge-right" ? 1 : 0,
+                                          button.id == "merge-down" ? 1 : 0);
+        int kept = 0;
+        if (other && edit::merge(&working_, sel, other, &kept, &error)) {
+            selected_ = kept;
+            layoutChanged("Cells merged.");
+        } else if (other) {
+            message_ = error;
+        }
+    } else if (button.id == "delete-cell") {
+        int grown = 0;
+        if (edit::removeCell(&working_, sel, &grown, &error)) {
+            selected_ = grown;
+            layoutChanged("Cell " + std::to_string(sel) + " deleted; cell " + std::to_string(grown) + " took its place.");
+        } else {
+            message_ = error;
+        }
+    } else if (button.id == "scramble") {
+        // off -> static -> v1 .. v4 -> off; Save shows it on the wall.
+        static const char *const looks[] = {"", "static", "v1", "v2", "v3", "v4"};
+        const LayoutCell *cell = working_.layout.findCell(sel);
+        std::size_t next = 0;
+        for (std::size_t i = 0; cell && i < std::size(looks); ++i)
+            if (cell->scramble == looks[i])
+                next = (i + 1) % std::size(looks);
+        working_.layout.setScramble(sel, looks[next], &error);
+        layoutChanged(next == 0 ? "Cell " + std::to_string(sel) + " is not scrambled."
+                                : "Cell " + std::to_string(sel) + " is scrambled with " + looks[next] + " (Save to show it).");
+    } else if (button.id == "borders") {
+        working_.layout.setBorders(!working_.layout.borders());
+        layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");
+    } else if (button.id == "insert-column" || button.id == "insert-row") {
+        const LayoutCell cell = *working_.layout.findCell(sel);
+        const bool column = button.id == "insert-column";
+        std::vector<int> added;
+        const bool ok = column ? edit::addColumn(&working_, sel, &added, &error)
+                               : edit::addRow(&working_, sel, &added, &error);
+        if (ok) {
+            // Select the new cell right beside (or below) the selected one.
+            for (int id : added) {
+                const LayoutCell *fresh = working_.layout.findCell(id);
+                if (fresh && (column ? fresh->row == cell.row : fresh->column == cell.column)) {
+                    selected_ = id;
+                    break;
+                }
+            }
+            std::string list;
+            for (int id : added)
+                list += (list.empty() ? "" : ", ") + std::to_string(id);
+            layoutChanged(std::string(column ? "Column added right of" : "Row added below") + " cell " +
+                          std::to_string(sel) + ": new " + (added.size() == 1 ? "cell " : "cells ") + list +
+                          ".");
+        } else {
+            message_ = error;
+        }
+    } else if (button.id.rfind("app:", 0) == 0) {
+        const std::string appId = button.id.substr(4);
+        if (edit::setApp(&working_, settings_, sel, appId, &error))
+            layoutChanged(appId.empty() ? "Cell " + std::to_string(sel) + " has no app."
+                                        : "Cell " + std::to_string(sel) + " will run " + button.label + ".");
+        else
+            message_ = error;
+    } else if (button.id == "start" || button.id == "stop") {
+        action.kind = button.id == "start" ? Action::Kind::StartCell : Action::Kind::StopCell;
+        action.cell = sel;
+        message_ = (button.id == "start" ? "Starting cell " : "Stopping cell ") + std::to_string(sel) + ".";
+    } else if (button.id == "save") {
+        Profile toSave;
+        if (!edit::prepareSave(working_, settings_, &toSave, &error)) {
+            message_ = "Cannot save: " + error;
+            return action;
+        }
+        action.kind = Action::Kind::Save;
+        action.profile = std::move(toSave);
+        message_ = "Saving...";
+    } else if (button.id == "discard") {
+        Profile saved;
+        if (Profile::fromJson(savedJson_, &saved, &error)) {
+            working_ = std::move(saved);
+            if (!working_.layout.findCell(selected_) && !working_.layout.cells().empty())
+                selected_ = working_.layout.cells().front().id;
+            layoutChanged("Changes discarded.");
+        }
+    } else if (button.id == "close") {
+        if (dirty() && !confirmClose_) {
+            confirmClose_ = true;
+            message_ = "Unsaved changes. Close again to discard them, or Save.";
+            return action;
+        }
+        action.kind = Action::Kind::Close;
+    }
+    return action;
+}
+
+AdminView::Action AdminView::handle(const ui::InputEvent &event)
+{
+    using Kind = ui::InputEvent::Kind;
+    switch (event.kind) {
+    case Kind::MouseDown: {
+        drag_.active = false; // a new press always ends an unfinished drag
+        for (const auto &button : buttons()) {
+            if (contains(button.rect, event.x, event.y))
+                return press(button);
+        }
+        Drag drag;
+        if (hitDivider(event.x, event.y, &drag)) {
+            drag_ = drag;
+            return {};
+        }
+        if (const int id = cellAt(event.x, event.y))
+            select(id);
+        return {};
+    }
+    case Kind::MouseMove:
+        if (drag_.active)
+            dragTo(event.x, event.y);
+        return {};
+    case Kind::MouseUp:
+        if (drag_.active) {
+            dragTo(event.x, event.y);
+            drag_.active = false;
+            layoutChanged("Size changed.");
+        }
+        return {};
+    case Kind::KeyDown:
+        switch (event.key) {
+        case ui::Key::Left: moveSelection(-1, 0); break;
+        case ui::Key::Right: moveSelection(1, 0); break;
+        case ui::Key::Up: moveSelection(0, -1); break;
+        case ui::Key::Down: moveSelection(0, 1); break;
+        case ui::Key::Escape:
+        case ui::Key::F10:
+            for (const auto &button : buttons()) {
+                if (button.id == "close")
+                    return press(button);
+            }
+            break;
+        default: break;
+        }
+        return {};
+    }
+    return {};
+}
+
+void AdminView::onSaved(bool ok, const std::string &error)
+{
+    if (ok) {
+        savedJson_ = working_.toJson();
+        message_ = "Saved. Cells restart with the new layout.";
+    } else {
+        message_ = "Save failed: " + error;
+    }
+    confirmClose_ = false;
+}
+
+void AdminView::render(ui::DisplayList *out, const StatusText &status) const
+{
+    namespace c = ui::colors;
+    const auto &m = metrics_;
+    out->fill(screen_, c::background);
+
+    // Layout preview.
+    const auto rects = working_.layout.cellRects(preview_);
+    const auto &cells = working_.layout.cells();
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const Rect r = rects[i];
+        const LayoutCell &cell = cells[i];
+        const AppSpec *app = working_.appForCell(cell.id);
+        std::string state = status ? status(cell.id) : std::string();
+        state = state.substr(0, state.find(':')); // the detail is shown in the panel
+        if (state == "empty")
+            state.clear(); // "(no app)" already says it
+        out->fill(r, app ? c::cell : c::cellEmpty);
+        const ui::Color edge = state == "running" ? c::running
+                               : (state == "failed" || state == "waiting") ? c::problem
+                                                                            : c::divider;
+        out->frame(r, edge, 1);
+        const int tx = r.x + kGap, tw = r.width - 2 * kGap;
+        int ty = r.y + kGap;
+        if (r.height >= m.lineHeight + kGap) {
+            out->text(tx, ty, c::text, fit("Cell " + std::to_string(cell.id), tw, m));
+            ty += m.lineHeight;
+        }
+        if (r.height >= 2 * m.lineHeight + kGap) {
+            std::string name = "(no app)";
+            if (app)
+                name = !app->name.empty() ? app->name : !app->appId.empty() ? app->appId
+                                                         : app->command.empty() ? "?" : app->command.front();
+            out->text(tx, ty, app ? c::text : c::textDim, fit(name, tw, m));
+            ty += m.lineHeight;
+        }
+        if (!state.empty() && r.height >= 3 * m.lineHeight + kGap)
+            out->text(tx, ty, edge == c::divider ? c::textDim : edge, fit(state, tw, m));
+    }
+    if (const LayoutCell *sel = working_.layout.findCell(selected_)) {
+        (void)sel;
+        out->frame(previewCellRect(selected_), c::selection, 3);
+    }
+
+    // Side panel.
+    out->fill(panel_, c::panel);
+    const int px = panel_.x + kMargin, pw = panel_.width - 2 * kMargin;
+    out->text(px, panel_.y + kMargin, c::text, fit("WonderWall - Admin View", pw, m));
+    out->text(px, panel_.y + kMargin + m.lineHeight + 4, c::textDim,
+              fit("Cell " + std::to_string(selected_) + (dirty() ? "   * unsaved changes" : ""), pw, m));
+    // State of the selected cell, with the reason if it is not running.
+    const std::string selectedState = status ? status(selected_) : std::string();
+    if (!selectedState.empty() && selectedState != "empty") {
+        const std::string word = selectedState.substr(0, selectedState.find(':'));
+        const ui::Color color = word == "running" ? c::running
+                                : (word == "failed" || word == "waiting") ? c::problem
+                                                                         : c::textDim;
+        out->text(px, panel_.y + kMargin + 2 * (m.lineHeight + 4), color, fit(selectedState, pw, m));
+    }
+    bool headingDone = false;
+    for (const auto &button : buttons()) {
+        if (!headingDone && button.id.rfind("app", 0) == 0) {
+            out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, "Application");
+            headingDone = true;
+        }
+        const ui::Color bg = !button.enabled ? c::buttonDisabled : button.active ? c::buttonActive : c::button;
+        out->fill(button.rect, bg);
+        const int textX = button.rect.x + 8;
+        const int textY = button.rect.y + (button.rect.height - m.lineHeight) / 2;
+        out->text(textX, textY, button.enabled ? c::text : c::textDim,
+                  fit(button.label, button.rect.width - 16, m));
+    }
+
+    // Message bar.
+    out->fill(bar_, c::panel);
+    const int bx = bar_.x + kMargin, bw = bar_.width - 2 * kMargin;
+    out->text(bx, bar_.y + kGap, c::text, fit(message_, bw, m));
+    out->text(bx, bar_.y + kGap + m.lineHeight, c::textDim,
+              fit("Click a cell to select it. Drag grid lines to resize. Arrows move. Esc or F10 closes.", bw, m));
+}
+
+} // namespace ww

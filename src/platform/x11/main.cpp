@@ -1,0 +1,2049 @@
+// WonderWall for Ubuntu: WonderWall is the X11 window manager.
+//
+// It owns the X11 session and places real, interactive application windows
+// in grid cells, using nothing but libc and libX11.
+//
+// Current scope: layout and apps from a WonderWall profile (JSON),
+// process-group start/stop/restart, F10 recovery hotkey, STOY privacy mask
+// (animated TV static), the wall under the apps (logo.png in empty cells,
+// the built-in clock), --log FILE,
+// transient/dialog handling, fullscreen-request containment, click-to-focus,
+// and a line-based control FIFO used by tests and a future Admin View.
+//
+// No Qt, no toolkit, no extra libraries.
+
+#include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
+#include "core/image/image.h"
+#include "core/log/log_file.h"
+#include "core/profile/profile.h"
+#include "core/settings/settings.h"
+#include "core/supervisor/supervisor.h"
+#include "core/feed/rss.h"
+#include "core/ui/clock.h"
+#include "core/ui/ticker.h"
+#include "platform/fs/native_file_system.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/cursorfont.h>
+#include <X11/keysym.h>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <ctime>
+#include <cstdarg>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Clock = ww::Clock;
+
+struct Rect { int x, y, w, h; };
+
+ww::Profile profile;
+ww::ProfileSource profileSource = ww::ProfileSource::Default;
+std::string profileProblem;
+std::string settingsLine = "settings missing";
+ww::Settings loadedSettings;     // the catalog, for Admin View
+std::string profilePathForSave;  // where Admin View saves
+char **originalArgv = nullptr;   // to restart with the saved profile
+bool keepRunning = true;
+bool restartAfterShutdown = false;
+
+// Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
+// lives in the shared ww::Supervisor.
+struct Cell {
+    int id = 0;                    // layout cell id from the profile
+    pid_t pid = 0;                 // process-group leader while running, else 0
+    Window tiled = None;           // primary window shown in the cell
+    bool clock = false;            // the built-in clock is shown (no process)
+    bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
+    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
+};
+
+struct Client {
+    Window window = None;
+    int cell = -1;                 // index into cells, -1 = unknown
+    bool tiled = false;            // false = floating (dialog, extra window)
+};
+
+Display *dpy = nullptr;
+Window root = None;
+int screenW = 0, screenH = 0;
+Window stoyMask = None;
+bool stoyOn = false;
+bool otherWmRunning = false;
+int sigPipe[2] = {-1, -1};
+int controlFd = -1;
+std::string controlPath;
+std::vector<Cell> cells;
+std::map<Window, Client> clients;
+
+struct AdminUi {
+    Window window = None;
+    Pixmap buffer = None;
+    GC gc = nullptr;
+    XFontStruct *font = nullptr;
+    bool unicodeFont = false; // iso10646 font: draw UCS-2, else Latin-1
+    ww::ui::FontMetrics metrics;
+    int ascent = 12;
+    std::unique_ptr<ww::AdminView> view;
+    bool open = false;
+};
+AdminUi admin;
+
+// The wall: WonderWall's own surface under every app window. Empty cells
+// show logo.png (next to the profile), clock cells the built-in clock.
+struct WallUi {
+    Window window = None;
+    Pixmap buffer = None;
+    GC gc = nullptr;
+    bool dirty = true;
+    std::time_t shown = 0;          // the second the clock last showed
+    ww::image::Rgba logo;           // decoded logo.png, empty if none
+    std::map<std::pair<int, int>, std::pair<Pixmap, std::pair<int, int>>> scaled; // cell size -> logo pixmap, size
+};
+WallUi wall;
+
+// STOY: a few tiles of static, shown in turn at random offsets.
+std::vector<Pixmap> stoyTiles;
+GC stoyGc = nullptr;
+unsigned stoyFrame = 0;
+
+ww::LogFile logFile; // --log FILE
+
+void drawWall();
+bool drawTickers();
+bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 times a second
+
+// Every process descended from a cell, keyed by pid. The start time guards
+// against PID reuse. Orphans re-parent to us (child subreaper), so this map
+// is what still ties them to their cell after their parent is gone.
+struct Tracked { int cell; unsigned long long start; };
+std::map<pid_t, Tracked> tracked;
+
+Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen;
+
+void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log(const char *fmt, ...)
+{
+    char text[2048];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(text, sizeof text, fmt, args);
+    va_end(args);
+    std::fprintf(stderr, "[wonderwall] %s\n", text);
+    logFile.write(text);
+}
+
+std::string quoteFree(std::string text)
+{
+    for (char &c : text) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    return text;
+}
+
+int startupErrorHandler(Display *, XErrorEvent *event)
+{
+    if (event->error_code == BadAccess)
+        otherWmRunning = true;
+    return 0;
+}
+
+// Windows vanish all the time (an app closes while we configure it); that
+// must never take the window manager down.
+int runtimeErrorHandler(Display *, XErrorEvent *event)
+{
+    if (event->error_code != BadWindow && event->error_code != BadMatch &&
+        event->error_code != BadDrawable) {
+        char text[128];
+        XGetErrorText(dpy, event->error_code, text, sizeof text);
+        log("X error ignored: %s (request %d)", text, event->request_code);
+    }
+    return 0;
+}
+
+void onSignal(int sig)
+{
+    const unsigned char byte = static_cast<unsigned char>(sig);
+    const int saved = errno;
+    [[maybe_unused]] ssize_t n = write(sigPipe[1], &byte, 1);
+    errno = saved;
+}
+
+Rect cellRect(const Cell &cell)
+{
+    const ww::Rect r = profile.layout.cellRect(cell.id, {0, 0, screenW, screenH});
+    return {r.x, r.y, r.width, r.height};
+}
+
+struct ProcStat { pid_t ppid = 0; unsigned long long start = 0; };
+
+bool readProcStat(pid_t pid, ProcStat *out)
+{
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(stat, line))
+        return false;
+    // Field 2 (comm) may contain spaces and ')'; real fields follow the last ')'.
+    const auto close = line.rfind(')');
+    if (close == std::string::npos || close + 2 >= line.size())
+        return false;
+    std::istringstream rest(line.substr(close + 2));
+    std::string field;
+    for (int index = 3; rest >> field; ++index) {
+        if (index == 4)
+            out->ppid = static_cast<pid_t>(std::stol(field));
+        if (index == 22) {
+            out->start = std::stoull(field);
+            return true;
+        }
+    }
+    return false;
+}
+
+pid_t parentOf(pid_t pid)
+{
+    ProcStat stat;
+    return readProcStat(pid, &stat) ? stat.ppid : 0;
+}
+
+// Refresh `tracked` from /proc. Cheap: one small file per process.
+void scanProcesses()
+{
+    std::map<pid_t, ProcStat> live;
+    if (DIR *dir = opendir("/proc")) {
+        while (dirent *entry = readdir(dir)) {
+            char *end = nullptr;
+            const long pid = std::strtol(entry->d_name, &end, 10);
+            ProcStat stat;
+            if (pid > 0 && *end == '\0' && readProcStat(static_cast<pid_t>(pid), &stat))
+                live[static_cast<pid_t>(pid)] = stat;
+        }
+        closedir(dir);
+    }
+    // Forget processes that exited or whose PID was reused.
+    for (auto it = tracked.begin(); it != tracked.end();) {
+        const auto found = live.find(it->first);
+        if (found == live.end() || found->second.start != it->second.start)
+            it = tracked.erase(it);
+        else
+            ++it;
+    }
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (cells[i].pid > 0 && live.count(cells[i].pid))
+            tracked[cells[i].pid] = {static_cast<int>(i), live[cells[i].pid].start};
+    }
+    // Propagate cell ownership down the tree until nothing changes.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto &[pid, stat] : live) {
+            if (tracked.count(pid))
+                continue;
+            const auto parent = tracked.find(stat.ppid);
+            if (parent != tracked.end()) {
+                tracked[pid] = {parent->second.cell, stat.start};
+                changed = true;
+            }
+        }
+    }
+}
+
+// Signal everything that belongs to a cell: its process group plus every
+// tracked descendant, including those that called setsid() to escape.
+void signalCellTree(int cellIndex, int sig)
+{
+    if (cells[cellIndex].pid > 0)
+        kill(-cells[cellIndex].pid, sig);
+    for (const auto &[pid, info] : tracked) {
+        ProcStat stat;
+        if (info.cell == cellIndex && readProcStat(pid, &stat) && stat.start == info.start)
+            kill(pid, sig);
+    }
+}
+
+pid_t windowPid(Window window)
+{
+    Atom type;
+    int format;
+    unsigned long count, after;
+    unsigned char *data = nullptr;
+    pid_t pid = 0;
+    if (XGetWindowProperty(dpy, window, aNetWmPid, 0, 1, False, XA_CARDINAL, &type, &format,
+                           &count, &after, &data) == Success && data) {
+        if (type == XA_CARDINAL && format == 32 && count == 1)
+            pid = static_cast<pid_t>(*reinterpret_cast<unsigned long *>(data));
+        XFree(data);
+    }
+    return pid;
+}
+
+// Map a window to the cell whose process tree owns it. Browsers and launchers
+// open windows from child processes, so walk up the parent chain.
+int cellForWindow(Window window)
+{
+    pid_t pid = windowPid(window);
+    for (int depth = 0; pid > 1 && depth < 32; ++depth) {
+        for (size_t i = 0; i < cells.size(); ++i) {
+            if (cells[i].pid > 0 && cells[i].pid == pid)
+                return static_cast<int>(i);
+        }
+        pid = parentOf(pid);
+    }
+    // Fallback for clients that do not set _NET_WM_PID: the first running
+    // cell that still waits for its window.
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (cells[i].pid > 0 && cells[i].tiled == None)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void sendConfigureNotify(Window window, const Rect &r)
+{
+    XConfigureEvent event{};
+    event.type = ConfigureNotify;
+    event.display = dpy;
+    event.event = window;
+    event.window = window;
+    event.x = r.x;
+    event.y = r.y;
+    event.width = r.w;
+    event.height = r.h;
+    event.border_width = 0;
+    event.above = None;
+    event.override_redirect = False;
+    XSendEvent(dpy, window, False, StructureNotifyMask, reinterpret_cast<XEvent *>(&event));
+}
+
+Rect floatingRect(Window window, const Rect &area)
+{
+    XWindowAttributes attrs{};
+    int w = area.w * 2 / 3, h = area.h * 2 / 3;
+    if (XGetWindowAttributes(dpy, window, &attrs)) {
+        w = std::min(std::max(attrs.width, 1), area.w);
+        h = std::min(std::max(attrs.height, 1), area.h);
+    }
+    return {area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
+}
+
+void applyGeometry(const Client &client)
+{
+    if (client.cell < 0)
+        return;
+    const Rect area = cellRect(cells[client.cell]);
+    const Rect r = client.tiled ? area : floatingRect(client.window, area);
+    XSetWindowBorderWidth(dpy, client.window, 0);
+    XMoveResizeWindow(dpy, client.window, r.x, r.y, static_cast<unsigned>(r.w),
+                      static_cast<unsigned>(r.h));
+    sendConfigureNotify(client.window, r);
+}
+
+Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc);
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
+
+std::string logoPathFor(const std::string &profilePath);
+
+// A scramble mask: the whole screen (F9, stoyMask) or one cell scrambled in
+// the profile. Each shows its own look made for its own size: TV static
+// (tiles), a picture from scramble-vN.png (or a built-in broken screen), or
+// the text crawl. Cell masks are there all the time, above the apps and below
+// Admin View; the whole-screen mask covers everything.
+unsigned long pixelFor(ww::ui::Color c);
+struct Mask {
+    Window window = None;
+    ww::Rect rect;                                         // on the screen
+    ww::image::StoyStyle look = ww::image::StoyStyle::Static;
+    Pixmap picture = None;                                 // a picture, or the crawl's current frame
+};
+Mask screenMask;
+std::vector<Mask> cellMasks;
+ww::image::Gray crawlText; // v4: painted once from scramble-v4.txt, see loadCrawlText
+Clock::time_point crawlStart = Clock::now();
+void loadCrawlText();
+
+void crawlFrameFor(Mask &m)
+{
+    static std::vector<std::uint8_t> frame;
+    const int w = std::max(1, m.rect.width), h = std::max(1, m.rect.height);
+    ww::image::crawlFrame(crawlText, w, h, std::chrono::duration<double>(Clock::now() - crawlStart).count(), &frame);
+    GC gc = XCreateGC(dpy, m.window, 0, nullptr);
+    const Pixmap next = pixmapFromBgra(frame, w, h, gc);
+    XFreeGC(dpy, gc);
+    if (m.picture != None)
+        XFreePixmap(dpy, m.picture);
+    m.picture = next;
+}
+
+// Makes the mask's look (files are read now, so a replaced one shows).
+void planMask(Mask &m)
+{
+    if (m.picture != None)
+        XFreePixmap(dpy, m.picture);
+    m.picture = None;
+    if (m.look == ww::image::StoyStyle::Static)
+        return;
+    if (m.look == ww::image::StoyStyle::Crawl) {
+        if (crawlText.pixels.empty())
+            loadCrawlText();
+        crawlFrameFor(m);
+        return;
+    }
+    const std::string logo = logoPathFor(profilePathForSave);
+    const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(m.look); // 8: "logo.png"
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(file, &png, &error))
+        log("scramble %s: cannot read %s (%s), showing a built-in broken screen", ww::image::stoyStyleName(m.look),
+            file.c_str(), error.c_str());
+    const int w = std::max(1, m.rect.width), h = std::max(1, m.rect.height);
+    GC gc = XCreateGC(dpy, m.window, 0, nullptr); // plain fills: stoyGc tiles
+    m.picture = pixmapFromBgra(ww::image::stoyPicture(m.look, w, h, static_cast<std::uint32_t>(std::rand()), png), w, h, gc);
+    XFreeGC(dpy, gc);
+}
+
+void drawMask(const Mask &m)
+{
+    const auto w = static_cast<unsigned>(std::max(0, m.rect.width)), h = static_cast<unsigned>(std::max(0, m.rect.height));
+    if (m.picture != None) {
+        GC gc = XCreateGC(dpy, m.window, 0, nullptr);
+        XCopyArea(dpy, m.picture, m.window, gc, 0, 0, w, h, 0, 0);
+        XFreeGC(dpy, gc);
+    } else if (m.look == ww::image::StoyStyle::Static && !stoyTiles.empty() && stoyGc) {
+        XFillRectangle(dpy, m.window, stoyGc, 0, 0, w, h);
+    }
+}
+
+// Every visible mask; `next` moves the static on by one frame.
+void drawStoy(bool next = false)
+{
+    if (next && !stoyTiles.empty() && stoyGc) {
+        XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
+        XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
+    }
+    for (const Mask &m : cellMasks)
+        drawMask(m);
+    if (stoyOn)
+        drawMask(screenMask);
+}
+
+bool isOurMask(Window window)
+{
+    return window == stoyMask ||
+           std::any_of(cellMasks.begin(), cellMasks.end(), [&](const Mask &m) { return m.window == window; });
+}
+
+// The cell masks above every app, the whole-screen mask above everything.
+void raiseStoy()
+{
+    for (const Mask &m : cellMasks)
+        XRaiseWindow(dpy, m.window);
+    if (stoyOn)
+        XRaiseWindow(dpy, stoyMask);
+}
+
+// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Save; or config scramble CELL LOOK): made at start, and again after Save.
+void updateCellMasks()
+{
+    for (Mask &m : cellMasks) {
+        if (m.picture != None)
+            XFreePixmap(dpy, m.picture);
+        XDestroyWindow(dpy, m.window);
+    }
+    cellMasks.clear();
+    crawlText = {}; // a replaced scramble-v4.txt shows
+    const auto rects = profile.layout.cellRects({0, 0, screenW, screenH});
+    std::string list;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const ww::LayoutCell &cell = profile.layout.cells()[i];
+        Mask m;
+        if (cell.scramble.empty() || !ww::image::parseStoyStyle(cell.scramble, &m.look))
+            continue;
+        m.rect = rects[i];
+        XSetWindowAttributes attrs{};
+        attrs.override_redirect = True;
+        attrs.background_pixel = pixelFor({128, 128, 128});
+        attrs.event_mask = ExposureMask | ButtonPressMask; // clicks stop here, never reach the app
+        m.window = XCreateWindow(dpy, root, m.rect.x, m.rect.y, static_cast<unsigned>(std::max(1, m.rect.width)),
+                                 static_cast<unsigned>(std::max(1, m.rect.height)), 0, CopyFromParent, InputOutput,
+                                 CopyFromParent, CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+        XStoreName(dpy, m.window, "WonderWall scramble cell");
+        planMask(m);
+        XMapRaised(dpy, m.window);
+        cellMasks.push_back(m);
+        list += (list.empty() ? "" : ", ") + std::to_string(cell.id) + " (" + cell.scramble + ")";
+    }
+    raiseStoy();
+    drawStoy();
+    XFlush(dpy);
+    if (!list.empty())
+        log("scrambled cells: %s", list.c_str());
+}
+
+// F9: the whole screen, whatever the cells are set to.
+void setStoy(bool on)
+{
+    stoyOn = on;
+    if (on) {
+        screenMask.window = stoyMask;
+        screenMask.rect = {0, 0, screenW, screenH};
+        screenMask.look = stoyStyle;
+        crawlText = {}; // a replaced scramble-v4.txt shows
+        planMask(screenMask);
+        XMapRaised(dpy, stoyMask);
+        // While STOY is on, no key or click may reach the hidden apps. The
+        // active grabs route everything to WonderWall; F9/F10 still work
+        // because they are handled from any KeyPress.
+        XSync(dpy, False);
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (XGrabKeyboard(dpy, stoyMask, False, GrabModeAsync, GrabModeAsync, CurrentTime) ==
+                GrabSuccess)
+                break;
+            usleep(20000); // another client may hold a grab for a moment
+        }
+        XGrabPointer(dpy, stoyMask, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                     GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+        drawStoy(true);
+        log("scramble on %s", ww::image::stoyStyleName(stoyStyle));
+    } else {
+        XUngrabKeyboard(dpy, CurrentTime);
+        XUngrabPointer(dpy, CurrentTime);
+        XUnmapWindow(dpy, stoyMask);
+        if (screenMask.picture != None)
+            XFreePixmap(dpy, screenMask.picture);
+        screenMask.picture = None;
+        log("scramble off");
+    }
+    XFlush(dpy);
+}
+
+void focus(Window window)
+{
+    XSetInputFocus(dpy, window, RevertToPointerRoot, CurrentTime);
+}
+
+void manage(Window window)
+{
+    XWindowAttributes attrs{};
+    if (!XGetWindowAttributes(dpy, window, &attrs) || attrs.override_redirect)
+        return;
+
+    Client client;
+    client.window = window;
+
+    Window owner = None;
+    if (XGetTransientForHint(dpy, window, &owner) && clients.count(owner)) {
+        client.cell = clients[owner].cell;
+        client.tiled = false;
+    } else {
+        client.cell = cellForWindow(window);
+        client.tiled = client.cell >= 0 && cells[client.cell].tiled == None;
+    }
+    if (client.cell < 0 && !cells.empty())
+        client.cell = 0; // unknown window: contain it in the first cell
+    if (client.tiled)
+        cells[client.cell].tiled = window;
+
+    clients[window] = client;
+    XSelectInput(dpy, window, StructureNotifyMask | PropertyChangeMask);
+    XGrabButton(dpy, AnyButton, AnyModifier, window, False, ButtonPressMask, GrabModeSync,
+                GrabModeAsync, None, None);
+    applyGeometry(client);
+    XMapWindow(dpy, window);
+    if (!client.tiled)
+        XRaiseWindow(dpy, window);
+    raiseStoy();
+    focus(window);
+    log("managed window 0x%lx in cell %d (%s)", window,
+        client.cell >= 0 ? cells[client.cell].id : -1, client.tiled ? "tiled" : "floating");
+}
+
+void unmanage(Window window)
+{
+    const auto it = clients.find(window);
+    if (it == clients.end())
+        return;
+    if (it->second.cell >= 0 && cells[it->second.cell].tiled == window) {
+        cells[it->second.cell].tiled = None;
+        // Promote another window of the same cell, if any.
+        for (auto &[other, client] : clients) {
+            if (other != window && client.cell == it->second.cell) {
+                client.tiled = true;
+                cells[client.cell].tiled = other;
+                applyGeometry(client);
+                break;
+            }
+        }
+    }
+    clients.erase(it);
+}
+
+Cell *findCell(int id)
+{
+    for (auto &cell : cells) {
+        if (cell.id == id)
+            return &cell;
+    }
+    return nullptr;
+}
+
+int indexOf(const Cell &cell)
+{
+    return static_cast<int>(&cell - cells.data());
+}
+
+bool stopBuiltin(Cell &cell);
+
+class X11Backend final : public ww::ProcessBackend
+{
+public:
+    bool start(int cellId, const std::vector<std::string> &command, std::string *error) override
+    {
+        Cell *cell = findCell(cellId);
+        if (!cell || command.empty())
+            return false;
+        if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
+            cell->clock = true;
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isTickerCommand(command)) { // drawn on the wall; the feeds are fetched by curl
+            cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(command));
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the news from %zu feed(s)", cellId, command.size() - 1);
+            return true;
+        }
+        // The child reports a failed exec through this pipe; a successful exec
+        // closes it (O_CLOEXEC), so the parent reads 0 bytes.
+        int report[2];
+        if (pipe2(report, O_CLOEXEC) != 0) {
+            *error = std::string("pipe: ") + std::strerror(errno);
+            return false;
+        }
+        const pid_t pid = fork();
+        if (pid < 0) {
+            *error = std::string("fork: ") + std::strerror(errno);
+            close(report[0]);
+            close(report[1]);
+            return false;
+        }
+        if (pid == 0) {
+            close(report[0]);
+            setsid(); // own process group, so stop can signal the whole tree
+            sigset_t none;
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            std::vector<char *> argv;
+            for (const auto &arg : command)
+                argv.push_back(const_cast<char *>(arg.c_str()));
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            const int code = errno;
+            [[maybe_unused]] ssize_t n = write(report[1], &code, sizeof code);
+            _exit(127);
+        }
+        close(report[1]);
+        int childErrno = 0;
+        ssize_t n;
+        do {
+            n = read(report[0], &childErrno, sizeof childErrno);
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n == static_cast<ssize_t>(sizeof childErrno)) {
+            waitpid(pid, nullptr, 0);
+            *error = command[0] + ": " + std::strerror(childErrno);
+            log("cell %d: cannot start %s", cellId, error->c_str());
+            return false;
+        }
+        cell->pid = pid;
+        log("cell %d: started pid %d (%s)", cellId, pid, command[0].c_str());
+        return true;
+    }
+
+    void requestStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId)) {
+            if (stopBuiltin(*cell))
+                return;
+            scanProcesses();
+            signalCellTree(indexOf(*cell), SIGTERM);
+            log("cell %d: stopping process tree of %d", cellId, cell->pid);
+        }
+    }
+
+    void forceStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId)) {
+            if (stopBuiltin(*cell))
+                return;
+            scanProcesses();
+            signalCellTree(indexOf(*cell), SIGKILL);
+            log("cell %d: forced kill", cellId);
+        }
+    }
+};
+
+X11Backend backend;
+std::unique_ptr<ww::Supervisor> supervisor;
+
+bool stopBuiltin(Cell &cell)
+{
+    if (!cell.clock && !cell.ticker)
+        return false;
+    cell.clock = false;
+    cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+    cell.builtinStopped = true;
+    wall.dirty = true;
+    return true;
+}
+
+// News feeds. http(s) is fetched by curl in a child process (no TLS or HTTP
+// code in WonderWall), its output read through a pipe without blocking;
+// file:// is read directly. Results go to the cell's TickerSource if the cell
+// still shows that ticker.
+struct Fetch {
+    std::weak_ptr<ww::ui::TickerSource> source;
+    std::string url;
+    pid_t pid = 0;
+    int fd = -1;          // curl's stdout, -1 once read to the end
+    std::string body;
+    bool exited = false;
+    int status = 0;
+};
+std::vector<Fetch> fetches;
+constexpr std::size_t kMaxFeedBytes = 8u << 20;
+
+// The ticker's clock: seconds since WonderWall started (steady).
+double wallSeconds()
+{
+    static const auto start = Clock::now();
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+std::string curlProblem(int status)
+{
+    if (!WIFEXITED(status))
+        return "curl was stopped";
+    switch (WEXITSTATUS(status)) {
+    case 6: return "cannot find the server";
+    case 7: return "cannot connect to the server";
+    case 22: return "the server answered with an error";
+    case 28: return "timed out";
+    case 35: case 60: return "secure connection failed";
+    case 127: return "curl is not installed";
+    default: return "curl failed (" + std::to_string(WEXITSTATUS(status)) + ")";
+    }
+}
+
+void finishFetch(Fetch &f)
+{
+    auto source = f.source.lock();
+    if (!source)
+        return;
+    const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
+    source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
+    log("feed %s: %s", f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+    wall.dirty = true;
+}
+
+void startFetches()
+{
+    const double now = wallSeconds();
+    for (Cell &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        for (const std::string &url : cell.ticker->due(now)) {
+            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+                ww::NativeFileSystem fs;
+                std::string body, error;
+                const bool ok = fs.read(path, &body, &error);
+                cell.ticker->deliver(url, ok, body, error, now);
+                wall.dirty = true;
+                continue;
+            }
+            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+                cell.ticker->deliver(url, false, "", "not a web address", now);
+                continue;
+            }
+            int out[2];
+            if (pipe2(out, O_CLOEXEC) != 0) {
+                cell.ticker->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
+                continue;
+            }
+            const pid_t pid = fork();
+            if (pid == 0) {
+                dup2(out[1], STDOUT_FILENO);
+                const int null = open("/dev/null", O_WRONLY);
+                if (null >= 0)
+                    dup2(null, STDERR_FILENO);
+                sigset_t none;
+                sigemptyset(&none);
+                sigprocmask(SIG_SETMASK, &none, nullptr);
+                execlp("curl", "curl", "-fsSL", "--max-time", "20", "--max-filesize", "8388608", "--", url.c_str(),
+                       static_cast<char *>(nullptr));
+                _exit(127);
+            }
+            close(out[1]);
+            if (pid < 0) {
+                close(out[0]);
+                cell.ticker->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
+                continue;
+            }
+            fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+            Fetch f;
+            f.source = cell.ticker;
+            f.url = url;
+            f.pid = pid;
+            f.fd = out[0];
+            fetches.push_back(std::move(f));
+        }
+    }
+}
+
+// Reads what curl wrote so far; a fetch is done when its output has ended
+// and curl has exited.
+void readFetches()
+{
+    char chunk[65536];
+    for (Fetch &f : fetches) {
+        while (f.fd >= 0) {
+            const ssize_t n = read(f.fd, chunk, sizeof chunk);
+            if (n > 0 && f.body.size() < kMaxFeedBytes) {
+                f.body.append(chunk, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EINTR))
+                break;
+            if (n > 0)
+                continue; // over the limit: read on to the end, keep nothing more
+            close(f.fd);
+            f.fd = -1;
+        }
+    }
+    for (auto it = fetches.begin(); it != fetches.end();) {
+        if (it->fd < 0 && it->exited) {
+            finishFetch(*it);
+            it = fetches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool fetchExited(pid_t pid, int status)
+{
+    for (Fetch &f : fetches) {
+        if (f.pid == pid) {
+            f.exited = true;
+            f.status = status;
+            return true;
+        }
+    }
+    return false;
+}
+
+void reapChildren()
+{
+    for (auto &cell : cells) {
+        if (cell.builtinStopped) {
+            cell.builtinStopped = false;
+            log("cell %d: built-in app stopped", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+    int status = 0;
+    pid_t pid;
+    // As child subreaper we also reap orphaned grandchildren here.
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        if (fetchExited(pid, status))
+            continue;
+        for (auto &cell : cells) {
+            if (cell.pid <= 0 || cell.pid != pid)
+                continue;
+            // Leader is gone; take the rest of the cell's tree with it so a
+            // restart never runs next to leftovers of the previous instance.
+            signalCellTree(indexOf(cell), SIGKILL);
+            log("cell %d: process %d exited (status %d)", cell.id, pid,
+                WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status));
+            cell.pid = 0;
+            cell.tiled = None;
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+}
+
+// Notices `wonderwall config ...` over SSH (or an editor) changing the files.
+ww::ChangeWatch fileWatch;
+ww::ChangeWatch logoWatch; // a new logo.png is shown without restarting the apps
+void reloadLogo();
+
+bool handleCommand(const std::string &line);
+
+// The inbox: `wonderwall --profile P --send "stoy on"` (also over SSH, with
+// no access to the X server) leaves lines in P.commands. Taking the file by
+// renaming it means a line written meanwhile goes to a new file.
+void readInbox()
+{
+    const std::string inbox = profilePathForSave + ".commands", taken = inbox + ".taken";
+    if (std::rename(inbox.c_str(), taken.c_str()) != 0)
+        return; // nothing queued
+    ww::NativeFileSystem fs;
+    std::string text, error;
+    fs.read(taken, &text, &error);
+    std::remove(taken.c_str());
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        log("control (from %s): %s", inbox.c_str(), line.c_str());
+        if (!handleCommand(line)) {
+            keepRunning = false;
+            return;
+        }
+    }
+}
+
+void runTimers()
+{
+    const auto now = Clock::now();
+    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
+    if (now >= nextStoy) { // the moving looks: static about 15 frames a second, the crawl 25
+        static unsigned tick = 0;
+        const bool staticFrame = ++tick % 5 < 3; // 3 of every 5 ticks of 40 ms
+        bool any = false;
+        const auto step = [&](Mask &m) {
+            if (m.look == ww::image::StoyStyle::Crawl) {
+                crawlFrameFor(m);
+                drawMask(m);
+                any = true;
+            } else if (m.look == ww::image::StoyStyle::Static && staticFrame) {
+                any = true;
+            }
+        };
+        for (Mask &m : cellMasks)
+            step(m);
+        if (stoyOn)
+            step(screenMask);
+        if (any && staticFrame)
+            drawStoy(true);
+        nextStoy = now + std::chrono::milliseconds(40);
+    }
+    if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
+        drawWall();
+    if (now >= nextFrame) {
+        tickersMoving = drawTickers();
+        nextFrame = now + std::chrono::milliseconds(33);
+    }
+    if (now >= nextScan) {
+        scanProcesses();
+        nextScan = now + std::chrono::milliseconds(250);
+    }
+    if (now >= nextWatch) {
+        nextWatch = now + std::chrono::seconds(1);
+        readInbox();
+        startFetches();
+        ww::NativeFileSystem fs;
+        if (logoWatch.changed(fs))
+            reloadLogo();
+        if (fileWatch.changed(fs)) {
+            if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
+            } else {
+                // The same as after Save in Admin View: stop every cell and
+                // start WonderWall again with the new files.
+                log("profile or catalog changed on disk; restarting with it");
+                restartAfterShutdown = true;
+                keepRunning = false;
+            }
+        }
+    }
+    supervisor->tick(now);
+}
+
+void writeStatus()
+{
+    if (controlPath.empty())
+        return;
+    const std::string path = controlPath + ".status";
+    const std::string tmp = path + ".tmp";
+    FILE *file = std::fopen(tmp.c_str(), "w");
+    if (!file)
+        return;
+    const std::string problem = quoteFree(profileProblem);
+    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
+                 problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
+    std::fprintf(file, "%s\n", settingsLine.c_str());
+    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::string scrambled;
+    for (const auto &cell : profile.layout.cells())
+        if (!cell.scramble.empty())
+            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
+    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
+    std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
+    if (admin.open && admin.view) {
+        // Geometry of the Admin View controls, for automated tests and support.
+        for (const auto &b : admin.view->buttons())
+            std::fprintf(file, "button %s %d %d %d %d enabled=%d\n", b.id.c_str(), b.rect.x, b.rect.y,
+                         b.rect.width, b.rect.height, b.enabled ? 1 : 0);
+        for (const auto &c : admin.view->profile().layout.cells()) {
+            const ww::Rect r = admin.view->previewCellRect(c.id);
+            std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x, r.y, r.width, r.height);
+        }
+        std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
+    }
+    for (const auto &cell : cells) {
+        char extra[64];
+        std::snprintf(extra, sizeof extra, " pid=%d window=0x%lx", cell.pid, cell.tiled);
+        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+    }
+    for (const auto &cell : cells) {
+        if (cell.ticker)
+            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
+                         quoteFree(cell.ticker->status()).c_str());
+    }
+    std::fclose(file);
+    std::rename(tmp.c_str(), path.c_str()); // atomic replace
+}
+
+bool handleCommand(const std::string &line)
+{
+    const ww::Command command = ww::parseCommand(line);
+    switch (command.kind) {
+    case ww::Command::Kind::Invalid:
+        log("control: %s", command.error.c_str());
+        return true;
+    case ww::Command::Kind::Quit:
+        return false;
+    case ww::Command::Kind::Stoy:
+        if (!command.style.empty())
+            ww::image::parseStoyStyle(command.style, &stoyStyle);
+        setStoy(command.toggle == ww::Command::Toggle::On ||
+                (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
+        return true;
+    case ww::Command::Kind::Report:
+        writeStatus();
+        return true;
+    default: {
+        std::string error;
+        if (!supervisor->apply(command, Clock::now(), &error))
+            log("control: %s", error.c_str());
+        return true;
+    }
+    }
+}
+
+bool readControl(std::string *buffer)
+{
+    char chunk[512];
+    ssize_t n;
+    bool keepRunning = true;
+    while ((n = read(controlFd, chunk, sizeof chunk)) > 0) {
+        buffer->append(chunk, static_cast<size_t>(n));
+        if (buffer->size() > 4096) // control lines are tiny; drop garbage
+            buffer->clear();
+    }
+    size_t newline;
+    while ((newline = buffer->find('\n')) != std::string::npos) {
+        keepRunning = handleCommand(buffer->substr(0, newline)) && keepRunning;
+        buffer->erase(0, newline + 1);
+    }
+    return keepRunning;
+}
+
+void grabKey(KeySym sym)
+{
+    const KeyCode code = XKeysymToKeycode(dpy, sym);
+    // Grab with and without NumLock/CapsLock so the hotkey always works.
+    const unsigned modifiers[] = {0u, Mod2Mask, LockMask, Mod2Mask | LockMask};
+    for (unsigned mods : modifiers)
+        XGrabKey(dpy, code, mods, root, True, GrabModeAsync, GrabModeAsync);
+}
+
+bool isFullscreenRequest(const XClientMessageEvent &event)
+{
+    return event.message_type == aNetWmState &&
+           (static_cast<Atom>(event.data.l[1]) == aNetWmStateFullscreen ||
+            static_cast<Atom>(event.data.l[2]) == aNetWmStateFullscreen);
+}
+
+// ---- Admin View ----------------------------------------------------------
+// The logic is ww::AdminView (core). Here: an override-redirect window on top
+// of everything, painted from its DisplayList with core X fonts, and input.
+
+
+unsigned long pixelFor(ww::ui::Color c)
+{
+    Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy));
+    if (visual->c_class == TrueColor) {
+        const auto channel = [](unsigned long mask, unsigned value) {
+            if (!mask)
+                return 0UL;
+            const int shift = __builtin_ctzl(mask);
+            const unsigned long max = mask >> shift;
+            return ((value * max + 127) / 255) << shift;
+        };
+        return channel(visual->red_mask, c.r) | channel(visual->green_mask, c.g) |
+               channel(visual->blue_mask, c.b);
+    }
+    XColor color{};
+    color.red = static_cast<unsigned short>(c.r * 257);
+    color.green = static_cast<unsigned short>(c.g * 257);
+    color.blue = static_cast<unsigned short>(c.b * 257);
+    XAllocColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)), &color);
+    return color.pixel;
+}
+
+void initAdmin()
+{
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    attrs.background_pixel = pixelFor(ww::ui::colors::background);
+    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                       KeyPressMask;
+    admin.window = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW),
+                                 static_cast<unsigned>(screenH), 0, CopyFromParent, InputOutput,
+                                 CopyFromParent, CWOverrideRedirect | CWBackPixel | CWEventMask,
+                                 &attrs);
+    XStoreName(dpy, admin.window, "WonderWall Admin View");
+    admin.buffer = XCreatePixmap(dpy, admin.window, static_cast<unsigned>(screenW),
+                                 static_cast<unsigned>(screenH),
+                                 static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))));
+    admin.gc = XCreateGC(dpy, admin.window, 0, nullptr);
+    // Core X fonts ship with the X server (xfonts-base): no font library.
+    // Prefer the Unicode build of the fixed font; fall back to Latin-1.
+    static const struct { const char *name; bool unicode; } fonts[] = {
+        {"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso10646-1", true},
+        {"-misc-fixed-medium-r-normal--13-*-*-*-c-80-iso10646-1", true},
+        {"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso8859-1", false},
+        {"-misc-fixed-medium-r-semicondensed--13-*-*-*-c-60-iso8859-1", false},
+        {"9x15", false},
+        {"fixed", false},
+    };
+    for (const auto &candidate : fonts) {
+        if ((admin.font = XLoadQueryFont(dpy, candidate.name))) {
+            admin.unicodeFont = candidate.unicode;
+            log("Admin View font: %s", candidate.name);
+            break;
+        }
+    }
+    if (admin.font) {
+        XSetFont(dpy, admin.gc, admin.font->fid);
+        admin.metrics.charWidth = admin.font->max_bounds.width;
+        admin.metrics.lineHeight = admin.font->ascent + admin.font->descent;
+        admin.ascent = admin.font->ascent;
+    }
+    admin.metrics.lineHeight += 2;
+}
+
+std::vector<char32_t> decodeUtf8(const std::string &text)
+{
+    std::vector<char32_t> out;
+    for (std::size_t i = 0; i < text.size();) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        int extra = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : (b & 0xF8) == 0xF0 ? 3 : -1;
+        if (extra < 0 || i + static_cast<std::size_t>(extra) >= text.size() + (extra == 0 ? 1 : 0)) {
+            out.push_back(U'?');
+            ++i;
+            continue;
+        }
+        char32_t cp = extra == 0 ? b : b & (0x3F >> extra);
+        for (int k = 1; k <= extra; ++k)
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + static_cast<std::size_t>(k)]) & 0x3F);
+        out.push_back(cp);
+        i += static_cast<std::size_t>(extra) + 1;
+    }
+    return out;
+}
+
+// Bigger text (the news app): the nearest core X font to a pixel size.
+// Scalable monospace fonts give the exact size when the server has them
+// (fonts-dejavu-core, xfonts-scalable); otherwise the largest fixed bitmap
+// font that fits.
+struct SizedFont {
+    XFontStruct *font = nullptr;
+    bool unicode = false;
+};
+
+SizedFont fontFor(int size)
+{
+    if (size <= 0 || !admin.font)
+        return {admin.font, admin.unicodeFont};
+    static std::map<int, SizedFont> cache;
+    if (auto it = cache.find(size); it != cache.end())
+        return it->second;
+    static const struct { const char *pattern; bool unicode; bool exact; } candidates[] = {
+        {"-misc-fixed-medium-r-normal--%d-*-*-*-c-*-iso10646-1", true, true},
+        {"-*-dejavu sans mono-medium-r-normal--%d-*-*-*-m-*-iso10646-1", true, true},
+        {"-*-liberation mono-regular-r-normal--%d-*-*-*-m-*-iso10646-1", true, true},
+        {"-*-courier*-medium-r-normal--%d-*-*-*-m-*-iso8859-1", false, true},
+        {"-sony-fixed-medium-r-normal--%d-*-*-*-c-*-iso8859-1", false, false},
+        {"-misc-fixed-medium-r-normal--%d-*-*-*-c-*-iso10646-1", true, false},
+    };
+    SizedFont best{admin.font, admin.unicodeFont};
+    bool found = false;
+    for (const auto &c : candidates) {
+        static const int bitmapSizes[] = {24, 20, 18, 15, 14, 13};
+        for (int px : c.exact ? std::vector<int>{size} : std::vector<int>(std::begin(bitmapSizes), std::end(bitmapSizes))) {
+            if (px > size)
+                continue;
+            char name[160];
+            std::snprintf(name, sizeof name, c.pattern, px);
+            if (XFontStruct *font = XLoadQueryFont(dpy, name)) {
+                best = {font, c.unicode};
+                found = true;
+                log("font for %dpx text: %s", size, name);
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    cache[size] = best;
+    return best;
+}
+
+ww::ui::FontMetrics x11Measure(int size)
+{
+    if (size <= 0)
+        return admin.metrics;
+    const SizedFont f = fontFor(size);
+    if (!f.font)
+        return admin.metrics;
+    return {f.font->max_bounds.width, f.font->ascent + f.font->descent};
+}
+
+// Paints a core DisplayList into a drawable with core X calls.
+void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
+{
+    for (const auto &cmd : list.commands()) {
+        XSetForeground(dpy, gc, pixelFor(cmd.color));
+        const auto &r = cmd.rect;
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill:
+            XFillRectangle(dpy, target, gc, r.x, r.y, static_cast<unsigned>(std::max(0, r.width)),
+                           static_cast<unsigned>(std::max(0, r.height)));
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            for (int i = 0; i < cmd.thickness && r.width - 2 * i > 1 && r.height - 2 * i > 1; ++i)
+                XDrawRectangle(dpy, target, gc, r.x + i, r.y + i,
+                               static_cast<unsigned>(r.width - 1 - 2 * i),
+                               static_cast<unsigned>(r.height - 1 - 2 * i));
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            const auto codePoints = decodeUtf8(cmd.text);
+            const SizedFont f = fontFor(cmd.size);
+            const int ascent = f.font ? f.font->ascent : admin.ascent;
+            if (f.font)
+                XSetFont(dpy, gc, f.font->fid);
+            if (f.unicode) {
+                std::vector<XChar2b> text;
+                for (char32_t cp : codePoints) {
+                    const auto c = cp > 0xFFFF ? char32_t('?') : cp;
+                    text.push_back({static_cast<unsigned char>(c >> 8), static_cast<unsigned char>(c & 0xFF)});
+                }
+                XDrawString16(dpy, target, gc, r.x, r.y + ascent + 1, text.data(),
+                              static_cast<int>(text.size()));
+            } else {
+                std::string latin1;
+                for (char32_t cp : codePoints)
+                    latin1.push_back(cp < 0x100 ? static_cast<char>(cp) : '?'); // æøå are Latin-1
+                XDrawString(dpy, target, gc, r.x, r.y + ascent + 1, latin1.data(),
+                            static_cast<int>(latin1.size()));
+            }
+            break;
+        }
+        case ww::ui::DrawCommand::Kind::Clip:
+            if (r.width > 0 && r.height > 0) {
+                XRectangle clip{static_cast<short>(r.x), static_cast<short>(r.y), static_cast<unsigned short>(r.width),
+                                static_cast<unsigned short>(r.height)};
+                XSetClipRectangles(dpy, gc, 0, 0, &clip, 1, Unsorted);
+            } else {
+                XSetClipMask(dpy, gc, None);
+            }
+            break;
+        }
+    }
+    XSetClipMask(dpy, gc, None);
+}
+
+void drawAdmin()
+{
+    if (!admin.open || !admin.view)
+        return;
+    ww::ui::DisplayList list;
+    admin.view->render(&list, [](int id) {
+        const ww::CellStatus *status = supervisor->find(id);
+        if (!status)
+            return std::string();
+        std::string text = ww::stateName(status->state);
+        if (status->state != ww::CellState::Running && !status->lastError.empty())
+            text += ": " + status->lastError;
+        return text;
+    });
+    paintList(list, admin.buffer, admin.gc);
+    XCopyArea(dpy, admin.buffer, admin.window, admin.gc, 0, 0, static_cast<unsigned>(screenW),
+              static_cast<unsigned>(screenH), 0, 0);
+}
+
+// A B,G,R,255 image as a pixmap. TrueColor 24/32-bit screens (every
+// current one) take it in one XPutImage; anything else is drawn in runs.
+Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc)
+{
+    const int screen = DefaultScreen(dpy);
+    Visual *visual = DefaultVisual(dpy, screen);
+    const int depth = DefaultDepth(dpy, screen);
+    const Pixmap pixmap = XCreatePixmap(dpy, root, static_cast<unsigned>(w), static_cast<unsigned>(h),
+                                        static_cast<unsigned>(depth));
+    if (visual->c_class == TrueColor && depth >= 24 && visual->red_mask == 0xff0000 &&
+        visual->green_mask == 0xff00 && visual->blue_mask == 0xff) {
+        auto *data = static_cast<char *>(std::malloc(bgra.size()));
+        if (data) {
+            std::memcpy(data, bgra.data(), bgra.size());
+            XImage *image = XCreateImage(dpy, visual, static_cast<unsigned>(depth), ZPixmap, 0, data,
+                                         static_cast<unsigned>(w), static_cast<unsigned>(h), 32, w * 4);
+            if (image && image->bits_per_pixel == 32) {
+                image->byte_order = LSBFirst; // our bytes are B,G,R,X; Xlib swaps for the server
+                XPutImage(dpy, pixmap, gc, image, 0, 0, 0, 0, static_cast<unsigned>(w), static_cast<unsigned>(h));
+                XDestroyImage(image); // frees data
+                return pixmap;
+            }
+            if (image)
+                XDestroyImage(image);
+            else
+                std::free(data);
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        int x = 0;
+        while (x < w) {
+            const std::uint8_t *p = bgra.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4;
+            int run = 1;
+            while (x + run < w && std::memcmp(p, p + run * 4, 3) == 0)
+                ++run;
+            XSetForeground(dpy, gc, pixelFor({p[2], p[1], p[0]}));
+            XFillRectangle(dpy, pixmap, gc, x, y, static_cast<unsigned>(run), 1);
+            x += run;
+        }
+    }
+    return pixmap;
+}
+
+// v4: the text is painted once into a column (with the sized core fonts), then
+// every frame of every crawl is made from it.
+void loadCrawlText()
+{
+    const std::string logo = logoPathFor(profilePathForSave);
+    const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(ww::image::StoyStyle::Crawl);
+    std::string text, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(file, &text, &error))
+        log("scramble v4: cannot read %s (%s), showing the built-in text", file.c_str(), error.c_str());
+    int w = 0, h = 0;
+    const ww::ui::DisplayList list = ww::image::crawlColumn(ww::image::crawlLines(text), 48, x11Measure, &w, &h);
+    const int screen = DefaultScreen(dpy);
+    const Pixmap column = XCreatePixmap(dpy, root, static_cast<unsigned>(w), static_cast<unsigned>(h),
+                                        static_cast<unsigned>(DefaultDepth(dpy, screen)));
+    GC gc = XCreateGC(dpy, column, 0, nullptr);
+    paintList(list, column, gc);
+    std::vector<std::uint8_t> bgra(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
+    if (XImage *image = XGetImage(dpy, column, 0, 0, static_cast<unsigned>(w), static_cast<unsigned>(h), AllPlanes, ZPixmap)) {
+        const unsigned long mask = DefaultVisual(dpy, screen)->green_mask;
+        const int shift = mask ? __builtin_ctzl(mask) : 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                bgra[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4 + 1] =
+                    static_cast<std::uint8_t>(((XGetPixel(image, x, y) & mask) >> shift) & 0xff);
+        XDestroyImage(image);
+    }
+    XFreeGC(dpy, gc);
+    XFreePixmap(dpy, column);
+    crawlText = ww::image::grayFromBgra(bgra.data(), w, h, w * 4);
+    crawlStart = Clock::now();
+}
+
+std::string logoPathFor(const std::string &profilePath)
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+}
+
+void loadLogo(const std::string &path);
+
+void reloadLogo()
+{
+    for (auto &entry : wall.scaled)
+        if (entry.second.first != None)
+            XFreePixmap(dpy, entry.second.first);
+    wall.scaled.clear();
+    wall.logo = {};
+    loadLogo(logoPathFor(profilePathForSave));
+    log("logo %s", wall.logo.width > 0 ? "changed" : "removed");
+    wall.dirty = true;
+}
+
+void loadLogo(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return; // no logo: empty cells say so in text
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!ww::image::decodePng(data, &wall.logo, &error)) {
+        log("logo %s: %s", path.c_str(), error.c_str());
+        wall.logo = {};
+        return;
+    }
+    log("logo %s: %dx%d", path.c_str(), wall.logo.width, wall.logo.height);
+}
+
+void initWall(const std::string &profilePath)
+{
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    attrs.background_pixel = pixelFor(ww::ui::colors::background);
+    attrs.event_mask = ExposureMask;
+    wall.window = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
+                                CopyFromParent, InputOutput, CopyFromParent,
+                                CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+    XStoreName(dpy, wall.window, "WonderWall wall");
+    wall.buffer = XCreatePixmap(dpy, wall.window, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH),
+                                static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))));
+    wall.gc = XCreateGC(dpy, wall.window, 0, nullptr);
+    if (admin.font)
+        XSetFont(dpy, wall.gc, admin.font->fid);
+    loadLogo(logoPathFor(profilePath));
+    XMapWindow(dpy, wall.window);
+    XLowerWindow(dpy, wall.window);
+    wall.dirty = true;
+}
+
+void drawWall()
+{
+    if (wall.window == None)
+        return;
+    wall.dirty = false;
+    const std::time_t now = std::time(nullptr);
+    wall.shown = now;
+    const ww::Rect screen{0, 0, screenW, screenH};
+    ww::ui::DisplayList list;
+    list.fill(screen, profile.layout.borders() ? ww::ui::colors::divider : ww::ui::colors::background);
+    const auto rects = profile.layout.cellRects(screen);
+    if (profile.layout.borders()) // the gaps between the cells are the borders
+        for (const ww::Rect &r : rects)
+            list.fill(r, ww::ui::colors::background);
+    const auto &layoutCells = profile.layout.cells();
+    std::vector<ww::Rect> logoCells;
+    for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->clock)
+            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+                                ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->ticker)
+            ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
+                                 x11Measure);
+        else if (!profile.appForCell(layoutCells[i].id))
+            logoCells.push_back(rects[i]);
+    }
+    paintList(list, wall.buffer, wall.gc);
+    if (wall.logo.width > 0) {
+        for (const ww::Rect &r : logoCells) {
+            const auto key = std::make_pair(r.width, r.height);
+            auto it = wall.scaled.find(key);
+            if (it == wall.scaled.end()) {
+                const ww::image::Rgba small = ww::image::scaleToFit(wall.logo, r.width * 6 / 10, r.height * 6 / 10);
+                Pixmap pm = None;
+                if (small.width > 0)
+                    pm = pixmapFromBgra(ww::image::toBgra(small, ww::ui::colors::background), small.width, small.height,
+                                        wall.gc);
+                it = wall.scaled.emplace(key, std::make_pair(pm, std::make_pair(small.width, small.height))).first;
+            }
+            const auto &[pm, size] = it->second;
+            if (pm != None)
+                XCopyArea(dpy, pm, wall.buffer, wall.gc, 0, 0, static_cast<unsigned>(size.first),
+                          static_cast<unsigned>(size.second), r.x + (r.width - size.first) / 2,
+                          r.y + (r.height - size.second) / 2);
+        }
+    }
+    XCopyArea(dpy, wall.buffer, wall.window, wall.gc, 0, 0, static_cast<unsigned>(screenW),
+              static_cast<unsigned>(screenH), 0, 0);
+}
+
+// News cells move (a ticker scrolls, a carousel slides): about 30 times a
+// second only those cells are drawn again and copied to the screen. Returns
+// whether any cell is moving, so the main loop wakes up often enough.
+bool drawTickers()
+{
+    if (wall.window == None)
+        return false;
+    static std::map<int, bool> moving; // cell id -> moved in the last frame
+    const ww::Rect screen{0, 0, screenW, screenH};
+    const auto rects = profile.layout.cellRects(screen);
+    const auto &layoutCells = profile.layout.cells();
+    const double now = wallSeconds();
+    bool any = false;
+    for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (!cell || !cell->ticker)
+            continue;
+        const ww::Rect &r = rects[i];
+        const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
+        bool &was = moving[cell->id];
+        if (!animating && !was)
+            continue;
+        was = animating; // one more frame after the slide, so it ends in place
+        any = any || animating;
+        ww::ui::DisplayList list;
+        ww::ui::renderTicker(&list, r, cell->ticker->items(), cell->ticker->status(), now, x11Measure);
+        paintList(list, wall.buffer, wall.gc);
+        XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                  static_cast<unsigned>(r.height), r.x, r.y);
+    }
+    return any;
+}
+
+void initStoy()
+{
+    XSetWindowAttributes maskAttrs{};
+    maskAttrs.override_redirect = True;
+    maskAttrs.background_pixel = pixelFor({128, 128, 128});
+    maskAttrs.event_mask = ExposureMask;
+    stoyMask = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
+                             CopyFromParent, InputOutput, CopyFromParent,
+                             CWOverrideRedirect | CWBackPixel | CWEventMask, &maskAttrs);
+    XStoreName(dpy, stoyMask, "WonderWall scramble");
+    stoyGc = XCreateGC(dpy, stoyMask, 0, nullptr);
+    for (std::uint32_t seed = 1; seed <= 6; ++seed)
+        stoyTiles.push_back(pixmapFromBgra(ww::image::noiseTile(256, seed * 2654435761u, 2), 256, 256, stoyGc));
+    XSetFillStyle(dpy, stoyGc, FillTiled);
+}
+
+void openAdmin(const char *why)
+{
+    if (admin.open)
+        return;
+    setStoy(false);
+    // Start from the profile as it is now; the catalog is the app allowlist.
+    admin.view = std::make_unique<ww::AdminView>(profile, loadedSettings,
+                                                 ww::Rect{0, 0, screenW, screenH}, admin.metrics);
+    admin.open = true;
+    XMapRaised(dpy, admin.window);
+    XGrabKeyboard(dpy, admin.window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+    log("Admin View opened (%s)", why);
+    drawAdmin();
+}
+
+void closeAdmin()
+{
+    admin.open = false;
+    XUngrabKeyboard(dpy, CurrentTime);
+    XUnmapWindow(dpy, admin.window);
+    log("Admin View closed");
+}
+
+void applyAdminAction(const ww::AdminView::Action &action)
+{
+    using Kind = ww::AdminView::Action::Kind;
+    switch (action.kind) {
+    case Kind::Save: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveProfile(fs, profilePathForSave, action.profile, &error);
+        admin.view->onSaved(ok, error);
+        if (ok) {
+            // Simplest robust way to apply a new layout: stop every cell,
+            // then start WonderWall again with the saved profile.
+            log("profile saved; restarting with the new layout");
+            restartAfterShutdown = true;
+            keepRunning = false;
+        } else {
+            log("profile save failed: %s", error.c_str());
+        }
+        break;
+    }
+    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
+    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::Close: closeAdmin(); break;
+    case Kind::Nothing: break;
+    }
+}
+
+ww::ui::Key adminKey(KeySym sym)
+{
+    switch (sym) {
+    case XK_Left: return ww::ui::Key::Left;
+    case XK_Right: return ww::ui::Key::Right;
+    case XK_Up: return ww::ui::Key::Up;
+    case XK_Down: return ww::ui::Key::Down;
+    case XK_Return: case XK_KP_Enter: return ww::ui::Key::Enter;
+    case XK_Escape: return ww::ui::Key::Escape;
+    case XK_F10: return ww::ui::Key::F10;
+    case XK_Tab: return ww::ui::Key::Tab;
+    default: return ww::ui::Key::Unknown;
+    }
+}
+
+// Returns true if the event belonged to Admin View.
+bool handleAdminEvent(const XEvent &event)
+{
+    if (!admin.open)
+        return false;
+    ww::ui::InputEvent input;
+    switch (event.type) {
+    case Expose:
+        if (event.xexpose.window != admin.window)
+            return false;
+        if (event.xexpose.count == 0)
+            drawAdmin();
+        return true;
+    case ButtonPress:
+    case ButtonRelease:
+        if (event.xbutton.window != admin.window)
+            return false;
+        if (event.xbutton.button != Button1)
+            return true;
+        input.kind = event.type == ButtonPress ? ww::ui::InputEvent::Kind::MouseDown
+                                               : ww::ui::InputEvent::Kind::MouseUp;
+        input.x = event.xbutton.x;
+        input.y = event.xbutton.y;
+        break;
+    case MotionNotify:
+        if (event.xmotion.window != admin.window)
+            return false;
+        {   // grid lines that can be dragged show a resize pointer
+            static ::Cursor shapes[3] = {None, None, None};
+            static int shown = -1;
+            const int want = static_cast<int>(admin.view->cursorAt(event.xmotion.x, event.xmotion.y));
+            if (want != shown) {
+                static const unsigned glyphs[3] = {XC_left_ptr, XC_sb_h_double_arrow, XC_sb_v_double_arrow};
+                if (shapes[want] == None)
+                    shapes[want] = XCreateFontCursor(dpy, glyphs[want]);
+                XDefineCursor(dpy, admin.window, shapes[want]);
+                shown = want;
+            }
+        }
+        input.kind = ww::ui::InputEvent::Kind::MouseMove;
+        input.x = event.xmotion.x;
+        input.y = event.xmotion.y;
+        break;
+    case KeyPress:
+        input.kind = ww::ui::InputEvent::Kind::KeyDown;
+        input.key = adminKey(XLookupKeysym(const_cast<XKeyEvent *>(&event.xkey), 0));
+        if (input.key == ww::ui::Key::Unknown)
+            return true;
+        break;
+    default:
+        return false;
+    }
+    applyAdminAction(admin.view->handle(input));
+    drawAdmin();
+    return true;
+}
+
+void handleEvent(XEvent &event)
+{
+    if (handleAdminEvent(event))
+        return;
+    switch (event.type) {
+    case MapRequest:
+        if (!clients.count(event.xmaprequest.window))
+            manage(event.xmaprequest.window);
+        else
+            XMapWindow(dpy, event.xmaprequest.window);
+        break;
+    case ConfigureRequest: {
+        const auto &req = event.xconfigurerequest;
+        const auto it = clients.find(req.window);
+        if (it != clients.end()) {
+            // Managed windows never choose their own geometry.
+            applyGeometry(it->second);
+        } else {
+            XWindowChanges changes{};
+            changes.x = req.x;
+            changes.y = req.y;
+            changes.width = req.width;
+            changes.height = req.height;
+            changes.border_width = req.border_width;
+            changes.sibling = req.above;
+            changes.stack_mode = req.detail;
+            XConfigureWindow(dpy, req.window, static_cast<unsigned>(req.value_mask), &changes);
+        }
+        break;
+    }
+    case ConfigureNotify:
+        // Something changed its stacking (e.g. an override-redirect popup
+        // raising itself): the masks must stay on top, Admin View above the
+        // cell masks.
+        if ((stoyOn || !cellMasks.empty()) && event.xconfigure.event == root && !isOurMask(event.xconfigure.window) &&
+            event.xconfigure.window != admin.window) {
+            raiseStoy();
+            if (admin.open && !stoyOn)
+                XRaiseWindow(dpy, admin.window);
+        }
+        break;
+    case Expose:
+        if (event.xexpose.count == 0 && event.xexpose.window == wall.window)
+            drawWall();
+        else if (event.xexpose.count == 0 && isOurMask(event.xexpose.window))
+            drawStoy();
+        break;
+    case MapNotify:
+        if (event.xmap.window != wall.window)
+            XLowerWindow(dpy, wall.window); // the wall stays under every app
+        raiseStoy();
+        if (admin.open)
+            XRaiseWindow(dpy, admin.window); // Admin View stays on top of new windows
+        break;
+    case UnmapNotify:
+        if (event.xunmap.event == root || clients.count(event.xunmap.window))
+            unmanage(event.xunmap.window);
+        break;
+    case DestroyNotify:
+        unmanage(event.xdestroywindow.window);
+        break;
+    case ClientMessage:
+        if (isFullscreenRequest(event.xclient)) {
+            const auto it = clients.find(event.xclient.window);
+            if (it != clients.end())
+                applyGeometry(it->second); // contain fullscreen inside the cell
+        }
+        break;
+    case ButtonPress:
+        focus(event.xbutton.window);
+        if (!clients[event.xbutton.window].tiled)
+            XRaiseWindow(dpy, event.xbutton.window);
+        raiseStoy();
+        XAllowEvents(dpy, ReplayPointer, CurrentTime);
+        break;
+    case KeyPress: {
+        const KeySym sym = XLookupKeysym(&event.xkey, 0);
+        if (sym == XK_F10) {
+            // Recovery path: always reachable, even with STOY on.
+            openAdmin("F10");
+        } else if (sym == XK_F9) {
+            setStoy(!stoyOn); // the whole screen, whatever the cells are set to
+        } else if (stoyOn) { // the keyboard is WonderWall's now: 0 .. 4 pick the look
+            int n = -1;
+            if (sym >= XK_0 && sym <= XK_9)
+                n = static_cast<int>(sym - XK_0);
+            else if (const KeySym pad = XLookupKeysym(&event.xkey, 1); pad >= XK_KP_0 && pad <= XK_KP_9)
+                n = static_cast<int>(pad - XK_KP_0);
+            if (n >= 0 && n <= ww::image::kMaxStoyLook) { // 5 .. 9: nothing
+                stoyStyle = static_cast<ww::image::StoyStyle>(n);
+                setStoy(true);
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void usage()
+{
+    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
+                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4], quit)\n"
+                         "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
+                         "Settings default to settings.json next to the profile.\n");
+}
+
+std::string defaultSettingsPath(const std::string &profilePath)
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
+           "settings.json";
+}
+
+// Resolve catalog apps and enforce the allowlist; must run before the
+// supervisor is created.
+void applySettings(const std::string &path)
+{
+    ww::NativeFileSystem fs;
+    const ww::LoadedSettings loaded = ww::loadSettings(fs, path);
+    if (!loaded.problem.empty()) {
+        log("settings: %s (failing closed: nothing outside the catalog starts)",
+            loaded.problem.c_str());
+        settingsLine = "settings broken error=\"" + quoteFree(loaded.problem) + "\"";
+    } else if (loaded.found) {
+        settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
+                       (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
+    }
+    loadedSettings = loaded.settings;
+    ww::resolveApps(&profile, loaded.settings);
+    for (const auto &warning : ww::lintProfile(profile))
+        log("warning: %s", warning.c_str());
+}
+
+void loadProfileOrFallback(const std::string &path)
+{
+    ww::NativeFileSystem fs;
+    ww::LoadedProfile loaded = ww::loadProfile(fs, path);
+    profile = std::move(loaded.profile);
+    profileSource = loaded.source;
+    for (const auto &problem : loaded.problems)
+        log("profile: %s", problem.c_str());
+    if (loaded.needsAdmin()) {
+        profileProblem = loaded.problems.empty() ? std::string() : loaded.problems.front();
+        log("profile: using %s profile; Admin View is needed", ww::sourceName(loaded.source));
+    }
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    originalArgv = argv;
+    std::string profilePath, settingsPath;
+    std::string sendLine; // --send "stoy on"
+    bool configCommand = false;
+    std::vector<std::string> configArgs;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "config") { // the rest are config words: no X server needed (works over SSH)
+            configCommand = true;
+            configArgs.assign(argv + i + 1, argv + argc);
+            break;
+        }
+        if (arg == "--profile" && i + 1 < argc) {
+            profilePath = argv[++i];
+        } else if (arg == "--settings" && i + 1 < argc) {
+            settingsPath = argv[++i];
+        } else if (arg == "--control" && i + 1 < argc) {
+            controlPath = argv[++i];
+        } else if (arg == "--log" && i + 1 < argc) {
+            std::string error;
+            if (!logFile.open(argv[++i], 1u << 20, &error))
+                std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+        } else if (arg == "--send" && i + 1 < argc) {
+            sendLine = argv[++i];
+        } else {
+            usage();
+            return 2;
+        }
+    }
+    if (!sendLine.empty()) {
+        // Queued in PROFILE.commands; the running WonderWall takes it within a
+        // second. Needs no X server: works over SSH.
+        if (profilePath.empty()) {
+            usage();
+            return 2;
+        }
+        const ww::Command command = ww::parseCommand(sendLine);
+        if (command.kind == ww::Command::Kind::Invalid) {
+            std::fprintf(stderr, "%s\n", command.error.c_str());
+            return 2;
+        }
+        const std::string inbox = profilePath + ".commands";
+        FILE *file = std::fopen(inbox.c_str(), "a");
+        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
+            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+            return 1;
+        }
+        std::fclose(file);
+        std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
+        return 0;
+    }
+    if (configCommand) {
+        if (profilePath.empty()) {
+            const bool help = !configArgs.empty() && configArgs[0] == "help";
+            std::fputs(ww::cli::usage().c_str(), help ? stdout : stderr);
+            return help ? 0 : 2;
+        }
+        ww::NativeFileSystem fs;
+        const ww::cli::Result result = ww::cli::config(
+            configArgs, fs, profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
+        std::fputs(result.out.c_str(), stdout);
+        std::fputs(result.err.c_str(), stderr);
+        return result.exitCode;
+    }
+    if (profilePath.empty()) {
+        usage();
+        return 2;
+    }
+    // Never a black screen: a broken profile falls back to the last good one,
+    // or to a safe default, and the status says so.
+    profilePathForSave = profilePath;
+    loadProfileOrFallback(profilePath);
+    std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
+    applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
+    {
+        ww::NativeFileSystem fs;
+        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath});
+        logoWatch.setPaths({logoPathFor(profilePath)});
+        fileWatch.reset(fs);
+        logoWatch.reset(fs);
+    }
+
+    dpy = XOpenDisplay(nullptr);
+    if (!dpy) {
+        log("cannot open display");
+        return 1;
+    }
+    fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC); // children must not inherit it
+    root = DefaultRootWindow(dpy);
+    screenW = DisplayWidth(dpy, DefaultScreen(dpy));
+    screenH = DisplayHeight(dpy, DefaultScreen(dpy));
+
+    XSetErrorHandler(startupErrorHandler);
+    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | KeyPressMask);
+    XSync(dpy, False);
+    if (otherWmRunning) {
+        log("another window manager is already running");
+        return 1;
+    }
+    XSetErrorHandler(runtimeErrorHandler);
+
+    aNetWmPid = XInternAtom(dpy, "_NET_WM_PID", False);
+    aNetWmState = XInternAtom(dpy, "_NET_WM_STATE", False);
+    aNetWmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+
+    // A kiosk screen never blanks by itself (STOY is the privacy screen).
+    XSetScreenSaver(dpy, 0, 0, DontPreferBlanking, DefaultExposures);
+
+    initAdmin();
+    initWall(profilePath);
+    initStoy();
+    grabKey(XK_F10);
+    grabKey(XK_F9);
+
+    // Keep orphaned grandchildren (browser helpers, launchers) attached to us.
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+
+    if (pipe(sigPipe) != 0)
+        return 1;
+    for (int fd : sigPipe) {
+        fcntl(fd, F_SETFL, O_NONBLOCK);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    struct sigaction action{};
+    action.sa_handler = onSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    sigaction(SIGCHLD, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+    sigaction(SIGINT, &action, nullptr);
+
+    if (!controlPath.empty()) {
+        unlink(controlPath.c_str());
+        if (mkfifo(controlPath.c_str(), 0600) != 0) {
+            log("cannot create control FIFO %s: %s", controlPath.c_str(), std::strerror(errno));
+            return 1;
+        }
+        // O_RDWR keeps a writer open so the FIFO never reports EOF.
+        controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    }
+
+    for (const auto &layoutCell : profile.layout.cells()) {
+        Cell cell;
+        cell.id = layoutCell.id;
+        cells.push_back(cell);
+    }
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
+    updateCellMasks(); // cells scrambled in the profile are covered from the start
+    log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
+
+    if (profileSource != ww::ProfileSource::Profile)
+        openAdmin("the profile could not be used");
+
+    std::string controlBuffer;
+    bool &running = keepRunning;
+    const int xfd = ConnectionNumber(dpy);
+    while (running) {
+        XFlush(dpy);
+        writeStatus();
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(xfd, &fds);
+        FD_SET(sigPipe[0], &fds);
+        int maxFd = std::max(xfd, sigPipe[0]);
+        if (controlFd >= 0) {
+            FD_SET(controlFd, &fds);
+            maxFd = std::max(maxFd, controlFd);
+        }
+        for (const Fetch &f : fetches) {
+            if (f.fd >= 0) {
+                FD_SET(f.fd, &fds);
+                maxFd = std::max(maxFd, f.fd);
+            }
+        }
+        // timers: forced kill, restart backoff, STOY frames, moving news cells
+        timeval timeout{0, tickersMoving ? 33000 : stoyOn ? 66000 : 250000};
+        if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
+            errno != EINTR)
+            break;
+
+        if (FD_ISSET(sigPipe[0], &fds)) {
+            unsigned char sig;
+            while (read(sigPipe[0], &sig, 1) == 1) {
+                if (sig == SIGTERM || sig == SIGINT)
+                    running = false;
+            }
+            reapChildren();
+        }
+        if (controlFd >= 0 && FD_ISSET(controlFd, &fds))
+            running = readControl(&controlBuffer) && running;
+        readFetches();
+        while (XPending(dpy)) {
+            XEvent event;
+            XNextEvent(dpy, &event);
+            handleEvent(event);
+        }
+        reapChildren(); // built-in apps (the clock) report their stop without a signal
+        runTimers();
+    }
+
+    log("shutting down");
+    for (const Fetch &f : fetches)
+        kill(f.pid, SIGTERM);
+    supervisor->stopAll(Clock::now());
+    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    while (Clock::now() < deadline && !supervisor->allDown()) {
+        reapChildren();
+        supervisor->tick(Clock::now()); // forced kill after the stop timeout
+        usleep(50000);
+    }
+    scanProcesses();
+    for (size_t i = 0; i < cells.size(); ++i)
+        signalCellTree(static_cast<int>(i), SIGKILL);
+    if (!controlPath.empty())
+        unlink(controlPath.c_str());
+    XCloseDisplay(dpy);
+    if (restartAfterShutdown) {
+        execv("/proc/self/exe", originalArgv);
+        std::fprintf(stderr, "[wonderwall] restart failed: %s\n", std::strerror(errno));
+        return 1;
+    }
+    return 0;
+}

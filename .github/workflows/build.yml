@@ -15,21 +15,192 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ubuntu-qt6:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  # The core needs nothing but a C++20 compiler; test it on every platform.
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # macOS runners can wait long in the queue; that must not hit the limit.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 45 || 15 }}
     permissions:
       contents: read
     steps:
       # Pin third-party actions to an immutable commit SHA.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Norwegian locale for the locale-independence test
+        if: runner.os == 'Linux'
+        run: sudo locale-gen nb_NO.UTF-8
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: macOS app self-test (Admin View window, drawing, input)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ww"
+          cat > "$RUNNER_TEMP/ww/profile.json" <<'JSON'
+          {"version": 1, "restart": true,
+           "layout": {"version": 1, "rowWeights": [1, 1], "columnWeights": [1, 1],
+             "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
+                       {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
+                       {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
+           "apps": []}
+          JSON
+          cp package/common/logo.png "$RUNNER_TEMP/ww/"   # empty cells show it
+          # macOS has no GNU timeout; perl alarm gives the same 60 s limit.
+          WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" perl -e 'alarm shift; exec @ARGV' 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
+
+  core-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install fuzzing runtime
+        run: |
+          # Only Ubuntu's own archive is needed; a failing third-party
+          # repository on the runner image must not break the build.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 libclang-rt-18-dev
+          sudo locale-gen nb_NO.UTF-8
+      - name: Tests with ASan and UBSan
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Fuzz the profile parser and Admin View
+        run: |
+          CXX=clang++-18 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DWONDERWALL_FUZZ=ON -DBUILD_TESTING=OFF
+          cmake --build build-fuzz
+          mkdir -p corpus
+          ./build-fuzz/fuzz_profile corpus -max_total_time=60 -max_len=4096
+          ./build-fuzz/fuzz_admin -max_total_time=60 -max_len=2048
+
+  # Optional Qt development shell, built so it does not rot.
+  qt-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install build dependencies
         run: |
+          # Only Ubuntu's own archive is needed; a failing third-party
+          # repository on the runner image must not break the build.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build qt6-base-dev
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_QT_SHELL=ON
       - name: Build
         run: cmake --build build --parallel
+
+  e2e-x11:
+    # WonderWall for Ubuntu depends only on libX11; it is tested end to end
+    # in a virtual X server, so no physical test machine is needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build and test dependencies
+        run: |
+          # Only Ubuntu's own archive is needed; a failing third-party
+          # repository on the runner image must not break the build.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11 -DWONDERWALL_E2E=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test (core + end to end in Xvfb)
+        run: ctest --test-dir build --output-on-failure
+      - name: Real browsers (Chrome, Firefox) in Xvfb
+        run: tests/e2e/x11_browsers.sh build/wonderwall
+      # Saved only when every test above passed: download it from the run.
+      # The delivery folder (program, profile, catalog, pictures, start.sh), as a
+      # tar so the program and start.sh stay executable after download.
+      - name: Make the delivery folder (x86_64)
+        run: |
+          cmake --install build --prefix dist/WonderWall
+          tar -C dist -czf WonderWall-linux-x86_64.tar.gz WonderWall
+      - name: Keep the Linux build (x86_64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-x86_64
+          path: WonderWall-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # Linux on ARM64: for an Ubuntu VM on an Apple-silicon Mac (UTM).
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11
+      - name: Build
+        run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Make the delivery folder (ARM64)
+        run: |
+          cmake --install build --prefix dist/WonderWall
+          tar -C dist -czf WonderWall-linux-arm64.tar.gz WonderWall
+      - name: Keep the Linux build (ARM64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-arm64
+          path: WonderWall-linux-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  e2e-win32:
+    # WonderWall for Windows uses only Win32; tested on the runner's desktop
+    # session with notepad.exe, so no physical test machine is needed.
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test on the desktop session
+        shell: pwsh
+        run: ./tests/e2e/win32_test.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Admin View driven by real clicks and keys
+        shell: pwsh
+        run: ./tests/e2e/win32_admin.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Real browsers (Edge, Chrome) on the desktop session
+        shell: pwsh
+        run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Make the delivery folder (x64)
+        run: cmake --install build --config Release --prefix dist/WonderWall
+      - name: Keep the Windows build (x64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-windows-x64
+          path: dist/WonderWall
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "restart": true,
+  "layout": {
+    "version": 1,
+    "rowWeights": [1, 1],
+    "columnWeights": [2, 1],
+    "cells": [
+      {"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
+      {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
+      {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}
+    ]
+  },
+  "apps": [
+    {"cell": 1, "app": "web-1"},
+    {"cell": 2, "app": "clock"},
+    {"cell": 3, "app": "cert-eu"}
+  ]
+}
