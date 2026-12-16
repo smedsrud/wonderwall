@@ -17,6 +17,7 @@
 #import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
 
 #include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
@@ -93,6 +94,15 @@ struct WallCell {
 
 // The wall's content view: web cells are its subviews.
 NSView *wallHost = nil;
+
+// logo.svg next to the profile: shown in every cell without an app.
+NSImage *wallLogo = nil;
+
+std::string logoPath()
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.svg";
+}
 
 // A browser started with --app=URL is shown by WonderWall itself (WebKit):
 // no window, no frame, just the page in its cell. Every other program runs
@@ -489,9 +499,16 @@ void placeWindows()
 
 // ---- profile and settings ------------------------------------------------
 
+// Notices `wonderwall config ...` (or an editor) changing the files.
+ww::ChangeWatch fileWatch;
+int watchTicks = 0;
+
 void loadEverything()
 {
     ww::NativeFileSystem fs;
+    fileWatch.setPaths({profilePath, settingsPath, logoPath()}); // a new logo is picked up too
+    wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
+    fileWatch.reset(fs);
     ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
     profile = std::move(loaded.profile);
     profileSource = loaded.source;
@@ -645,6 +662,8 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
         const ww::AppSpec *app = profile.appForCell(id);
         const std::string state = cellState(id);
         const std::string word = state.substr(0, state.find(':'));
+        if (!app && wallLogo)
+            continue; // only the logo, drawn below
         list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
         const ww::ui::Color edge = word == "running" ? c::running
                                    : (word == "failed" || word == "waiting") ? c::problem
@@ -661,6 +680,23 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             list.text(x, y, c::textDim, "Cmd+, opens Admin View to choose an app");
     }
     paint(list, self.font);
+
+    // Empty cells: the logo, centred, at most 60 % of the cell, aspect kept.
+    if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
+        for (std::size_t i = 0; i < layoutCells.size(); ++i) {
+            if (profile.appForCell(layoutCells[i].id))
+                continue;
+            const ww::Rect r = rects[i];
+            const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
+            const double w = wallLogo.size.width * scale, h = wallLogo.size.height * scale;
+            [wallLogo drawInRect:NSMakeRect(r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h)
+                        fromRect:NSZeroRect
+                       operation:NSCompositingOperationSourceOver
+                        fraction:1.0
+                  respectFlipped:YES
+                           hints:nil];
+        }
+    }
 }
 
 @end
@@ -690,6 +726,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 - (void)readControl;
 - (void)stopAllCells;
 - (void)applySavedProfile;
+- (void)applyProfileFromDisk:(const std::string &)message;
 - (void)runSelfTest;
 @end
 
@@ -1018,6 +1055,18 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     supervisor->tick(Clock::now());
     placeWindows();
     [self readControl];
+    if (++watchTicks >= 4) { // once a second: did someone change the profile or catalog?
+        watchTicks = 0;
+        ww::NativeFileSystem fs;
+        if (fileWatch.changed(fs)) {
+            if (ww::loadProfile(fs, profilePath).source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used; keeping the current profile", profilePath.c_str());
+            } else {
+                log("profile or catalog changed on disk; restarting the apps with it");
+                [self applyProfileFromDisk:"The profile was changed from the command line; the apps restarted with it."];
+            }
+        }
+    }
     [self writeStatus];
     [self.adminWidget setNeedsDisplay:YES];
     [self.wallView setNeedsDisplay:YES];
@@ -1141,6 +1190,12 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 - (void)applySavedProfile
 {
     log("profile saved; restarting the apps with the new layout");
+    [self applyProfileFromDisk:"Saved. The apps restart with the new layout; Close to see them."];
+}
+
+// Stop the apps, load profile and catalog from disk, start them again.
+- (void)applyProfileFromDisk:(const std::string &)message
+{
     [self stopAllCells];
     loadEverything();
     buildCells();
@@ -1152,8 +1207,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
         self.adminWidget.admin = adminView.get();
         adminView->setMessage(profileSource == ww::ProfileSource::Profile
-                                  ? "Saved. The apps restart with the new layout; Close to see them."
-                                  : "Saved, but the profile could not be read back: " + profileProblem);
+                                  ? message
+                                  : "The profile could not be read back: " + profileProblem);
     }
     [self.wallView setNeedsDisplay:YES];
     [self writeStatus];
@@ -1287,6 +1342,35 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     check(self.adminWindow.visible && adminView && !adminView->dirty() &&
               adminView->message().find("Saved") == 0,
           "Admin View stays open after Save and says so");
+    // The wall: with logo.svg next to the profile, empty cells show it.
+    if (wallLogo) {
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *wallOut = std::getenv("WW_SELFTEST_WALL_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:wallOut]
+                 atomically:YES];
+        // Count non-background pixels in the middle of an empty cell.
+        const ww::Rect r = profile.layout.cellRects(
+            {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)})[0];
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int drawn = 0, total = 0;
+        for (int y = r.y + r.height * 2 / 5; y < r.y + r.height * 3 / 5; y += 3) {
+            for (int x = r.x + r.width / 5; x < r.x + r.width * 4 / 5; x += 3) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                const ww::ui::Color bg = ww::ui::colors::background;
+                ++total;
+                if (px && std::fabs(px.redComponent * 255 - bg.r) + std::fabs(px.blueComponent * 255 - bg.b) > 40)
+                    ++drawn;
+            }
+        }
+        check(total > 0 && drawn * 20 > total, "an empty cell shows logo.svg");
+    } else {
+        std::printf("note: no logo.svg next to the profile; logo check skipped\n");
+    }
+
     // A web cell: a browser --app command is shown by WonderWall itself.
     {
         std::string error;
@@ -1332,8 +1416,15 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
 int main(int argc, char **argv)
 {
+    bool configCommand = false;
+    std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "config") { // the rest are config words: no GUI at all
+            configCommand = true;
+            configArgs.assign(argv + i + 1, argv + argc);
+            break;
+        }
         if (arg == "--profile" && i + 1 < argc) {
             profilePath = argv[++i];
         } else if (arg == "--settings" && i + 1 < argc) {
@@ -1345,9 +1436,14 @@ int main(int argc, char **argv)
         } else if (arg == "--keep-other-apps") {
             keepOtherApps = true;
         } else {
-            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n");
+            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
+                                 "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }
+    }
+    if (profilePath.empty() && configCommand) {
+        std::fputs(ww::cli::usage().c_str(), configArgs.empty() || configArgs[0] != "help" ? stderr : stdout);
+        return configArgs.empty() || configArgs[0] != "help" ? 2 : 0;
     }
     if (profilePath.empty()) {
         std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n");
@@ -1357,6 +1453,13 @@ int main(int argc, char **argv)
         const auto slash = profilePath.find_last_of('/');
         settingsPath = (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
                        "settings.json";
+    }
+    if (configCommand) {
+        ww::NativeFileSystem fs;
+        const ww::cli::Result result = ww::cli::config(configArgs, fs, profilePath, settingsPath);
+        std::fputs(result.out.c_str(), stdout);
+        std::fputs(result.err.c_str(), stderr);
+        return result.exitCode;
     }
     loadEverything();
     buildCells();

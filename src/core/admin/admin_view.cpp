@@ -1,5 +1,7 @@
 #include "core/admin/admin_view.h"
 
+#include "core/admin/profile_edit.h"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -79,18 +81,7 @@ int AdminView::cellAt(int x, int y) const
 
 const LayoutCell *AdminView::neighbour(int dx, int dy) const
 {
-    const LayoutCell *sel = working_.layout.findCell(selected_);
-    if (!sel)
-        return nullptr;
-    for (const auto &cell : working_.layout.cells()) {
-        if (dx > 0 && cell.column == sel->column + sel->columnSpan && cell.row == sel->row &&
-            cell.rowSpan == sel->rowSpan)
-            return &cell;
-        if (dy > 0 && cell.row == sel->row + sel->rowSpan && cell.column == sel->column &&
-            cell.columnSpan == sel->columnSpan)
-            return &cell;
-    }
-    return nullptr;
+    return working_.layout.findCell(edit::neighbour(working_, selected_, dx, dy));
 }
 
 std::vector<AdminView::Button> AdminView::buttons() const
@@ -217,23 +208,6 @@ void AdminView::dragTo(int x, int y)
         working_.layout.resizeRowDivider(drag_.edge - 1, first, second);
 }
 
-// After merge/split: keep one app per existing cell and drop the rest.
-void AdminView::fixAppsAfterEdit(int keptId, int removedId)
-{
-    auto &apps = working_.apps;
-    const auto kept = std::find_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == keptId; });
-    const auto removed = std::find_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == removedId; });
-    if (removed != apps.end()) {
-        if (kept == apps.end())
-            removed->cell = keptId; // the merged cell inherits the only app
-        else
-            apps.erase(removed);
-    }
-    apps.erase(std::remove_if(apps.begin(), apps.end(),
-                              [&](const AppSpec &a) { return !working_.layout.findCell(a.cell); }),
-               apps.end());
-}
-
 void AdminView::layoutChanged(const std::string &what)
 {
     message_ = what;
@@ -249,45 +223,27 @@ AdminView::Action AdminView::press(const Button &button)
     std::string error;
     const int sel = selected_;
     if (button.id == "split-h" || button.id == "split-v") {
-        const auto before = working_.layout.cells();
-        if (working_.layout.splitCell(sel, button.id == "split-h" ? Orientation::Horizontal
-                                                                : Orientation::Vertical,
-                                      &error))
+        if (edit::split(&working_, sel, button.id == "split-h" ? Orientation::Horizontal : Orientation::Vertical,
+                        nullptr, &error))
             layoutChanged("Cell " + std::to_string(sel) + " split.");
         else
             message_ = error;
     } else if (button.id == "merge-right" || button.id == "merge-down") {
-        const LayoutCell *other = neighbour(button.id == "merge-right" ? 1 : 0,
-                                            button.id == "merge-down" ? 1 : 0);
-        if (other) {
-            const int otherId = other->id;
-            // The selected cell's app wins: move it to the surviving id first.
-            const int keptId = std::min(sel, otherId);
-            const int removedId = std::max(sel, otherId);
-            if (working_.layout.mergeCells(sel, otherId, &error)) {
-                auto &apps = working_.apps;
-                const auto selApp = std::find_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == sel; });
-                if (selApp != apps.end() && sel != keptId) {
-                    apps.erase(std::remove_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == keptId; }),
-                               apps.end());
-                    for (auto &a : apps) {
-                        if (a.cell == sel)
-                            a.cell = keptId;
-                    }
-                }
-                fixAppsAfterEdit(keptId, removedId);
-                selected_ = keptId;
-                layoutChanged("Cells merged.");
-            } else {
-                message_ = error;
-            }
+        const int other = edit::neighbour(working_, sel, button.id == "merge-right" ? 1 : 0,
+                                          button.id == "merge-down" ? 1 : 0);
+        int kept = 0;
+        if (other && edit::merge(&working_, sel, other, &kept, &error)) {
+            selected_ = kept;
+            layoutChanged("Cells merged.");
+        } else if (other) {
+            message_ = error;
         }
     } else if (button.id == "insert-column" || button.id == "insert-row") {
         const LayoutCell cell = *working_.layout.findCell(sel);
         const bool column = button.id == "insert-column";
         std::vector<int> added;
-        const bool ok = column ? working_.layout.addColumnAfter(cell.column + cell.columnSpan - 1, &added, &error)
-                               : working_.layout.addRowAfter(cell.row + cell.rowSpan - 1, &added, &error);
+        const bool ok = column ? edit::addColumn(&working_, sel, &added, &error)
+                               : edit::addRow(&working_, sel, &added, &error);
         if (ok) {
             // Select the new cell right beside (or below) the selected one.
             for (int id : added) {
@@ -308,41 +264,19 @@ AdminView::Action AdminView::press(const Button &button)
         }
     } else if (button.id.rfind("app:", 0) == 0) {
         const std::string appId = button.id.substr(4);
-        auto &apps = working_.apps;
-        apps.erase(std::remove_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == sel; }),
-                   apps.end());
-        if (!appId.empty()) {
-            AppSpec app;
-            app.cell = sel;
-            app.appId = appId;
-            if (const CatalogApp *entry = settings_.find(appId))
-                app.name = entry->name;
-            apps.push_back(app);
-            std::sort(apps.begin(), apps.end(), [](const AppSpec &a, const AppSpec &b) { return a.cell < b.cell; });
-        }
-        layoutChanged(appId.empty() ? "Cell " + std::to_string(sel) + " has no app."
-                                    : "Cell " + std::to_string(sel) + " will run " + button.label + ".");
+        if (edit::setApp(&working_, settings_, sel, appId, &error))
+            layoutChanged(appId.empty() ? "Cell " + std::to_string(sel) + " has no app."
+                                        : "Cell " + std::to_string(sel) + " will run " + button.label + ".");
+        else
+            message_ = error;
     } else if (button.id == "start" || button.id == "stop") {
         action.kind = button.id == "start" ? Action::Kind::StartCell : Action::Kind::StopCell;
         action.cell = sel;
         message_ = (button.id == "start" ? "Starting cell " : "Stopping cell ") + std::to_string(sel) + ".";
     } else if (button.id == "save") {
-        Profile toSave = working_;
-        for (auto &app : toSave.apps) {
-            if (!app.appId.empty())
-                app.command.clear(); // the catalog owns the command
-            app.problem.clear();
-        }
-        if (!toSave.validate(&error)) {
+        Profile toSave;
+        if (!edit::prepareSave(working_, settings_, &toSave, &error)) {
             message_ = "Cannot save: " + error;
-            return action;
-        }
-        // Two cells on one browser profile: the second browser hands its
-        // window to the first and quits, so the cell restarts forever.
-        Profile resolved = toSave;
-        resolveApps(&resolved, settings_);
-        if (const auto warnings = lintProfile(resolved); !warnings.empty()) {
-            message_ = "Cannot save: " + warnings.front() + ". Choose a different app for one of them.";
             return action;
         }
         action.kind = Action::Kind::Save;

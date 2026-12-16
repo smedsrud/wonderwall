@@ -3,6 +3,10 @@
 add_library(wonderwall_core STATIC
     admin/admin_view.cpp
     admin/admin_view.h
+    admin/profile_edit.cpp
+    admin/profile_edit.h
+    cli/config_cli.cpp
+    cli/config_cli.h
     ui/display_list.h
     json/json.cpp
     json/json.h

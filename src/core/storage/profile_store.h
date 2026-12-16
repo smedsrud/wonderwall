@@ -47,4 +47,22 @@ LoadedProfile loadProfile(FileSystem &fs, const std::string &path);
 bool saveProfile(FileSystem &fs, const std::string &path, const Profile &profile,
                  std::string *error = nullptr);
 
+// Notices when files are changed on disk, e.g. by `wonderwall config` over
+// SSH or by an editor, so a running WonderWall can apply them.
+class ChangeWatch
+{
+public:
+    explicit ChangeWatch(std::vector<std::string> paths = {}) : paths_(std::move(paths)) {}
+    void setPaths(std::vector<std::string> paths) { paths_ = std::move(paths); contents_.clear(); }
+    // Remember what the files contain now (after loading or saving them).
+    void reset(FileSystem &fs);
+    // True once per change since the last reset(); then remembers it.
+    bool changed(FileSystem &fs);
+
+private:
+    std::vector<std::string> read(FileSystem &fs) const;
+    std::vector<std::string> paths_;
+    std::vector<std::string> contents_;
+};
+
 } // namespace ww

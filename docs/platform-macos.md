@@ -19,6 +19,14 @@ one back; `--keep-other-apps` turns this off).
 Admin View opens in a normal window when the profile has no apps or could
 not be used; otherwise press **Cmd+,**.
 
+Cells without an app show `logo.svg` from the profile's folder, centred
+(`examples/macos/logo.svg` is a placeholder). Replace the file and the wall
+picks up the new logo within a second.
+
+Layout and apps can also be changed from a terminal, e.g. over SSH:
+`wonderwall --profile ~/wonderwall-test/profile.json config show`; see
+[remote administration](remote-administration.md).
+
 ## Build and run
 
 Requires the Xcode Command Line Tools (`xcode-select --install`) and CMake

@@ -296,6 +296,47 @@ wait_for "failed state" grep -q '^cell 1 failed' "$STATUS" 20 \
 echo quit > "$CONTROL"
 wait_for "exit" bash -c "! kill -0 $MISSING_PID"
 
+echo "--- remote configuration: wonderwall config (as over SSH, no display)"
+mkdir -p "$WORK/remote"
+cat > "$WORK/remote/settings.json" <<SETTINGS
+{"version": 1, "allowCustomCommands": false,
+ "apps": [{"id": "term-a", "name": "A", "command": ["xterm", "-T", "remoteA", "-e", "sleep", "600"]},
+          {"id": "term-b", "name": "B", "command": ["xterm", "-T", "remoteB", "-e", "sleep", "600"]}]}
+SETTINGS
+cat > "$WORK/remote/profile.json" <<PROFILE
+{"version": 1, "restart": true,
+ "layout": {"version": 1, "rowWeights": [1], "columnWeights": [1],
+            "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 1, "columnSpan": 1}]},
+ "apps": [{"cell": 1, "app": "term-a"}]}
+PROFILE
+RP="$WORK/remote/profile.json"
+rm -f "$STATUS"
+"$SPIKE" --profile "$RP" --control "$CONTROL" 2> "$WORK/remote.log" &
+REMOTE_PID=$!
+wait_for "remote A" is_viewable remoteA && sleep 0.3
+expect_geometry remoteA "0 0 1280 800" "one cell fills the screen"
+show=$(env -u DISPLAY "$SPIKE" --profile "$RP" config show)
+[[ "$show" == *"1 row x 1 column"* && "$show" == *"A (term-a)"* ]] && pass "config show describes the running layout" \
+    || fail "config show describes the running layout ($show)"
+env -u DISPLAY "$SPIKE" --profile "$RP" config split 1 side-by-side > /dev/null \
+    && env -u DISPLAY "$SPIKE" --profile "$RP" config set-app 2 term-b > /dev/null \
+    && pass "config split and set-app succeed without a display" || fail "config split and set-app succeed without a display"
+wait_for "remote B" is_viewable remoteB && sleep 0.5
+expect_geometry remoteA "0 0 640 800" "the running WonderWall applies the new layout: cell 1 is the left half"
+expect_geometry remoteB "640 0 640 800" "the new cell 2 runs the chosen app in the right half"
+kill -0 "$REMOTE_PID" 2>/dev/null && pass "WonderWall keeps running (restarted in place)" || fail "WonderWall keeps running"
+before=$(cat "$RP")
+if env -u DISPLAY "$SPIKE" --profile "$RP" config set-app 2 nope > /dev/null 2>&1; then
+    fail "an unknown app is refused"
+else
+    [[ "$(cat "$RP")" == "$before" ]] && pass "an unknown app is refused and nothing is written" \
+        || fail "a refused change must not touch the profile"
+fi
+env -u DISPLAY "$SPIKE" --profile "$RP" config check > /dev/null && pass "config check accepts the result" \
+    || fail "config check accepts the result"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $REMOTE_PID"
+
 if (( FAILURES > 0 )); then
     echo "=== $FAILURES check(s) failed. Spike log:"
     cat "$WORK/spike.log"

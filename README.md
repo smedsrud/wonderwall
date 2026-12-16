@@ -62,6 +62,7 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 ## Documentation
 
+- [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)
 - [Architecture and implementation plan](docs/architecture.md)
 - [Requirements and platform constraints](docs/requirements-and-platform-constraints.md)
 

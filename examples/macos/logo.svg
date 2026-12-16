@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 160" width="480" height="160">
+  <!-- Placeholder logo: replace with the real logo.svg (any size; it is scaled to fit). -->
+  <g fill="none" stroke="#9aa4b2" stroke-width="6" stroke-linejoin="round">
+    <rect x="12" y="20" width="120" height="120" rx="14"/>
+    <line x1="72" y1="20" x2="72" y2="140"/>
+    <line x1="72" y1="80" x2="132" y2="80"/>
+  </g>
+  <rect x="18" y="26" width="48" height="108" rx="8" fill="#2563eb"/>
+  <text x="156" y="96" font-family="Helvetica, Arial, sans-serif" font-size="56" font-weight="700"
+        fill="#e6e8ec">WonderWall</text>
+  <text x="158" y="128" font-family="Helvetica, Arial, sans-serif" font-size="20" fill="#9aa4b2"
+        letter-spacing="4">PLACEHOLDER LOGO</text>
+</svg>

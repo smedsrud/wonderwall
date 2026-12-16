@@ -1,5 +1,6 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
 #include "core/json/json.h"
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
@@ -749,6 +750,97 @@ void clickCell(AdminView &view, int id)
     click(view, r.x + r.width / 2, r.y + r.height / 2);
 }
 
+void testConfigCli()
+{
+    MemoryFs fs;
+    const std::string P = "/w/profile.json", S = "/w/settings.json";
+    fs.files[S] = R"({"version": 1, "allowCustomCommands": false, "apps": [
+        {"id": "yr", "name": "Yr", "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/yr", "--app=https://yr.no"]},
+        {"id": "vg", "name": "VG", "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/vg", "--app=https://vg.no"]},
+        {"id": "clock", "name": "Clock", "command": ["xclock"]}]})";
+    Profile start;
+    start.layout = LayoutModel::standardThreeCell();
+    require(saveProfile(fs, P, start), "test profile saved");
+    const auto run = [&](std::vector<std::string> args) { return cli::config(args, fs, P, S); };
+    const auto saved = [&]() {
+        LoadedProfile l = loadProfile(fs, P);
+        require(l.source == ProfileSource::Profile, "the CLI always leaves a usable profile");
+        return l.profile;
+    };
+
+    auto r = run({"show"});
+    require(r.exitCode == 0 && !r.saved && r.out.find("2 rows x 2 columns") != std::string::npos &&
+                r.out.find("  1  2\n  1  3\n") != std::string::npos,
+            "show draws the grid as a map of cell numbers");
+    r = run({"apps"});
+    require(r.exitCode == 0 && r.out.find("yr") != std::string::npos && r.out.find("Clock") != std::string::npos,
+            "apps lists the catalog");
+
+    r = run({"set-app", "2", "clock"});
+    require(r.exitCode == 0 && r.saved && saved().appForCell(2) && saved().appForCell(2)->appId == "clock",
+            "set-app assigns a catalog app and saves");
+    require(saved().toJson().find("xclock") == std::string::npos, "the saved profile refers to the catalog by ID");
+    r = run({"set-app", "2", "nope"});
+    require(r.exitCode == 1 && r.err.find("no app 'nope'") != std::string::npos, "an unknown app is refused");
+
+    r = run({"split", "3", "side-by-side"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 4 && r.out.find("new cell 4") != std::string::npos,
+            "split adds a cell and says which");
+    r = run({"merge", "3", "right"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 3, "merge right joins the neighbour");
+    r = run({"merge", "2", "down"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 2 && saved().appForCell(2) &&
+                saved().appForCell(2)->appId == "clock",
+            "merge keeps the app, like Admin View");
+    r = run({"add-row", "2"});
+    require(r.exitCode == 0 && saved().layout.rows() == 3, "add-row adds a row");
+    r = run({"add-column", "1"});
+    require(r.exitCode == 0 && saved().layout.cells().size() > 3, "add-column adds cells");
+    const int columns = saved().layout.columns();
+    std::string sizes;
+    for (int i = 0; i < columns; ++i)
+        sizes += (i ? "," : "") + std::to_string(i + 1);
+    r = run({"sizes", "columns", sizes});
+    require(r.exitCode == 0 && saved().layout.columnWeights().back() == columns, "sizes sets relative sizes");
+    r = run({"sizes", "columns", "1"});
+    require(r.exitCode == 1 && r.err.find("give exactly") != std::string::npos, "the wrong number of sizes is refused");
+    r = run({"sizes", "rows", "1,x"});
+    require(r.exitCode == 2, "sizes that are not numbers are a usage error");
+
+    // Two cells on one browser profile: refused, nothing written.
+    require(run({"set-app", "1", "yr"}).exitCode == 0, "a browser can be chosen");
+    const std::string before = fs.files[P];
+    r = run({"set-app", "2", "yr"});
+    require(r.exitCode == 1 && r.err.find("same profile directory") != std::string::npos && fs.files[P] == before,
+            "two cells on one browser profile are refused and nothing is written");
+    require(run({"set-app", "2", "vg"}).exitCode == 0 && run({"check"}).exitCode == 0,
+            "separate browser profiles are fine and check says OK");
+
+    require(run({"split", "99", "h"}).exitCode == 1, "an unknown cell is refused");
+    require(run({"split", "1", "sideways"}).exitCode == 2, "a bad direction is a usage error");
+    require(run({"frobnicate", "1"}).exitCode == 2 && run({}).exitCode == 2, "unknown commands print usage");
+    require(run({"help"}).exitCode == 0 && run({"help"}).out.find("set-app") != std::string::npos, "help lists commands");
+
+    // A running WonderWall notices the CLI's change once.
+    ChangeWatch watch({P, S});
+    watch.reset(fs);
+    require(!watch.changed(fs), "nothing changed yet");
+    require(run({"set-app", "2", "none"}).exitCode == 0 && watch.changed(fs), "a CLI change is noticed");
+    require(!watch.changed(fs), "and only once");
+    const std::string catalogText = fs.files[S];
+    fs.files.erase(S);
+    require(watch.changed(fs), "a removed file counts as a change");
+    fs.files[S] = catalogText;
+
+    // A broken profile file: the CLI shows what WonderWall runs and a change repairs it.
+    fs.files[P] = "{ broken";
+    r = run({"show"});
+    require(r.exitCode == 0 && r.err.find("could not be used") != std::string::npos, "a broken profile is reported");
+    require(run({"check"}).exitCode == 1, "check fails on a broken profile");
+    r = run({"set-app", "1", "clock"});
+    require(r.exitCode == 0 && loadProfile(fs, P).source == ProfileSource::Profile, "an edit replaces the broken file");
+}
+
 void testAdminView()
 {
     Settings settings;
@@ -953,6 +1045,7 @@ int main()
     testBrowserLint();
     testBrowserAppUrl();
     testAdminView();
+    testConfigCli();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

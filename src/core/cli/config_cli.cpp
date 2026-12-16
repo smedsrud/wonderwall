@@ -1,0 +1,312 @@
+#include "core/cli/config_cli.h"
+
+#include "core/admin/profile_edit.h"
+#include "core/json/json.h"
+#include "core/settings/settings.h"
+
+#include <algorithm>
+
+namespace ww::cli {
+
+namespace {
+
+bool parseCell(const std::string &text, int *out)
+{
+    if (text.empty() || text.size() > 6)
+        return false;
+    int value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + (c - '0');
+    }
+    if (value <= 0)
+        return false;
+    *out = value;
+    return true;
+}
+
+// "1,2,1" or "1 2 1" (several words): strict, locale independent (JSON).
+bool parseSizes(const std::vector<std::string> &words, std::vector<double> *out)
+{
+    std::string text = "[";
+    for (const auto &w : words) {
+        for (char c : w) {
+            if (!((c >= '0' && c <= '9') || c == '.' || c == ','))
+                return false;
+        }
+        if (text.size() > 1 && text.back() != ',')
+            text += ',';
+        text += w;
+    }
+    text += "]";
+    json::Value value;
+    if (!json::parse(text, &value) || !value.isArray() || value.asArray().empty())
+        return false;
+    out->clear();
+    for (const auto &item : value.asArray()) {
+        if (!item.isNumber())
+            return false;
+        out->push_back(item.asNumber());
+    }
+    return true;
+}
+
+std::string appLabel(const AppSpec *app)
+{
+    if (!app)
+        return "(no app)";
+    std::string name = !app->name.empty() ? app->name : !app->appId.empty() ? app->appId : "custom";
+    if (!app->appId.empty() && app->appId != name)
+        name += " (" + app->appId + ")";
+    else if (app->appId.empty() && !app->command.empty())
+        name += ": " + app->command.front();
+    return name;
+}
+
+std::string pad(std::string text, std::size_t width)
+{
+    if (text.size() < width)
+        text.append(width - text.size(), ' ');
+    return text;
+}
+
+std::string weights(const std::vector<double> &list)
+{
+    std::string out;
+    for (double w : list)
+        out += (out.empty() ? "" : " ") + json::formatNumber(w);
+    return out;
+}
+
+// The layout as text: a map of cell IDs per grid position, then the cells.
+std::string describe(const Profile &profile)
+{
+    const auto &layout = profile.layout;
+    std::string out = "Grid: " + std::to_string(layout.rows()) + (layout.rows() == 1 ? " row" : " rows") +
+                      " x " + std::to_string(layout.columns()) + (layout.columns() == 1 ? " column" : " columns") +
+                      "  (row sizes " + weights(layout.rowWeights()) + ", column sizes " +
+                      weights(layout.columnWeights()) + ")\n\n";
+    std::size_t width = 1;
+    for (const auto &c : layout.cells())
+        width = std::max(width, std::to_string(c.id).size());
+    for (int row = 0; row < layout.rows(); ++row) {
+        out += "  ";
+        for (int column = 0; column < layout.columns(); ++column) {
+            std::string id = "?";
+            for (const auto &c : layout.cells()) {
+                if (row >= c.row && row < c.row + c.rowSpan && column >= c.column && column < c.column + c.columnSpan)
+                    id = std::to_string(c.id);
+            }
+            out += std::string(width - id.size(), ' ') + id + (column + 1 < layout.columns() ? "  " : "");
+        }
+        out += "\n";
+    }
+    out += "\nCells:\n";
+    std::vector<LayoutCell> cells = layout.cells();
+    std::sort(cells.begin(), cells.end(), [](const LayoutCell &a, const LayoutCell &b) { return a.id < b.id; });
+    for (const auto &c : cells) {
+        std::string where = "row " + std::to_string(c.row + 1) + ", column " + std::to_string(c.column + 1);
+        if (c.rowSpan > 1 || c.columnSpan > 1)
+            where += ", " + std::to_string(c.rowSpan) + "x" + std::to_string(c.columnSpan);
+        out += "  " + pad(std::to_string(c.id), width) + "  " + pad(where, 28) + appLabel(profile.appForCell(c.id)) +
+               "\n";
+    }
+    return out;
+}
+
+std::string catalog(const Settings &settings)
+{
+    if (settings.apps.empty())
+        return "The catalog (settings.json) has no apps.\n";
+    std::size_t width = 2;
+    for (const auto &app : settings.apps)
+        width = std::max(width, app.id.size());
+    std::string out = "Apps in the catalog (use the ID with set-app):\n";
+    for (const auto &app : settings.apps) {
+        out += "  " + pad(app.id, width) + "  " + (app.name.empty() ? app.id : app.name);
+        if (!app.command.empty())
+            out += "  [" + app.command.front() + "]";
+        out += "\n";
+    }
+    return out;
+}
+
+Result usageError(const std::string &message)
+{
+    Result r;
+    r.exitCode = 2;
+    r.err = message + "\n\n" + usage();
+    return r;
+}
+
+Result failed(const std::string &message)
+{
+    Result r;
+    r.exitCode = 1;
+    r.err = message + "\n";
+    return r;
+}
+
+} // namespace
+
+std::string usage()
+{
+    return "usage: wonderwall --profile FILE.json [--settings FILE.json] config COMMAND\n"
+           "\n"
+           "  show                          the layout and the app in every cell\n"
+           "  apps                          the apps in the catalog (settings.json)\n"
+           "  set-app CELL APP|none         run catalog app APP in CELL, or no app\n"
+           "  split CELL side-by-side|stacked\n"
+           "                                split CELL in two (short: h or v)\n"
+           "  merge CELL right|down|OTHER   merge CELL with its neighbour or cell OTHER\n"
+           "  add-row CELL                  a row of new empty cells below CELL\n"
+           "  add-column CELL               a column of new empty cells right of CELL\n"
+           "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
+           "  check                         check the profile as Save would\n"
+           "\n"
+           "Changes are checked like Admin View's Save and written at once; a running\n"
+           "WonderWall notices the new profile and restarts its apps with it.\n";
+}
+
+Result config(const std::vector<std::string> &args, FileSystem &fs, const std::string &profilePath,
+              const std::string &settingsPath)
+{
+    if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+        Result r;
+        r.out = usage();
+        r.exitCode = args.empty() ? 2 : 0;
+        return r;
+    }
+    const std::string &verb = args[0];
+    const LoadedSettings settings = loadSettings(fs, settingsPath);
+    LoadedProfile loaded = loadProfile(fs, profilePath);
+    std::string warning;
+    if (loaded.source != ProfileSource::Profile) {
+        warning = "Note: " + profilePath + " could not be used (" +
+                  (loaded.problems.empty() ? std::string("missing") : loaded.problems.front()) + "); showing the " +
+                  (loaded.source == ProfileSource::LastGood ? "last good profile" : "default profile") +
+                  ", which is what WonderWall runs. A change replaces the broken file.\n";
+    }
+    if (!settings.problem.empty())
+        warning += "Note: the catalog " + settingsPath + " is broken (" + settings.problem +
+                   "); no app can be chosen until it is fixed.\n";
+    Profile profile = loaded.profile;
+    resolveApps(&profile, settings.settings);
+
+    const auto withWarning = [&](Result r) {
+        r.err = warning + r.err;
+        return r;
+    };
+
+    if (verb == "show" || verb == "apps" || verb == "check") {
+        if (args.size() != 1)
+            return usageError("'" + verb + "' takes no arguments.");
+        Result r;
+        if (verb == "show") {
+            r.out = "Profile: " + profilePath + "\n" + describe(profile);
+        } else if (verb == "apps") {
+            r.out = catalog(settings.settings);
+        } else {
+            Profile ignored;
+            std::string error;
+            if (loaded.source != ProfileSource::Profile)
+                return withWarning(failed("The profile file cannot be used."));
+            if (!edit::prepareSave(profile, settings.settings, &ignored, &error))
+                return withWarning(failed("Not OK: " + error));
+            for (const auto &app : profile.apps) {
+                if (!app.problem.empty())
+                    return withWarning(failed("Not OK: cell " + std::to_string(app.cell) + ": " + app.problem));
+            }
+            r.out = "OK: the profile is valid and every app is in the catalog.\n";
+        }
+        return withWarning(r);
+    }
+
+    // Edits: CELL comes first.
+    int cell = 0;
+    if (args.size() < 2 || (verb != "sizes" && !parseCell(args[1], &cell)))
+        return usageError(verb == "sizes" ? "usage: sizes rows|columns N,N,..."
+                                          : "'" + verb + "' needs a cell number first.");
+    std::string error;
+    std::string done;
+    if (verb == "set-app") {
+        if (args.size() != 3)
+            return usageError("usage: set-app CELL APP|none");
+        const std::string app = args[2] == "none" ? std::string() : args[2];
+        if (!settings.problem.empty() && !app.empty())
+            return withWarning(failed("The catalog is broken, so no app can be chosen."));
+        if (!edit::setApp(&profile, settings.settings, cell, app, &error))
+            return withWarning(failed(error + (app.empty() ? "" : " 'wonderwall config apps' lists them.")));
+        done = app.empty() ? "Cell " + std::to_string(cell) + " has no app."
+                           : "Cell " + std::to_string(cell) + " will run " + appLabel(profile.appForCell(cell)) + ".";
+    } else if (verb == "split") {
+        if (args.size() != 3)
+            return usageError("usage: split CELL side-by-side|stacked");
+        const std::string &how = args[2];
+        Orientation orientation;
+        if (how == "side-by-side" || how == "h" || how == "|")
+            orientation = Orientation::Horizontal;
+        else if (how == "stacked" || how == "v" || how == "-")
+            orientation = Orientation::Vertical;
+        else
+            return usageError("split: say side-by-side (h) or stacked (v).");
+        int added = 0;
+        if (!edit::split(&profile, cell, orientation, &added, &error))
+            return withWarning(failed(error));
+        done = "Cell " + std::to_string(cell) + " split: new cell " + std::to_string(added) + ".";
+    } else if (verb == "merge") {
+        if (args.size() != 3)
+            return usageError("usage: merge CELL right|down|OTHER");
+        int other = 0;
+        if (args[2] == "right" || args[2] == "down") {
+            other = edit::neighbour(profile, cell, args[2] == "right", args[2] == "down");
+            if (!other)
+                return withWarning(failed("Cell " + std::to_string(cell) + " has no neighbour " + args[2] +
+                                          " that shares its whole edge."));
+        } else if (!parseCell(args[2], &other)) {
+            return usageError("merge: say right, down or a cell number.");
+        }
+        int kept = 0;
+        if (!edit::merge(&profile, cell, other, &kept, &error))
+            return withWarning(failed(error));
+        done = "Cells " + std::to_string(cell) + " and " + std::to_string(other) + " merged into cell " +
+               std::to_string(kept) + ".";
+    } else if (verb == "add-row" || verb == "add-column") {
+        if (args.size() != 2)
+            return usageError("usage: " + verb + " CELL");
+        std::vector<int> added;
+        const bool column = verb == "add-column";
+        if (!(column ? edit::addColumn(&profile, cell, &added, &error) : edit::addRow(&profile, cell, &added, &error)))
+            return withWarning(failed(error));
+        std::string list;
+        for (int id : added)
+            list += (list.empty() ? "" : ", ") + std::to_string(id);
+        done = std::string(column ? "Column added right of" : "Row added below") + " cell " + std::to_string(cell) +
+               ": new " + (added.size() == 1 ? "cell " : "cells ") + list + ".";
+    } else if (verb == "sizes") {
+        if (args.size() < 3 || (args[1] != "rows" && args[1] != "columns"))
+            return usageError("usage: sizes rows|columns N,N,...");
+        std::vector<double> sizes;
+        if (!parseSizes({args.begin() + 2, args.end()}, &sizes))
+            return usageError("sizes: give positive numbers, e.g. 2,1 or 1 1 2.");
+        if (!edit::setSizes(&profile, args[1] == "rows", sizes, &error))
+            return withWarning(failed(error));
+        done = "New " + args[1] + " sizes: " + weights(args[1] == "rows" ? profile.layout.rowWeights()
+                                                                         : profile.layout.columnWeights()) + ".";
+    } else {
+        return usageError("Unknown command '" + verb + "'.");
+    }
+
+    Profile toSave;
+    if (!edit::prepareSave(profile, settings.settings, &toSave, &error))
+        return withWarning(failed("Not saved: " + error));
+    if (!saveProfile(fs, profilePath, toSave, &error))
+        return withWarning(failed("Not saved: " + error));
+    Result r;
+    r.saved = true;
+    r.out = done + " Saved " + profilePath + ".\n\n" + describe(profile);
+    return withWarning(r);
+}
+
+} // namespace ww::cli

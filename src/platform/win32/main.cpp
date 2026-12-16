@@ -23,6 +23,8 @@
 #include <windows.h>
 
 #include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
+#include "core/storage/profile_store.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
@@ -540,8 +542,67 @@ void writeStatus()
     MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING); // atomic
 }
 
+// Commands from another Windows session (an SSH login cannot reach this
+// desktop's windows): `wonderwall --profile P --send "stop 2"` appends lines
+// to P.commands, and WonderWall runs and removes them here.
+std::wstring inboxPath(const std::wstring &profile)
+{
+    return profile + L".commands";
+}
+
+bool handleCommand(const std::wstring &line);
+
+void readInbox()
+{
+    const std::wstring inbox = inboxPath(profilePathForSave);
+    const std::wstring taken = inbox + L".taken";
+    if (!MoveFileExW(inbox.c_str(), taken.c_str(), MOVEFILE_REPLACE_EXISTING))
+        return; // nothing queued
+    ww::NativeFileSystem fs;
+    std::string text, error;
+    fs.read(narrow(taken), &text, &error);
+    DeleteFileW(taken.c_str());
+    std::size_t start = 0;
+    while (start < text.size()) {
+        std::size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string line = text.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        start = end + 1;
+        if (line.empty())
+            continue;
+        log(L"control (from %ls): %hs", inbox.c_str(), line.c_str());
+        if (!handleCommand(widen(line))) {
+            PostQuitMessage(0);
+            return;
+        }
+    }
+}
+
+// Notices `wonderwall config ...` (or an editor) changing the files.
+ww::ChangeWatch fileWatch;
+int watchTicks = 0;
+
 void onTick()
 {
+    readInbox();
+    if (++watchTicks >= 4) { // once a second
+        watchTicks = 0;
+        ww::NativeFileSystem fs;
+        if (fileWatch.changed(fs)) {
+            if (ww::loadProfile(fs, narrow(profilePathForSave)).source != ww::ProfileSource::Profile) {
+                log(L"%ls changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
+            } else {
+                // The same as after Save in Admin View: stop every cell and
+                // start WonderWall again with the new files.
+                log(L"profile or catalog changed on disk; restarting with it");
+                restartAfterShutdown = true;
+                PostQuitMessage(0);
+            }
+        }
+    }
     supervisor->tick(ww::Clock::now());
     for (auto &cell : cells) {
         if (cell.tiled)
@@ -824,9 +885,27 @@ LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-int sendCommand(const wchar_t *command)
+int sendCommand(const wchar_t *command, const wchar_t *profile)
 {
     HWND target = FindWindowW(kControlClass, nullptr);
+    if (!target && profile) {
+        // Not on this desktop (e.g. an SSH session): leave it in the inbox.
+        const std::wstring inbox = inboxPath(profile);
+        HANDLE file = CreateFileW(inbox.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            std::fwprintf(stderr, L"cannot write %ls (%lu)\n", inbox.c_str(), GetLastError());
+            return 1;
+        }
+        const std::string line = narrow(command) + "\r\n";
+        DWORD written = 0;
+        const BOOL ok = WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+        CloseHandle(file);
+        if (!ok)
+            return 1;
+        std::fwprintf(stdout, L"queued in %ls; a running WonderWall picks it up within a second\n", inbox.c_str());
+        return 0;
+    }
     if (!target) {
         std::fwprintf(stderr, L"no running WonderWall found\n");
         return 1;
@@ -846,7 +925,8 @@ void usage()
     std::fwprintf(stderr,
                   L"usage: wonderwall --profile FILE.json [--settings FILE.json] [--status FILE]\n"
                   L"Settings default to settings.json next to the profile.\n"
-                  L"       wonderwall --send \"stop 2\"\n");
+                  L"       wonderwall [--profile FILE.json] --send \"stop 2\"\n"
+                  L"       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
 }
 
 } // namespace
@@ -855,10 +935,24 @@ int wmain(int argc, wchar_t **argv)
 {
     const wchar_t *profilePath = nullptr;
     std::wstring settingsPath;
+    bool configCommand = false;
+    std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
-        if (arg == L"--send" && i + 1 < argc)
-            return sendCommand(argv[i + 1]);
+        if (arg == L"--send" && i + 1 < argc) {
+            const wchar_t *profile = nullptr;
+            for (int j = 1; j + 1 < argc; ++j) {
+                if (std::wstring(argv[j]) == L"--profile")
+                    profile = argv[j + 1];
+            }
+            return sendCommand(argv[i + 1], profile);
+        }
+        if (arg == L"config") { // the rest are config words: no windows at all (works over SSH)
+            configCommand = true;
+            for (int j = i + 1; j < argc; ++j)
+                configArgs.push_back(narrow(argv[j]));
+            break;
+        }
         if (arg == L"--profile" && i + 1 < argc) {
             profilePath = argv[++i];
         } else if (arg == L"--settings" && i + 1 < argc) {
@@ -870,6 +964,21 @@ int wmain(int argc, wchar_t **argv)
             return 2;
         }
     }
+    if (configCommand) {
+        SetConsoleOutputCP(CP_UTF8); // app names may have æøå
+        if (!profilePath) {
+            const bool help = !configArgs.empty() && configArgs[0] == "help";
+            std::fputs(ww::cli::usage().c_str(), help ? stdout : stderr);
+            return help ? 0 : 2;
+        }
+        ww::NativeFileSystem fs;
+        const ww::cli::Result result =
+            ww::cli::config(configArgs, fs, narrow(profilePath),
+                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath));
+        std::fputs(result.out.c_str(), stdout);
+        std::fputs(result.err.c_str(), stderr);
+        return result.exitCode;
+    }
     if (!profilePath) {
         usage();
         return 2;
@@ -879,6 +988,13 @@ int wmain(int argc, wchar_t **argv)
     profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
+    {
+        ww::NativeFileSystem fs;
+        fileWatch.setPaths({narrow(profilePath),
+                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath)});
+        fileWatch.reset(fs);
+        DeleteFileW(inboxPath(profilePath).c_str()); // stale commands from before this start
+    }
 
     // Physical pixels everywhere, so cell rectangles are exact on any DPI.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

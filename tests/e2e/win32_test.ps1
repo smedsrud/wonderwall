@@ -251,6 +251,46 @@ try {
     else { Fail "a program that never starts ends as failed ($(Get-Content $status3 -Raw))" }
     Send 'quit'
     Wait-For 'spike 3 exit' { $proc3.HasExited } | Out-Null
+
+    Write-Host '--- remote configuration: wonderwall config and the command inbox (as over SSH)'
+    $rdir = Join-Path $work 'remote'
+    New-Item -ItemType Directory -Path $rdir | Out-Null
+    foreach ($name in 'remoteA', 'remoteB') { Set-Content -Path (Join-Path $work "$name.txt") -Value $name }
+    [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
+        [ordered]@{ id = 'note-a'; name = 'A'; command = @('notepad.exe', "$work\remoteA.txt") },
+        [ordered]@{ id = 'note-b'; name = 'B'; command = @('notepad.exe', "$work\remoteB.txt") }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $rdir 'settings.json') -Encoding utf8NoBOM
+    $rp = Join-Path $rdir 'profile.json'
+    [ordered]@{ version = 1; restart = $true
+        layout = [ordered]@{ version = 1; rowWeights = @(1); columnWeights = @(1)
+            cells = @([ordered]@{ id = 1; row = 0; column = 0; rowSpan = 1; columnSpan = 1 }) }
+        apps = @([ordered]@{ cell = 1; app = 'note-a' }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path $rp -Encoding utf8NoBOM
+    $rstatus = Join-Path $rdir 'status.txt'
+    $proc4 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $rdir 'spike.log') -ArgumentList @(
+        '--profile', "`"$rp`"", '--status', "`"$rstatus`"")
+    if (Wait-For 'remote A' { (Rect 'remoteA') -ne 'none' }) { Pass 'the remote test profile starts' } else { Fail 'the remote test profile starts' }
+    $show = (& $Spike --profile $rp config show) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $show -like '*A (note-a)*') { Pass 'config show describes the layout' } else { Fail "config show describes the layout ($show)" }
+    & $Spike --profile $rp config split 1 side-by-side | Out-Null
+    $splitOk = $LASTEXITCODE -eq 0
+    & $Spike --profile $rp config set-app 2 note-b | Out-Null
+    if ($splitOk -and $LASTEXITCODE -eq 0) { Pass 'config split and set-app succeed' } else { Fail 'config split and set-app succeed' }
+    if (Wait-For 'remote B' { (Rect 'remoteB') -ne 'none' -and (Get-Content $rstatus) -match '^cell 2 running' } 30) {
+        Pass 'the running WonderWall applies the new profile (cell 2 runs the new app)'
+    } else { Fail "the running WonderWall applies the new profile ($(Get-Content $rstatus -Raw))" }
+    $before = Get-Content $rp -Raw
+    & $Spike --profile $rp config set-app 2 nope 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0 -and (Get-Content $rp -Raw) -eq $before) { Pass 'an unknown app is refused and nothing is written' }
+    else { Fail 'an unknown app is refused and nothing is written' }
+    # The inbox: what --send falls back to from another session (SSH).
+    Add-Content -Path "$rp.commands" -Value 'stop 2'
+    if (Wait-For 'cell 2 stopped by inbox' { (Get-Content $rstatus) -match '^cell 2 stopped' }) {
+        Pass 'a command left in PROFILE.commands is run and removed'
+    } else { Fail "a command left in PROFILE.commands is run ($(Get-Content $rstatus -Raw))" }
+    if (-not (Test-Path "$rp.commands")) { Pass 'the inbox is emptied' } else { Fail 'the inbox is emptied' }
+    Send 'quit'
+    Wait-For 'remote exit' { -not (Get-Process -Name wonderwall -ErrorAction SilentlyContinue) } | Out-Null
 }
 finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }

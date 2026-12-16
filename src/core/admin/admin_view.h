@@ -82,7 +82,6 @@ private:
     int cellAt(int x, int y) const;
     bool hitDivider(int x, int y, Drag *drag) const;
     void dragTo(int x, int y);
-    void fixAppsAfterEdit(int keptId, int removedId);
     const LayoutCell *neighbour(int dx, int dy) const;
     void layoutChanged(const std::string &what);
 

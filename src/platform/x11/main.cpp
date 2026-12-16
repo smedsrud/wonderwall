@@ -11,6 +11,7 @@
 // No Qt, no toolkit, no extra libraries.
 
 #include "core/admin/admin_view.h"
+#include "core/cli/config_cli.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
@@ -529,13 +530,31 @@ void reapChildren()
     }
 }
 
+// Notices `wonderwall config ...` over SSH (or an editor) changing the files.
+ww::ChangeWatch fileWatch;
+
 void runTimers()
 {
     const auto now = Clock::now();
-    static Clock::time_point nextScan{};
+    static Clock::time_point nextScan{}, nextWatch{};
     if (now >= nextScan) {
         scanProcesses();
         nextScan = now + std::chrono::milliseconds(250);
+    }
+    if (now >= nextWatch) {
+        nextWatch = now + std::chrono::seconds(1);
+        ww::NativeFileSystem fs;
+        if (fileWatch.changed(fs)) {
+            if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
+            } else {
+                // The same as after Save in Admin View: stop every cell and
+                // start WonderWall again with the new files.
+                log("profile or catalog changed on disk; restarting with it");
+                restartAfterShutdown = true;
+                keepRunning = false;
+            }
+        }
     }
     supervisor->tick(now);
 }
@@ -966,6 +985,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n"
+                         "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }
 
@@ -1016,8 +1036,15 @@ int main(int argc, char **argv)
 {
     originalArgv = argv;
     std::string profilePath, settingsPath;
+    bool configCommand = false;
+    std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "config") { // the rest are config words: no X server needed (works over SSH)
+            configCommand = true;
+            configArgs.assign(argv + i + 1, argv + argc);
+            break;
+        }
         if (arg == "--profile" && i + 1 < argc) {
             profilePath = argv[++i];
         } else if (arg == "--settings" && i + 1 < argc) {
@@ -1029,6 +1056,19 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (configCommand) {
+        if (profilePath.empty()) {
+            const bool help = !configArgs.empty() && configArgs[0] == "help";
+            std::fputs(ww::cli::usage().c_str(), help ? stdout : stderr);
+            return help ? 0 : 2;
+        }
+        ww::NativeFileSystem fs;
+        const ww::cli::Result result = ww::cli::config(
+            configArgs, fs, profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
+        std::fputs(result.out.c_str(), stdout);
+        std::fputs(result.err.c_str(), stderr);
+        return result.exitCode;
+    }
     if (profilePath.empty()) {
         usage();
         return 2;
@@ -1038,6 +1078,11 @@ int main(int argc, char **argv)
     profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
+    {
+        ww::NativeFileSystem fs;
+        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath});
+        fileWatch.reset(fs);
+    }
 
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {

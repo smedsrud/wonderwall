@@ -87,4 +87,28 @@ bool saveProfile(FileSystem &fs, const std::string &path, const Profile &profile
     return fs.writeAtomic(lastGoodPath(path), text, error);
 }
 
+std::vector<std::string> ChangeWatch::read(FileSystem &fs) const
+{
+    std::vector<std::string> out;
+    for (const auto &path : paths_) {
+        std::string content, error;
+        out.push_back(fs.read(path, &content, &error) ? "=" + content : std::string("missing"));
+    }
+    return out;
+}
+
+void ChangeWatch::reset(FileSystem &fs)
+{
+    contents_ = read(fs);
+}
+
+bool ChangeWatch::changed(FileSystem &fs)
+{
+    std::vector<std::string> now = read(fs);
+    if (now == contents_)
+        return false;
+    contents_ = std::move(now);
+    return true;
+}
+
 } // namespace ww
