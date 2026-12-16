@@ -263,6 +263,7 @@ void loadEverything(const std::string &settingsPath)
 @property(nonatomic) ww::AdminView *admin;
 @property(nonatomic, strong) NSFont *font;
 @property(nonatomic) CGFloat ascent;
+- (void)send:(const ww::ui::InputEvent &)event;
 @end
 
 @interface WonderWallDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -275,6 +276,10 @@ void loadEverything(const std::string &settingsPath)
 - (void)setStoy:(BOOL)on;
 - (void)apply:(const ww::AdminView::Action &)action;
 - (void)writeStatus;
+- (void)readControl;
+- (void)stopAllCells;
+- (void)restartWithSavedProfile;
+- (void)runSelfTest;
 @end
 
 static WonderWallDelegate *appDelegate = nil;
