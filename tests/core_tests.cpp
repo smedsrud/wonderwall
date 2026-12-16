@@ -850,6 +850,17 @@ void testConfigCli()
     require(run({"check"}).exitCode == 1, "check fails on a broken profile");
     r = run({"set-app", "1", "clock"});
     require(r.exitCode == 0 && loadProfile(fs, P).source == ProfileSource::Profile, "an edit replaces the broken file");
+
+    saveProfile(fs, P, start);
+    r = run({"borders", "on"});
+    require(r.exitCode == 0 && saved().layout.borders() && r.out.find("borders on") != std::string::npos,
+            "borders on is saved and shown");
+    require(run({"borders", "maybe"}).exitCode == 2, "borders takes on or off");
+    r = run({"delete", "3"});
+    require(r.exitCode == 0 && saved().layout.cells().size() == 2 && r.out.find("cell 2 took its place") != std::string::npos,
+            "delete removes a cell and says who took its place");
+    require(run({"delete", "1"}).exitCode == 0 && saved().layout.cells().size() == 1, "delete down to one cell");
+    require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
 }
 
 void testAdminView()

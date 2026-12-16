@@ -86,7 +86,7 @@ std::string describe(const Profile &profile)
     std::string out = "Grid: " + std::to_string(layout.rows()) + (layout.rows() == 1 ? " row" : " rows") +
                       " x " + std::to_string(layout.columns()) + (layout.columns() == 1 ? " column" : " columns") +
                       "  (row sizes " + weights(layout.rowWeights()) + ", column sizes " +
-                      weights(layout.columnWeights()) + ")\n\n";
+                      weights(layout.columnWeights()) + (layout.borders() ? ", borders on" : "") + ")\n\n";
     std::size_t width = 1;
     for (const auto &c : layout.cells())
         width = std::max(width, std::to_string(c.id).size());
@@ -162,7 +162,9 @@ std::string usage()
            "  merge CELL right|down|OTHER   merge CELL with its neighbour or cell OTHER\n"
            "  add-row CELL                  a row of new empty cells below CELL\n"
            "  add-column CELL               a column of new empty cells right of CELL\n"
+           "  delete CELL                   delete CELL and its app; a neighbour takes its place\n"
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
+           "  borders on|off                lines between the cells\n"
            "  check                         check the profile as Save would\n"
            "\n"
            "Changes are checked like Admin View's Save and written at once; a running\n"
@@ -225,8 +227,10 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
 
     // Edits: CELL comes first.
     int cell = 0;
-    if (args.size() < 2 || (verb != "sizes" && !parseCell(args[1], &cell)))
-        return usageError(verb == "sizes" ? "usage: sizes rows|columns N,N,..."
+    const bool noCell = verb == "sizes" || verb == "borders";
+    if (args.size() < 2 || (!noCell && !parseCell(args[1], &cell)))
+        return usageError(verb == "sizes"     ? "usage: sizes rows|columns N,N,..."
+                          : verb == "borders" ? "usage: borders on|off"
                                           : "'" + verb + "' needs a cell number first.");
     std::string error;
     std::string done;
@@ -284,6 +288,18 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
             list += (list.empty() ? "" : ", ") + std::to_string(id);
         done = std::string(column ? "Column added right of" : "Row added below") + " cell " + std::to_string(cell) +
                ": new " + (added.size() == 1 ? "cell " : "cells ") + list + ".";
+    } else if (verb == "delete") {
+        if (args.size() != 2)
+            return usageError("usage: delete CELL");
+        int grown = 0;
+        if (!edit::removeCell(&profile, cell, &grown, &error))
+            return withWarning(failed(error));
+        done = "Cell " + std::to_string(cell) + " deleted; cell " + std::to_string(grown) + " took its place.";
+    } else if (verb == "borders") {
+        if (args.size() != 2 || (args[1] != "on" && args[1] != "off"))
+            return usageError("usage: borders on|off");
+        profile.layout.setBorders(args[1] == "on");
+        done = std::string("Borders between the cells: ") + args[1] + ".";
     } else if (verb == "sizes") {
         if (args.size() < 3 || (args[1] != "rows" && args[1] != "columns"))
             return usageError("usage: sizes rows|columns N,N,...");
