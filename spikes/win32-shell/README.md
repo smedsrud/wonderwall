@@ -13,7 +13,7 @@ Browsers, DPI scaling and multiple monitors are still to be tested.
 | App started by a launcher (`cmd /c start`) | Job Object per cell: every descendant is in the job; the cell ends when the job's *last* process ends |
 | Nothing escapes the cell | Process is created suspended and assigned to the job before it runs |
 | WonderWall crashes | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: Windows kills all cell processes |
-| Stop | `WM_CLOSE` to the job's windows, `TerminateJobObject` after 3 s |
+| Stop / restart / crash loop | Shared `ww::Supervisor`; `WM_CLOSE` to the job's windows, `TerminateJobObject` after 3 s |
 | Extra windows and dialogs | Centered and clamped inside the owning cell |
 | STOY / F10 | Topmost no-activate window re-raised on every foreground change; `RegisterHotKey` |
 | Control | `wonderwall-win32-spike --send "stop 2"` (WM_COPYDATA); atomically written status file |

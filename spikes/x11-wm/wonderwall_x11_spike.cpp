@@ -12,6 +12,7 @@
 // Not production code. No Qt, no toolkit, no extra libraries.
 
 #include "core/profile/profile.h"
+#include "core/supervisor/supervisor.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -37,29 +38,24 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Clock = ww::Clock;
 
 struct Rect { int x, y, w, h; };
 
 ww::Profile profile;
 
-enum class CellState { Stopped, Running, Exited };
-
+// Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
+// lives in the shared ww::Supervisor.
 struct Cell {
     int id = 0;                    // layout cell id from the profile
-    std::vector<std::string> argv;
-    CellState state = CellState::Stopped;
-    pid_t pid = 0;                 // process-group leader
-    bool userStopped = false;
-    Clock::time_point killDeadline{}; // SIGKILL the tree after this time
-    Clock::time_point restartAt{};
-    int restarts = 0;
+    pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
 };
 
@@ -74,7 +70,6 @@ Window root = None;
 int screenW = 0, screenH = 0;
 Window stoyMask = None;
 bool stoyOn = false;
-bool restartPolicy = false;
 bool otherWmRunning = false;
 int sigPipe[2] = {-1, -1};
 int controlFd = -1;
@@ -189,7 +184,7 @@ void scanProcesses()
             ++it;
     }
     for (size_t i = 0; i < cells.size(); ++i) {
-        if (cells[i].state == CellState::Running && live.count(cells[i].pid))
+        if (cells[i].pid > 0 && live.count(cells[i].pid))
             tracked[cells[i].pid] = {static_cast<int>(i), live[cells[i].pid].start};
     }
     // Propagate cell ownership down the tree until nothing changes.
@@ -220,16 +215,6 @@ void signalCellTree(int cellIndex, int sig)
     }
 }
 
-bool cellTreeAlive(int cellIndex)
-{
-    for (const auto &[pid, info] : tracked) {
-        ProcStat stat;
-        if (info.cell == cellIndex && readProcStat(pid, &stat) && stat.start == info.start)
-            return true;
-    }
-    return false;
-}
-
 pid_t windowPid(Window window)
 {
     Atom type;
@@ -253,7 +238,7 @@ int cellForWindow(Window window)
     pid_t pid = windowPid(window);
     for (int depth = 0; pid > 1 && depth < 32; ++depth) {
         for (size_t i = 0; i < cells.size(); ++i) {
-            if (cells[i].state == CellState::Running && cells[i].pid == pid)
+            if (cells[i].pid > 0 && cells[i].pid == pid)
                 return static_cast<int>(i);
         }
         pid = parentOf(pid);
@@ -261,7 +246,7 @@ int cellForWindow(Window window)
     // Fallback for clients that do not set _NET_WM_PID: the first running
     // cell that still waits for its window.
     for (size_t i = 0; i < cells.size(); ++i) {
-        if (cells[i].state == CellState::Running && cells[i].tiled == None)
+        if (cells[i].pid > 0 && cells[i].tiled == None)
             return static_cast<int>(i);
     }
     return -1;
@@ -386,47 +371,96 @@ void unmanage(Window window)
     clients.erase(it);
 }
 
-void startCell(Cell &cell)
+Cell *findCell(int id)
 {
-    if (cell.state == CellState::Running || cell.argv.empty())
-        return;
-    const pid_t pid = fork();
-    if (pid < 0) {
-        log("cell %d: fork failed: %s", cell.id, std::strerror(errno));
-        return;
+    for (auto &cell : cells) {
+        if (cell.id == id)
+            return &cell;
     }
-    if (pid == 0) {
-        setsid(); // own process group, so stop can signal the whole tree
-        sigset_t none;
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, nullptr);
-        std::vector<char *> argv;
-        for (auto &arg : cell.argv)
-            argv.push_back(arg.data());
-        argv.push_back(nullptr);
-        execvp(argv[0], argv.data());
-        std::fprintf(stderr, "[wonderwall] exec %s failed: %s\n", argv[0], std::strerror(errno));
-        _exit(127);
-    }
-    cell.pid = pid;
-    cell.state = CellState::Running;
-    cell.userStopped = false;
-    cell.killDeadline = {};
-    log("cell %d: started pid %d (%s)", cell.id, pid, cell.argv[0].c_str());
+    return nullptr;
 }
 
-void stopCell(Cell &cell)
+int indexOf(const Cell &cell)
 {
-    cell.userStopped = true;
-    cell.restartAt = {};
-    const int index = static_cast<int>(&cell - cells.data());
-    scanProcesses();
-    if (cell.state != CellState::Running && !cellTreeAlive(index))
-        return;
-    signalCellTree(index, SIGTERM);
-    cell.killDeadline = Clock::now() + std::chrono::seconds(3);
-    log("cell %d: stopping process tree of %d", cell.id, cell.pid);
+    return static_cast<int>(&cell - cells.data());
 }
+
+class X11Backend final : public ww::ProcessBackend
+{
+public:
+    bool start(int cellId, const std::vector<std::string> &command, std::string *error) override
+    {
+        Cell *cell = findCell(cellId);
+        if (!cell || command.empty())
+            return false;
+        // The child reports a failed exec through this pipe; a successful exec
+        // closes it (O_CLOEXEC), so the parent reads 0 bytes.
+        int report[2];
+        if (pipe2(report, O_CLOEXEC) != 0) {
+            *error = std::string("pipe: ") + std::strerror(errno);
+            return false;
+        }
+        const pid_t pid = fork();
+        if (pid < 0) {
+            *error = std::string("fork: ") + std::strerror(errno);
+            close(report[0]);
+            close(report[1]);
+            return false;
+        }
+        if (pid == 0) {
+            close(report[0]);
+            setsid(); // own process group, so stop can signal the whole tree
+            sigset_t none;
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            std::vector<char *> argv;
+            for (const auto &arg : command)
+                argv.push_back(const_cast<char *>(arg.c_str()));
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            const int code = errno;
+            [[maybe_unused]] ssize_t n = write(report[1], &code, sizeof code);
+            _exit(127);
+        }
+        close(report[1]);
+        int childErrno = 0;
+        ssize_t n;
+        do {
+            n = read(report[0], &childErrno, sizeof childErrno);
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n == static_cast<ssize_t>(sizeof childErrno)) {
+            waitpid(pid, nullptr, 0);
+            *error = command[0] + ": " + std::strerror(childErrno);
+            log("cell %d: cannot start %s", cellId, error->c_str());
+            return false;
+        }
+        cell->pid = pid;
+        log("cell %d: started pid %d (%s)", cellId, pid, command[0].c_str());
+        return true;
+    }
+
+    void requestStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId)) {
+            scanProcesses();
+            signalCellTree(indexOf(*cell), SIGTERM);
+            log("cell %d: stopping process tree of %d", cellId, cell->pid);
+        }
+    }
+
+    void forceStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId)) {
+            scanProcesses();
+            signalCellTree(indexOf(*cell), SIGKILL);
+            log("cell %d: forced kill", cellId);
+        }
+    }
+};
+
+X11Backend backend;
+std::unique_ptr<ww::Supervisor> supervisor;
 
 void reapChildren()
 {
@@ -435,20 +469,16 @@ void reapChildren()
     // As child subreaper we also reap orphaned grandchildren here.
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
         for (auto &cell : cells) {
-            if (cell.state != CellState::Running || cell.pid != pid)
+            if (cell.pid <= 0 || cell.pid != pid)
                 continue;
             // Leader is gone; take the rest of the cell's tree with it so a
             // restart never runs next to leftovers of the previous instance.
-            signalCellTree(static_cast<int>(&cell - cells.data()), SIGKILL);
-            cell.state = cell.userStopped ? CellState::Stopped : CellState::Exited;
-            cell.killDeadline = {};
+            signalCellTree(indexOf(cell), SIGKILL);
             log("cell %d: process %d exited (status %d)", cell.id, pid,
                 WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status));
-            if (!cell.userStopped && restartPolicy) {
-                const int backoff = std::min(1 << std::min(cell.restarts, 5), 30);
-                cell.restartAt = Clock::now() + std::chrono::seconds(backoff);
-                ++cell.restarts;
-            }
+            cell.pid = 0;
+            cell.tiled = None;
+            supervisor->onExited(cell.id, Clock::now());
         }
     }
 }
@@ -461,32 +491,7 @@ void runTimers()
         scanProcesses();
         nextScan = now + std::chrono::milliseconds(250);
     }
-    for (auto &cell : cells) {
-        const int index = static_cast<int>(&cell - cells.data());
-        if (cell.killDeadline != Clock::time_point{} && now >= cell.killDeadline) {
-            scanProcesses();
-            if (cellTreeAlive(index)) {
-                signalCellTree(index, SIGKILL);
-                log("cell %d: forced kill of remaining processes", cell.id);
-            }
-            cell.killDeadline = {};
-        }
-        if (cell.state == CellState::Exited && cell.restartAt != Clock::time_point{} &&
-            now >= cell.restartAt) {
-            cell.restartAt = {};
-            startCell(cell);
-        }
-    }
-}
-
-const char *stateName(CellState state)
-{
-    switch (state) {
-    case CellState::Stopped: return "stopped";
-    case CellState::Running: return "running";
-    case CellState::Exited: return "exited";
-    }
-    return "?";
+    supervisor->tick(now);
 }
 
 void writeStatus()
@@ -500,45 +505,37 @@ void writeStatus()
         return;
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
-        std::fprintf(file, "cell %d %s pid=%d window=0x%lx restarts=%d\n", cell.id,
-                     stateName(cell.state), cell.pid, cell.tiled, cell.restarts);
+        char extra[64];
+        std::snprintf(extra, sizeof extra, " pid=%d window=0x%lx", cell.pid, cell.tiled);
+        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
     }
     std::fclose(file);
     std::rename(tmp.c_str(), path.c_str()); // atomic replace
 }
 
-Cell *findCell(int id)
-{
-    for (auto &cell : cells) {
-        if (cell.id == id)
-            return &cell;
-    }
-    return nullptr;
-}
-
 bool handleCommand(const std::string &line)
 {
-    std::istringstream in(line);
-    std::string verb, arg;
-    in >> verb >> arg;
-    if (verb == "stoy") {
-        setStoy(arg == "on" || (arg == "toggle" && !stoyOn));
-    } else if (verb == "stop" || verb == "start") {
-        Cell *cell = findCell(std::atoi(arg.c_str()));
-        if (!cell) {
-            log("control: unknown cell '%s'", arg.c_str());
-        } else if (verb == "stop") {
-            stopCell(*cell);
-        } else {
-            cell->restarts = 0;
-            startCell(*cell);
-        }
-    } else if (verb == "quit") {
+    const ww::Command command = ww::parseCommand(line);
+    switch (command.kind) {
+    case ww::Command::Kind::Invalid:
+        log("control: %s", command.error.c_str());
+        return true;
+    case ww::Command::Kind::Quit:
         return false;
-    } else if (!verb.empty()) {
-        log("control: unknown command '%s'", verb.c_str());
+    case ww::Command::Kind::Stoy:
+        setStoy(command.toggle == ww::Command::Toggle::On ||
+                (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
+        return true;
+    case ww::Command::Kind::Report:
+        writeStatus();
+        return true;
+    default: {
+        std::string error;
+        if (!supervisor->apply(command, Clock::now(), &error))
+            log("control: %s", error.c_str());
+        return true;
     }
-    return true;
+    }
 }
 
 bool readControl(std::string *buffer)
@@ -687,7 +684,6 @@ int main(int argc, char **argv)
     }
     if (!loadProfile(profilePath))
         return 1;
-    restartPolicy = profile.restart;
 
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {
@@ -753,12 +749,10 @@ int main(int argc, char **argv)
     for (const auto &layoutCell : profile.layout.cells()) {
         Cell cell;
         cell.id = layoutCell.id;
-        if (const ww::AppSpec *app = profile.appForCell(layoutCell.id))
-            cell.argv = app->command; // exact argv: no shell, no splitting
         cells.push_back(cell);
     }
-    for (auto &cell : cells)
-        startCell(cell);
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
 
     std::string controlBuffer;
@@ -800,18 +794,11 @@ int main(int argc, char **argv)
     }
 
     log("shutting down");
-    for (auto &cell : cells)
-        stopCell(cell);
-    const auto deadline = Clock::now() + std::chrono::seconds(3);
-    while (Clock::now() < deadline) {
+    supervisor->stopAll(Clock::now());
+    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    while (Clock::now() < deadline && !supervisor->allDown()) {
         reapChildren();
-        scanProcesses();
-        bool anyRunning = false;
-        for (size_t i = 0; i < cells.size(); ++i)
-            anyRunning = anyRunning || cells[i].state == CellState::Running ||
-                         cellTreeAlive(static_cast<int>(i));
-        if (!anyRunning)
-            break;
+        supervisor->tick(Clock::now()); // forced kill after the stop timeout
         usleep(50000);
     }
     scanProcesses();

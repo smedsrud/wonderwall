@@ -28,7 +28,11 @@ fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
 # wait_for DESCRIPTION COMMAND...: poll for up to 10 s.
 wait_for() {
     local what=$1; shift
-    for _ in $(seq 100); do
+    local tries=100
+    if [[ $# -ge 2 && ${*: -1} =~ ^[0-9]+$ && $1 == grep ]]; then
+        tries=$(( ${*: -1} * 10 )); set -- "${@:1:$#-1}"
+    fi
+    for _ in $(seq "$tries"); do
         if "$@" >/dev/null 2>&1; then return 0; fi
         sleep 0.1
     done
@@ -151,6 +155,14 @@ echo "start 2" > "$CONTROL"
 wait_for "cell 2 back" is_viewable cell2 && sleep 0.3
 expect_geometry cell2 "640 0 640 400" "restarted cell 2 returns to its cell"
 
+echo "--- restart command"
+pid2=$(cell_pid 2)
+echo "restart 2" > "$CONTROL"
+wait_for "cell 2 new pid" bash -c "p=\$(sed -n 's/^cell 2 running pid=\\([0-9]*\\).*/\\1/p' '$STATUS'); [[ -n \$p && \$p != $pid2 && \$p != 0 ]]" \
+    && pass "restart replaces the process of cell 2" || fail "restart replaces the process of cell 2 ($(grep '^cell 2' "$STATUS"))"
+wait_for "cell 2 window" is_viewable cell2 && sleep 0.3
+expect_geometry cell2 "640 0 640 400" "restarted cell 2 is back in its cell"
+
 echo "--- crash restart"
 pid1=$(cell_pid 1)
 kill -9 "$pid1"
@@ -176,6 +188,24 @@ echo quit > "$CONTROL"
 wait_for "spike exit" bash -c "! kill -0 $SPIKE_PID"
 remaining=$(pgrep -c xterm || true)
 (( remaining == 0 )) && pass "shutdown stops all applications" || fail "shutdown stops all applications ($remaining left)"
+
+echo "--- missing program"
+cat > "$WORK/missing.json" <<PROFILE
+{"version": 1, "restart": true,
+ "layout": {"version": 1, "rowWeights": [1], "columnWeights": [1],
+            "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 1, "columnSpan": 1}]},
+ "apps": [{"cell": 1, "command": ["/opt/does-not-exist/app"]}]}
+PROFILE
+"$SPIKE" --profile "$WORK/missing.json" --control "$CONTROL" 2> "$WORK/missing.log" &
+MISSING_PID=$!
+wait_for "error in status" grep -q 'No such file' "$STATUS" \
+    && pass "a missing program is reported in the status ($(grep '^cell 1' "$STATUS" | cut -c1-60)...)" \
+    || fail "a missing program is reported in the status ($(cat "$STATUS" 2>/dev/null))"
+wait_for "failed state" grep -q '^cell 1 failed' "$STATUS" 20 \
+    && pass "a program that never starts ends as failed (crash-loop guard)" \
+    || fail "a program that never starts ends as failed ($(grep '^cell 1' "$STATUS"))"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $MISSING_PID"
 
 if (( FAILURES > 0 )); then
     echo "=== $FAILURES check(s) failed. Spike log:"

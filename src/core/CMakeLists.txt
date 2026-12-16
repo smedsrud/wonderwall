@@ -9,6 +9,8 @@ add_library(wonderwall_core STATIC
     profile/profile.h
     process/command_line.cpp
     process/command_line.h
+    supervisor/supervisor.cpp
+    supervisor/supervisor.h
 )
 target_compile_features(wonderwall_core PUBLIC cxx_std_20)
 target_include_directories(wonderwall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

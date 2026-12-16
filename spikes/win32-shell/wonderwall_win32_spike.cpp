@@ -24,10 +24,12 @@
 
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
+#include "core/supervisor/supervisor.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -41,19 +43,14 @@ constexpr UINT_PTR kTimerTick = 1;
 constexpr int kHotkeyF10 = 1;
 constexpr int kHotkeyF9 = 2;
 
-enum class CellState { Stopped, Running, Exited };
-
+// Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
+// lives in the shared ww::Supervisor.
 struct Cell {
     int id = 0;                // layout cell id from the profile
-    std::wstring command;      // empty: the cell has no application
-    HANDLE job = nullptr;
-    HANDLE process = nullptr;  // leader, kept only for diagnostics
-    DWORD pid = 0;
-    CellState state = CellState::Stopped;
-    bool userStopped = false;
-    ULONGLONG killAt = 0;      // GetTickCount64 deadline for TerminateJobObject
-    ULONGLONG restartAt = 0;
-    int restarts = 0;
+    HANDLE job = nullptr;      // every process of the current instance
+    DWORD pid = 0;             // leader while running, else 0
+    unsigned generation = 0;   // tags job notifications, so a late one from a
+                               // previous instance cannot end the new one
     HWND tiled = nullptr;
 };
 
@@ -62,7 +59,6 @@ std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
 bool stoyOn = false;
-bool restartPolicy = false;
 HANDLE completionPort = nullptr;
 std::wstring statusPath;
 RECT area{};               // work area of the primary monitor
@@ -267,59 +263,117 @@ BOOL CALLBACK closeJobWindows(HWND hwnd, LPARAM lparam)
     return TRUE;
 }
 
-void startCell(Cell &cell, int index)
+std::string narrow(const std::wstring &wide)
 {
-    if (cell.state == CellState::Running || cell.command.empty())
-        return;
-    if (cell.job)
-        CloseHandle(cell.job);
-    cell.job = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    // If WonderWall dies, Windows kills every application it started.
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    SetInformationJobObject(cell.job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
-    JOBOBJECT_ASSOCIATE_COMPLETION_PORT port{};
-    port.CompletionKey = reinterpret_cast<PVOID>(static_cast<ULONG_PTR>(index));
-    port.CompletionPort = completionPort;
-    SetInformationJobObject(cell.job, JobObjectAssociateCompletionPortInformation, &port, sizeof port);
+    if (wide.empty())
+        return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), length,
+                        nullptr, nullptr);
+    return out;
+}
 
-    std::wstring commandLine = cell.command; // CreateProcessW may modify it
-    STARTUPINFOW startup{};
-    startup.cb = sizeof startup;
-    PROCESS_INFORMATION info{};
-    // Start suspended and join the job before the first instruction runs, so
-    // no child process can be created outside the job.
-    if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE,
-                        CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &startup,
-                        &info)) {
-        log(L"cell %d: CreateProcess failed (%lu): %ls", cell.id, GetLastError(),
-            cell.command.c_str());
-        cell.state = CellState::Exited;
-        return;
+std::string systemMessage(DWORD code)
+{
+    wchar_t *text = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                       FORMAT_MESSAGE_IGNORE_INSERTS,
+                   nullptr, code, 0, reinterpret_cast<wchar_t *>(&text), 0, nullptr);
+    std::wstring message = text ? text : L"unknown error";
+    LocalFree(text);
+    while (!message.empty() && (message.back() == L'\n' || message.back() == L'\r'))
+        message.pop_back();
+    return narrow(message) + " (" + std::to_string(code) + ")";
+}
+
+Cell *findCell(int id, int *index = nullptr)
+{
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (cells[i].id == id) {
+            if (index)
+                *index = static_cast<int>(i);
+            return &cells[i];
+        }
     }
-    AssignProcessToJobObject(cell.job, info.hProcess);
-    ResumeThread(info.hThread);
-    CloseHandle(info.hThread);
-    if (cell.process)
-        CloseHandle(cell.process);
-    cell.process = info.hProcess;
-    cell.pid = info.dwProcessId;
-    cell.state = CellState::Running;
-    cell.userStopped = false;
-    cell.killAt = 0;
-    log(L"cell %d: started pid %lu (%ls)", cell.id, cell.pid, cell.command.c_str());
+    return nullptr;
 }
 
-void stopCell(Cell &cell, int index)
+constexpr ULONG_PTR jobKey(int index, unsigned generation)
 {
-    cell.userStopped = true;
-    cell.restartAt = 0;
-    if (cell.state != CellState::Running)
-        return;
-    EnumWindows(closeJobWindows, index); // polite first
-    cell.killAt = GetTickCount64() + 3000;
-    log(L"cell %d: stopping", cell.id);
+    return (static_cast<ULONG_PTR>(generation) << 16) | static_cast<ULONG_PTR>(index & 0xFFFF);
 }
+
+class Win32Backend final : public ww::ProcessBackend
+{
+public:
+    bool start(int cellId, const std::vector<std::string> &argv, std::string *error) override
+    {
+        int index = 0;
+        Cell *cell = findCell(cellId, &index);
+        if (!cell)
+            return false;
+        if (cell->job)
+            CloseHandle(cell->job);
+        ++cell->generation;
+        cell->job = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        // If WonderWall dies, Windows kills every application it started.
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(cell->job, JobObjectExtendedLimitInformation, &limits,
+                                sizeof limits);
+        JOBOBJECT_ASSOCIATE_COMPLETION_PORT port{};
+        port.CompletionKey = reinterpret_cast<PVOID>(jobKey(index, cell->generation));
+        port.CompletionPort = completionPort;
+        SetInformationJobObject(cell->job, JobObjectAssociateCompletionPortInformation, &port,
+                                sizeof port);
+
+        // argv from the profile, quoted exactly for CommandLineToArgvW.
+        std::wstring commandLine = widen(ww::windowsCommandLine(argv));
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        PROCESS_INFORMATION info{};
+        // Start suspended and join the job before the first instruction runs,
+        // so no child process can be created outside the job.
+        if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE,
+                            CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &startup,
+                            &info)) {
+            *error = argv[0] + ": " + systemMessage(GetLastError());
+            log(L"cell %d: cannot start: %ls", cellId, widen(*error).c_str());
+            CloseHandle(cell->job);
+            cell->job = nullptr;
+            return false;
+        }
+        AssignProcessToJobObject(cell->job, info.hProcess);
+        ResumeThread(info.hThread);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        cell->pid = info.dwProcessId;
+        log(L"cell %d: started pid %lu (%ls)", cellId, cell->pid, commandLine.c_str());
+        return true;
+    }
+
+    void requestStop(int cellId) override
+    {
+        int index = 0;
+        if (findCell(cellId, &index)) {
+            EnumWindows(closeJobWindows, index); // polite: WM_CLOSE to its windows
+            log(L"cell %d: stopping", cellId);
+        }
+    }
+
+    void forceStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId); cell && cell->job) {
+            TerminateJobObject(cell->job, 1);
+            log(L"cell %d: forced termination", cellId);
+        }
+    }
+};
+
+Win32Backend backend;
+std::unique_ptr<ww::Supervisor> supervisor;
 
 // Runs on its own thread; forwards job notifications to the UI thread.
 DWORD WINAPI jobThread(LPVOID)
@@ -335,34 +389,21 @@ DWORD WINAPI jobThread(LPVOID)
     return 0;
 }
 
-void onJobMessage(DWORD message, int index)
+void onJobMessage(DWORD message, ULONG_PTR key)
 {
+    const int index = static_cast<int>(key & 0xFFFF);
     if (index < 0 || index >= static_cast<int>(cells.size()))
         return;
-    Cell &cell = cells[index];
-    if (message != JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO || cell.state != CellState::Running)
-        return;
+    Cell &cell = cells[static_cast<size_t>(index)];
     // The cell ends when its last process ends, not when the leader ends:
     // launchers (cmd /c start, updaters) exit while the real app keeps running.
-    cell.state = cell.userStopped ? CellState::Stopped : CellState::Exited;
-    cell.killAt = 0;
-    cell.tiled = nullptr;
+    if (message != JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO || (key >> 16) != cell.generation ||
+        cell.pid == 0)
+        return;
     log(L"cell %d: all processes exited", cell.id);
-    if (!cell.userStopped && restartPolicy) {
-        const int backoff = std::min(1 << std::min(cell.restarts, 5), 30);
-        cell.restartAt = GetTickCount64() + static_cast<ULONGLONG>(backoff) * 1000;
-        ++cell.restarts;
-    }
-}
-
-const wchar_t *stateName(CellState state)
-{
-    switch (state) {
-    case CellState::Stopped: return L"stopped";
-    case CellState::Running: return L"running";
-    case CellState::Exited: return L"exited";
-    }
-    return L"?";
+    cell.pid = 0;
+    cell.tiled = nullptr;
+    supervisor->onExited(cell.id, ww::Clock::now());
 }
 
 void writeStatus()
@@ -373,11 +414,12 @@ void writeStatus()
     FILE *file = nullptr;
     if (_wfopen_s(&file, tmp.c_str(), L"w") != 0 || !file)
         return;
-    std::fwprintf(file, L"stoy %ls\n", stoyOn ? L"on" : L"off");
+    std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
-        std::fwprintf(file, L"cell %d %ls pid=%lu window=%p restarts=%d\n", cell.id,
-                      stateName(cell.state), cell.pid, static_cast<void *>(cell.tiled),
-                      cell.restarts);
+        char extra[64];
+        std::snprintf(extra, sizeof extra, " pid=%lu window=%p", cell.pid,
+                      static_cast<void *>(cell.tiled));
+        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
     }
     std::fclose(file);
     MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING); // atomic
@@ -385,18 +427,8 @@ void writeStatus()
 
 void onTick()
 {
-    const ULONGLONG now = GetTickCount64();
-    for (size_t i = 0; i < cells.size(); ++i) {
-        Cell &cell = cells[i];
-        if (cell.killAt && now >= cell.killAt) {
-            TerminateJobObject(cell.job, 1);
-            cell.killAt = 0;
-            log(L"cell %d: forced termination", cell.id);
-        }
-        if (cell.state == CellState::Exited && cell.restartAt && now >= cell.restartAt) {
-            cell.restartAt = 0;
-            startCell(cell, static_cast<int>(i));
-        }
+    supervisor->tick(ww::Clock::now());
+    for (auto &cell : cells) {
         if (cell.tiled)
             placeTiled(cell); // safety net in case an event was missed
     }
@@ -406,28 +438,24 @@ void onTick()
 
 bool handleCommand(const std::wstring &line)
 {
-    wchar_t verb[32] = {};
-    wchar_t arg[32] = {};
-    swscanf_s(line.c_str(), L"%31ls %31ls", verb, static_cast<unsigned>(_countof(verb)), arg,
-              static_cast<unsigned>(_countof(arg)));
-    const std::wstring v = verb;
-    const std::wstring a = arg;
-    if (v == L"stoy") {
-        setStoy(a == L"on" || (a == L"toggle" && !stoyOn));
-    } else if (v == L"stop" || v == L"start") {
-        const int number = _wtoi(arg);
-        for (size_t i = 0; i < cells.size(); ++i) {
-            if (cells[i].id != number)
-                continue;
-            if (v == L"stop") {
-                stopCell(cells[i], static_cast<int>(i));
-            } else {
-                cells[i].restarts = 0;
-                startCell(cells[i], static_cast<int>(i));
-            }
-        }
-    } else if (v == L"quit") {
+    const ww::Command command = ww::parseCommand(narrow(line));
+    switch (command.kind) {
+    case ww::Command::Kind::Invalid:
+        log(L"control: %ls", widen(command.error).c_str());
+        break;
+    case ww::Command::Kind::Quit:
         return false;
+    case ww::Command::Kind::Stoy:
+        setStoy(command.toggle == ww::Command::Toggle::On ||
+                (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
+        break;
+    case ww::Command::Kind::Report:
+        break;
+    default: {
+        std::string error;
+        if (!supervisor->apply(command, ww::Clock::now(), &error))
+            log(L"control: %ls", widen(error).c_str());
+    }
     }
     writeStatus();
     return true;
@@ -457,7 +485,7 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         onTick();
         return 0;
     case kMsgJob:
-        onJobMessage(static_cast<DWORD>(wparam), static_cast<int>(lparam));
+        onJobMessage(static_cast<DWORD>(wparam), static_cast<ULONG_PTR>(lparam));
         return 0;
     default:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -519,7 +547,6 @@ int wmain(int argc, wchar_t **argv)
     }
     if (!loadProfile(profilePath))
         return 1;
-    restartPolicy = profile.restart;
 
     // Physical pixels everywhere, so cell rectangles are exact on any DPI.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -569,12 +596,10 @@ int wmain(int argc, wchar_t **argv)
     for (const auto &layoutCell : profile.layout.cells()) {
         Cell cell;
         cell.id = layoutCell.id;
-        if (const ww::AppSpec *app = profile.appForCell(layoutCell.id))
-            cell.command = widen(ww::windowsCommandLine(app->command)); // argv, quoted exactly
         cells.push_back(cell);
     }
-    for (size_t i = 0; i < cells.size(); ++i)
-        startCell(cells[i], static_cast<int>(i));
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    supervisor->startAll(ww::Clock::now());
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
 
@@ -587,25 +612,27 @@ int wmain(int argc, wchar_t **argv)
     }
 
     log(L"shutting down");
+    supervisor->stopAll(ww::Clock::now());
+    const ULONGLONG deadline = GetTickCount64() + 4000;
+    while (!supervisor->allDown() && GetTickCount64() < deadline) {
+        // Keep pumping: job notifications arrive as window messages.
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        supervisor->tick(ww::Clock::now()); // forced termination after the stop timeout
+    }
     for (auto hook : hooks)
         UnhookWinEvent(hook);
-    for (size_t i = 0; i < cells.size(); ++i) {
-        cells[i].userStopped = true;
-        EnumWindows(closeJobWindows, static_cast<LPARAM>(i));
-    }
-    Sleep(1500);
     for (auto &cell : cells) {
         if (cell.job) {
             TerminateJobObject(cell.job, 0);
             CloseHandle(cell.job);
         }
-        if (cell.process)
-            CloseHandle(cell.process);
     }
     PostQueuedCompletionStatus(completionPort, 0, static_cast<ULONG_PTR>(-1), nullptr);
     WaitForSingleObject(thread, 2000);
-    for (auto &cell : cells)
-        cell.state = CellState::Stopped;
     writeStatus();
     return 0;
 }

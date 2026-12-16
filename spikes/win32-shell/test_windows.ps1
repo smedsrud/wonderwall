@@ -131,6 +131,15 @@ try {
     Send 'start 2'
     if (Wait-For 'cell 2 back' { (Rect 'cell2') -ne 'none' }) { Start-Sleep -Milliseconds 600; Expect-Rect 'cell2' 2 'restarted cell 2 returns to its cell' } else { Fail 'cell 2 starts again' }
 
+    Write-Host '--- restart command'
+    $pidBefore = [int](Probe pid 'cell2')
+    Send 'restart 2'
+    if (Wait-For 'cell 2 new process' { (StatusLine 2) -like '*running*' -and (Rect 'cell2') -ne 'none' -and [int](Probe pid 'cell2') -ne $pidBefore }) {
+        Start-Sleep -Milliseconds 600
+        Pass 'restart replaces the process of cell 2'
+        Expect-Rect 'cell2' 2 'restarted cell 2 is back in its cell'
+    } else { Fail "restart replaces the process of cell 2 ($(StatusLine 2))" }
+
     Write-Host '--- crash restart'
     Stop-Process -Id ([int](Probe pid 'cell1')) -Force
     if (Wait-For 'cell 1 restarted' { (StatusLine 1) -like '*running*restarts=1' -and (Rect 'cell1') -ne 'none' }) {
@@ -159,6 +168,20 @@ try {
         Stop-Process -Id $proc2.Id -Force
         if (Wait-For 'apps gone' { [int](Probe count 'cell1') -eq 0 }) { Pass 'KILL_ON_JOB_CLOSE: apps die with WonderWall' } else { Fail 'KILL_ON_JOB_CLOSE: apps die with WonderWall' }
     } else { Fail 'second spike instance starts' }
+
+    Write-Host '--- missing program'
+    $profile3 = Join-Path $work 'missing.json'
+    New-Profile $profile3 @([ordered]@{ cell = 1; command = @('C:\does-not-exist\app.exe') })
+    $status3 = Join-Path $work 'status3.txt'
+    $proc3 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'spike3.log') -ArgumentList @(
+        '--profile', "`"$profile3`"", '--status', "`"$status3`"")
+    if (Wait-For 'error in status' { (Get-Content $status3 -Raw) -match 'error=.*\(2\)' }) {
+        Pass "a missing program is reported in the status ($((Get-Content $status3) -match '^cell 1'))"
+    } else { Fail "a missing program is reported in the status ($(Get-Content $status3 -Raw))" }
+    if (Wait-For 'failed state' { (Get-Content $status3) -match '^cell 1 failed' } 30) { Pass 'a program that never starts ends as failed (crash-loop guard)' }
+    else { Fail "a program that never starts ends as failed ($(Get-Content $status3 -Raw))" }
+    Send 'quit'
+    Wait-For 'spike 3 exit' { $proc3.HasExited } | Out-Null
 }
 finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }

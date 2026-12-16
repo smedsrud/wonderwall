@@ -3,8 +3,11 @@
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
+#include "core/supervisor/supervisor.h"
 
+#include <chrono>
 #include <clocale>
+#include <map>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -316,6 +319,168 @@ void testWindowsCommandLine()
     require(windowsCommandLine({"a.exe", "C:\\no\\space"}) == "a.exe C:\\no\\space",
             "backslashes without quotes are literal");
 }
+
+struct FakeBackend : ProcessBackend
+{
+    std::map<int, int> starts, politeStops, kills;
+    std::map<int, bool> failStart;
+    bool start(int cellId, const std::vector<std::string> &, std::string *error) override
+    {
+        if (failStart[cellId]) {
+            *error = "program not found";
+            return false;
+        }
+        ++starts[cellId];
+        return true;
+    }
+    void requestStop(int cellId) override { ++politeStops[cellId]; }
+    void forceStop(int cellId) override { ++kills[cellId]; }
+};
+
+Profile threeCellProfile(bool restart)
+{
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    profile.restart = restart;
+    profile.apps = {{1, "", {"a"}}, {2, "", {"b"}}}; // cell 3 is empty
+    return profile;
+}
+
+void testSupervisorLifecycle()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+
+    sup.startAll(t);
+    require(sup.find(1)->state == CellState::Running && sup.find(2)->state == CellState::Running,
+            "startAll starts every configured cell");
+    require(sup.find(3)->state == CellState::Empty && backend.starts[3] == 0,
+            "cell without an app stays empty");
+    require(!sup.start(3, t), "starting an empty cell is refused");
+
+    // Operator stop: polite first, forced after the timeout.
+    sup.stop(1, t);
+    require(sup.find(1)->state == CellState::Stopping && backend.politeStops[1] == 1, "stop is polite first");
+    sup.tick(t + 2s);
+    require(backend.kills[1] == 0, "no forced kill before the timeout");
+    sup.tick(t + 3s);
+    require(backend.kills[1] == 1, "forced kill after the timeout");
+    sup.onExited(1, t + 3s);
+    require(sup.find(1)->state == CellState::Stopped, "stopped cell stays stopped");
+    sup.tick(t + 1min);
+    require(backend.starts[1] == 1, "a stopped cell is never restarted automatically");
+
+    // Unexpected exit: restart with growing back-off.
+    sup.onExited(2, t);
+    require(sup.find(2)->state == CellState::Waiting && sup.find(2)->restarts == 1, "crash schedules a restart");
+    require(sup.statusLine(2) == "cell 2 waiting restarts=1 error=\"exited unexpectedly\"", "status line format");
+    sup.tick(t + 999ms);
+    require(backend.starts[2] == 1, "first restart waits one second");
+    sup.tick(t + 1s);
+    require(backend.starts[2] == 2 && sup.find(2)->state == CellState::Running, "restart after one second");
+    sup.onExited(2, t + 1s);
+    sup.tick(t + 2s);
+    require(backend.starts[2] == 2, "second restart waits longer");
+    sup.tick(t + 3s);
+    require(backend.starts[2] == 3, "second restart after two seconds");
+    require(sup.statusLine(2, " pid=7") == "cell 2 running pid=7 restarts=2", "platform extra in status line");
+
+    // Duplicate or stale exit notifications are ignored.
+    sup.onExited(1, t + 5s);
+    require(sup.find(1)->state == CellState::Stopped, "stale exit notification is ignored");
+}
+
+void testSupervisorCrashLoopAndStableReset()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+    sup.startAll(t);
+    for (int i = 0; i < 5; ++i) {
+        sup.onExited(1, t);
+        t += 31s; // longer than any back-off used here
+        sup.tick(t);
+        if (i < 4)
+            t -= 30s; // keep the five exits inside the 60 s window
+    }
+    require(sup.find(1)->state == CellState::Failed, "five crashes within a minute => failed");
+    require(sup.find(1)->lastError.find("crash loop") == 0, "failure reason is recorded");
+    const int startsBefore = backend.starts[1];
+    sup.tick(t + 10min);
+    require(backend.starts[1] == startsBefore, "a failed cell is not restarted automatically");
+    require(sup.start(1, t + 10min) && sup.find(1)->state == CellState::Running &&
+                sup.find(1)->restarts == 0,
+            "operator start clears the failure");
+
+    // A long stable run resets the back-off counter.
+    auto u = t + 10min;
+    sup.onExited(1, u);
+    sup.tick(u + 1s);
+    sup.onExited(1, u + 1s + 1h);
+    require(sup.find(1)->restarts == 1, "restart counter resets after a stable run");
+}
+
+void testSupervisorStartFailureAndNoRestart()
+{
+    using namespace std::chrono_literals;
+    FakeBackend backend;
+    backend.failStart[1] = true;
+    Supervisor sup(threeCellProfile(true), backend);
+    auto t = Clock::time_point{} + 1h;
+    sup.startAll(t);
+    require(sup.find(1)->state == CellState::Waiting && sup.find(1)->lastError == "program not found",
+            "start failure is retried with the reason recorded");
+    for (int i = 0; i < 240; ++i) { // one minute of 250 ms ticks, as the platforms do
+        t += 250ms;
+        sup.tick(t);
+    }
+    require(sup.find(1)->state == CellState::Failed, "a program that never starts ends as failed");
+    require(backend.starts[1] == 0, "and it was never reported as started");
+
+    FakeBackend backend2;
+    Supervisor noRestart(threeCellProfile(false), backend2);
+    noRestart.startAll(t);
+    noRestart.onExited(2, t);
+    noRestart.tick(t + 1min);
+    require(noRestart.find(2)->state == CellState::Exited && backend2.starts[2] == 1,
+            "with restart off an exited cell stays down");
+
+    // Restart command: comes back once the old instance has exited.
+    noRestart.restart(1, t);
+    require(noRestart.find(1)->state == CellState::Stopping, "restart stops first");
+    noRestart.onExited(1, t + 1s);
+    require(noRestart.find(1)->state == CellState::Running && backend2.starts[1] == 2,
+            "restart starts again after the exit");
+    noRestart.stopAll(t);
+    for (const auto &cell : noRestart.cells()) {
+        if (cell.state == CellState::Stopping)
+            noRestart.onExited(cell.id, t);
+    }
+    require(noRestart.allDown(), "stopAll brings every cell down");
+}
+
+void testCommandParser()
+{
+    require(parseCommand("start 2").kind == Command::Kind::Start && parseCommand("start 2").cell == 2, "start");
+    require(parseCommand("  stop   12 ").kind == Command::Kind::Stop, "whitespace is tolerated");
+    require(parseCommand("restart 1").kind == Command::Kind::Restart, "restart");
+    require(parseCommand("stoy on").toggle == Command::Toggle::On, "stoy on");
+    require(parseCommand("stoy toggle").toggle == Command::Toggle::Flip, "stoy toggle");
+    require(parseCommand("quit").kind == Command::Kind::Quit, "quit");
+    require(parseCommand("status").kind == Command::Kind::Report, "status");
+    const char *bad[] = {"", "start", "start x", "start -1", "start 0", "start 1 2", "stoy",
+                         "stoy maybe", "quit now", "rm -rf /", "start 99999999"};
+    for (const char *line : bad) {
+        if (parseCommand(line).kind != Command::Kind::Invalid) {
+            std::fprintf(stderr, "accepted bad command: '%s'\n", line);
+            require(false, "bad command is rejected");
+        }
+    }
+    require(true, "all bad commands rejected");
+}
 }
 
 int main()
@@ -331,6 +496,10 @@ int main()
     testJson();
     testProfile();
     testWindowsCommandLine();
+    testSupervisorLifecycle();
+    testSupervisorCrashLoopAndStableReset();
+    testSupervisorStartFailureAndNoRestart();
+    testCommandParser();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }
