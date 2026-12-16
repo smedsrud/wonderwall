@@ -50,7 +50,8 @@ jobs:
                        {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
            "apps": []}
           JSON
-          WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" timeout 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
+          # macOS has no GNU timeout; perl alarm gives the same 60 s limit.
+          WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" perl -e 'alarm shift; exec @ARGV' 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
 
   core-sanitizers:
     runs-on: ubuntu-24.04
