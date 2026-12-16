@@ -1,1 +1,49 @@
-# wonderwall
+# WonderWall
+
+WonderWall is a native, fullscreen multi-window workspace for a dedicated display. It arranges selected external applications in configurable screen cells and provides an administration view for layouts and profiles.
+
+## Project status
+
+**Early development / proof of concept.** The repository is being established around the agreed product requirements. External-window placement is not implemented yet.
+
+## Product goals
+
+- Native desktop application; no browser-based UI, iframe, or embedded web engine.
+- One shared C++ codebase for Windows and Ubuntu Linux. macOS is used for development and feasibility testing, not as a production target.
+- Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers.
+- Per-cell application selection, launch, and a dedicated stop action.
+- JSON files for profiles and settings; no database.
+- Fullscreen kiosk operation with a global visual-noise privacy mask and an F10 recovery path to Admin View.
+- Prioritize reliability, low resource use, intuitive operation, and few dependencies.
+
+## Technology direction
+
+- C++20
+- Qt 6 Widgets (Qt Core, Gui, Widgets only)
+- CMake and Ninja
+- JSON configuration/profile files
+- Platform-specific native integration adapters
+
+## Important platform constraint
+
+Placing a real, interactive window owned by another process inside a WonderWall cell is not a portable Qt feature. Windows, macOS, and Linux Wayland have different restrictions. In particular, standard Wayland does not provide a general mechanism for arbitrary applications to be reparented into another application's window.
+
+The project will validate each platform approach before claiming that external windows can be embedded. Screenshot mirroring is not an acceptable substitute for the intended interaction model.
+
+## Build
+
+A Qt 6 development environment, CMake, and a C++20 compiler are required.
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+```
+
+## Documentation
+
+- [Architecture and implementation plan](docs/architecture.md)
+- [Requirements and platform constraints](docs/requirements-and-platform-constraints.md)
+
+## Current milestone
+
+Establish a buildable native shell and document the platform integration risks. The layout editor and genuine external-window integration will be implemented and validated as separate milestones.
