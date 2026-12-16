@@ -200,6 +200,10 @@ void AdminView::dragTo(int x, int y)
     const auto edges = drag_.columns ? working_.layout.columnEdges(preview_)
                                      : working_.layout.rowEdges(preview_);
     const auto i = static_cast<std::size_t>(drag_.edge);
+    if (drag_.edge < 1 || i + 1 >= edges.size()) {
+        drag_.active = false; // the line no longer exists (layout changed mid-drag)
+        return;
+    }
     const int lo = edges[i - 1] + kMinTrackPixels;
     const int hi = edges[i + 1] - kMinTrackPixels;
     if (lo >= hi)
@@ -234,6 +238,7 @@ void AdminView::layoutChanged(const std::string &what)
 {
     message_ = what;
     confirmClose_ = false;
+    drag_.active = false; // a drag never survives a layout change
 }
 
 AdminView::Action AdminView::press(const Button &button)
@@ -344,6 +349,7 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
     using Kind = ui::InputEvent::Kind;
     switch (event.kind) {
     case Kind::MouseDown: {
+        drag_.active = false; // a new press always ends an unfinished drag
         for (const auto &button : buttons()) {
             if (contains(button.rect, event.x, event.y))
                 return press(button);

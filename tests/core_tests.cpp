@@ -824,6 +824,23 @@ void testAdminView()
             smallOff = true;
     }
     require(!smallOff, "Admin View fits a 640x480 screen");
+
+    // Regression (found by fuzzing): the layout changes while a grid line is
+    // being dragged, so the dragged line no longer exists.
+    AdminView dragging(profile, settings, screen);
+    clickCell(dragging, 2);
+    clickButton(dragging, "split-h"); // three columns, the new line is visible in cell 2
+    const auto edges3 = dragging.profile().layout.columnEdges(dragging.previewRect());
+    const int dy = dragging.previewRect().y + 10;
+    dragging.handle({ui::InputEvent::Kind::MouseDown, edges3[2], dy}); // grab the last line
+    for (const auto &b : dragging.buttons()) {
+        if (b.id == "discard") // back to two columns, mouse still held
+            dragging.handle({ui::InputEvent::Kind::MouseDown, b.rect.x + 2, b.rect.y + 2});
+    }
+    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy});
+    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy});
+    require(dragging.profile().layout.columns() == 2 && dragging.profile().layout.validate(),
+            "a layout change during a drag cancels the drag safely");
 }
 
 int main()
