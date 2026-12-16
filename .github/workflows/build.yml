@@ -20,9 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: [ubuntu-24.04, windows-2022, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # macOS runners can wait long in the queue; that must not hit the limit.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 45 || 15 }}
     permissions:
       contents: read
     steps:
