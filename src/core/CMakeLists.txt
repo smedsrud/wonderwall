@@ -7,6 +7,10 @@ add_library(wonderwall_core STATIC
     admin/profile_edit.h
     cli/config_cli.cpp
     cli/config_cli.h
+    image/image.cpp
+    image/image.h
+    log/log_file.cpp
+    log/log_file.h
     ui/display_list.h
     json/json.cpp
     json/json.h

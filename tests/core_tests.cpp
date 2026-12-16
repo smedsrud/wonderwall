@@ -1,7 +1,9 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
+#include "core/image/image.h"
 #include "core/json/json.h"
+#include "core/log/log_file.h"
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
@@ -15,7 +17,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
 #include <string>
+#include <string_view>
 
 using namespace ww;
 
@@ -1022,6 +1029,150 @@ void testAdminView()
             "a layout change during a drag cancels the drag safely");
 }
 
+#include "png_samples.inc"
+
+bool pixelIs(const image::Rgba &img, int x, int y, int r, int g, int b, int a)
+{
+    const std::uint8_t *p = img.pixels.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) + static_cast<std::size_t>(x)) * 4;
+    return p[0] == r && p[1] == g && p[2] == b && p[3] == a;
+}
+
+void testPngDecoder()
+{
+    image::Rgba img;
+    std::string error;
+    require(image::decodePng(png_rgbaFilters, &img, &error), "PNG: RGBA with every filter decodes");
+    require(img.width == 5 && img.height == 5 && img.pixels.size() == 100, "PNG: RGBA size");
+    bool all = true;
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 5; ++x)
+            all = all && pixelIs(img, x, y, x * 50, y * 60, (x * y * 13) & 255, 255 - x * 10);
+    require(all, "PNG: filters None/Sub/Up/Average/Paeth are undone");
+
+    for (const std::string_view data : {png_rgbStored, png_rgbFixed}) {
+        require(image::decodePng(data, &img, &error), "PNG: stored and fixed-Huffman blocks decode");
+        require(img.width == 3 && img.height == 2 && pixelIs(img, 0, 0, 255, 0, 0, 255) &&
+                    pixelIs(img, 2, 0, 0, 0, 255, 255) && pixelIs(img, 2, 1, 70, 80, 90, 255),
+                "PNG: RGB pixels are right");
+    }
+    require(image::decodePng(png_palette, &img, &error), "PNG: 2-bit palette decodes");
+    require(img.width == 4 && pixelIs(img, 0, 0, 255, 0, 0, 0) && pixelIs(img, 1, 0, 0, 255, 0, 128) &&
+                pixelIs(img, 2, 0, 0, 0, 255, 255) && pixelIs(img, 3, 0, 255, 255, 255, 255),
+            "PNG: palette with tRNS alpha");
+    require(image::decodePng(png_gray16, &img, &error), "PNG: 16-bit grey decodes");
+    require(pixelIs(img, 0, 0, 0x12, 0x12, 0x12, 255) && pixelIs(img, 1, 0, 0xff, 0xff, 0xff, 255),
+            "PNG: 16-bit grey keeps the high byte");
+    require(image::decodePng(png_gray1, &img, &error), "PNG: 1-bit grey decodes");
+    require(img.width == 3 && pixelIs(img, 0, 0, 255, 255, 255, 255) && pixelIs(img, 1, 0, 0, 0, 0, 255) &&
+                pixelIs(img, 2, 0, 255, 255, 255, 255),
+            "PNG: 1-bit grey is scaled to 0/255");
+    require(image::decodePng(png_rgbTrns, &img, &error), "PNG: RGB with tRNS decodes");
+    require(pixelIs(img, 0, 0, 0, 0, 0, 0) && pixelIs(img, 1, 0, 9, 9, 9, 255), "PNG: RGB tRNS colour is transparent");
+    require(image::decodePng(png_grayAlpha, &img, &error) && pixelIs(img, 0, 0, 200, 200, 200, 100),
+            "PNG: grey with alpha");
+    require(image::decodePng(png_big, &img, &error) && img.width == 64 && img.height == 64 &&
+                pixelIs(img, 63, 63, (63 * 4) & 255, (63 * 4) & 255, 0, 255) &&
+                pixelIs(img, 10, 20, 40, 80, 90, 255),
+            "PNG: a bigger dynamic-Huffman image");
+
+    error.clear();
+    require(!image::decodePng(png_interlaced, &img, &error) && !error.empty(), "PNG: interlaced is refused with a reason");
+    require(!image::decodePng("not a png", &img, &error), "PNG: garbage is refused");
+    require(!image::decodePng(std::string_view(), &img, &error), "PNG: empty input is refused");
+    require(!image::decodePng(png_big, &img, &error, 32), "PNG: images bigger than maxSide are refused");
+    // Every truncation and every single-byte change must fail cleanly or decode,
+    // never crash or read out of bounds.
+    const std::string big(png_big);
+    for (std::size_t n = 0; n < big.size(); n += 7)
+        require(!image::decodePng(std::string_view(big.data(), n), &img, &error), "PNG: truncated input is refused");
+    std::string mutated = big;
+    for (std::size_t i = 8; i < mutated.size(); i += 3) {
+        const char saved = mutated[i];
+        mutated[i] = static_cast<char>(saved ^ 0x5a);
+        (void)image::decodePng(mutated, &img, &error);
+        mutated[i] = saved;
+    }
+    require(true, "PNG: mutated input does not crash");
+
+#ifdef WW_SOURCE_DIR
+    std::ifstream logo(std::string(WW_SOURCE_DIR) + "/examples/macos/logo.png", std::ios::binary);
+    const std::string logoData((std::istreambuf_iterator<char>(logo)), std::istreambuf_iterator<char>());
+    require(image::decodePng(logoData, &img, &error) && img.width == 960 && img.height == 320,
+            "PNG: the example logo.png decodes");
+    bool opaque = false, transparent = false;
+    for (std::size_t i = 3; i < img.pixels.size(); i += 4) {
+        opaque = opaque || img.pixels[i] == 255;
+        transparent = transparent || img.pixels[i] == 0;
+    }
+    require(opaque && transparent, "PNG: the example logo has opaque and transparent pixels");
+#endif
+}
+
+void testImageScaleAndNoise()
+{
+    image::Rgba img;
+    img.width = 4;
+    img.height = 2;
+    img.pixels.assign(32, 0);
+    for (std::size_t i = 0; i < 32; i += 4) {
+        img.pixels[i] = 200;
+        img.pixels[i + 3] = 255;
+    }
+    const image::Rgba half = image::scaleToFit(img, 2, 100);
+    require(half.width == 2 && half.height == 1 && pixelIs(half, 0, 0, 200, 0, 0, 255), "image: shrinking keeps aspect and colour");
+    const image::Rgba up = image::scaleToFit(img, 40, 40);
+    require(up.width == 40 && up.height == 20 && pixelIs(up, 20, 10, 200, 0, 0, 255), "image: growing keeps aspect and colour");
+    require(image::scaleToFit(img, 0, 10).pixels.empty(), "image: no room gives an empty image");
+
+    image::Rgba clear = img;
+    clear.pixels[3] = 0; // first pixel transparent
+    const auto bgra = image::toBgra(clear, ui::Color{10, 20, 30});
+    require(bgra.size() == 32 && bgra[0] == 30 && bgra[1] == 20 && bgra[2] == 10 && bgra[3] == 255,
+            "image: transparent pixels show the background, as BGRA");
+    require(bgra[4] == 0 && bgra[5] == 0 && bgra[6] == 200, "image: opaque pixels keep their colour, as BGRA");
+
+    const auto a = image::noiseTile(64, 1), b = image::noiseTile(64, 2);
+    require(a.size() == 64 * 64 * 4 && a != b, "noise: tiles have the right size and differ by seed");
+    std::set<int> levels;
+    bool grey = true;
+    for (std::size_t i = 0; i < a.size(); i += 4) {
+        levels.insert(a[i]);
+        grey = grey && a[i] == a[i + 1] && a[i + 1] == a[i + 2] && a[i + 3] == 255;
+    }
+    require(grey && levels.size() > 32, "noise: grey static with many levels, not a black screen");
+    require(image::noiseTile(64, 1) == a, "noise: the same seed gives the same tile");
+}
+
+void testLogFile()
+{
+    require(LogFile::timestamp(0) == "1970-01-01T00:00:00Z", "log: UTC ISO timestamp");
+    require(LogFile::timestamp(1797415445) == "2026-12-16T10:04:05Z", "log: timestamp of a 2026 date");
+    const auto dir = std::filesystem::temp_directory_path() / ("ww-log-test-" + std::to_string(std::rand()));
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "wonderwall.log";
+    {
+        LogFile log;
+        require(log.open(path, 100), "log: opens");
+        log.write("first line");
+        std::ifstream in(path);
+        std::string line;
+        std::getline(in, line);
+        require(line.size() == 21 + 10 && line.substr(20) == " first line" && line[10] == 'T',
+                "log: lines are flushed with a timestamp");
+        for (int i = 0; i < 10; ++i)
+            log.write("line number " + std::to_string(i));
+    }
+    auto rotated = path;
+    rotated += ".1";
+    require(std::filesystem::exists(rotated), "log: a full file is rotated to .1");
+    require(std::filesystem::file_size(path) <= 100 + 64, "log: the current file stays small");
+    LogFile bad;
+    std::string error;
+    require(!bad.open(dir / "missing" / "x.log", 100, &error) && !error.empty(), "log: an unwritable path is reported");
+    bad.write("ignored"); // must not crash
+    std::filesystem::remove_all(dir);
+}
+
 int main()
 {
     testBasicEditing();
@@ -1046,6 +1197,9 @@ int main()
     testBrowserAppUrl();
     testAdminView();
     testConfigCli();
+    testPngDecoder();
+    testImageScaleAndNoise();
+    testLogFile();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

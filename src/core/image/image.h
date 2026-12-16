@@ -1,0 +1,43 @@
+#pragma once
+
+// Images for WonderWall's own surfaces: the logo in empty cells and the
+// STOY static. Standard library only, so Linux (libX11) and Windows (GDI)
+// can show a PNG without an image library.
+
+#include "core/ui/display_list.h"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ww::image {
+
+// 8-bit RGBA, rows top to bottom, not premultiplied.
+struct Rgba
+{
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> pixels; // width * height * 4
+};
+
+// Decodes a PNG: every colour type and bit depth of the standard, with
+// transparency (tRNS). Interlaced PNGs are refused with a clear error.
+// Hostile input is safe: sizes are bounded by `maxSide` and every read is
+// checked.
+bool decodePng(std::string_view data, Rgba *out, std::string *error = nullptr, int maxSide = 8192);
+
+// Scaled to fit inside maxWidth x maxHeight, aspect kept (area average when
+// shrinking, bilinear when growing). An empty image if it does not fit at all.
+Rgba scaleToFit(const Rgba &image, int maxWidth, int maxHeight);
+
+// Composited over a solid background, as 32-bit B,G,R,255 per pixel: the
+// layout of a top-down Windows DIB and of a little-endian X11 TrueColor image.
+std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
+
+// STOY: a square tile of television static (grey noise in blocks of `grain`
+// pixels), as B,G,R,255. Different seeds give different frames; showing
+// them in turn at random offsets makes the screen flicker like static.
+std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
+
+} // namespace ww::image
