@@ -50,7 +50,7 @@ jobs:
                        {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
            "apps": []}
           JSON
-          cp examples/macos/logo.svg "$RUNNER_TEMP/ww/"   # empty cells show it
+          cp examples/macos/logo.png "$RUNNER_TEMP/ww/"   # empty cells show it
           # macOS has no GNU timeout; perl alarm gives the same 60 s limit.
           WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" perl -e 'alarm shift; exec @ARGV' 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
 

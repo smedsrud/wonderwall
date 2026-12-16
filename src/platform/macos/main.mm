@@ -95,13 +95,13 @@ struct WallCell {
 // The wall's content view: web cells are its subviews.
 NSView *wallHost = nil;
 
-// logo.svg next to the profile: shown in every cell without an app.
+// logo.png next to the profile: shown in every cell without an app.
 NSImage *wallLogo = nil;
 
 std::string logoPath()
 {
     const auto slash = profilePath.find_last_of('/');
-    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.svg";
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
 }
 
 // A browser started with --app=URL is shown by WonderWall itself (WebKit):
@@ -1342,7 +1342,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     check(self.adminWindow.visible && adminView && !adminView->dirty() &&
               adminView->message().find("Saved") == 0,
           "Admin View stays open after Save and says so");
-    // The wall: with logo.svg next to the profile, empty cells show it.
+    // The wall: with logo.png next to the profile, empty cells show it.
     if (wallLogo) {
         [self.wallView setNeedsDisplay:YES];
         NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
@@ -1366,9 +1366,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                     ++drawn;
             }
         }
-        check(total > 0 && drawn * 20 > total, "an empty cell shows logo.svg");
+        check(total > 0 && drawn * 20 > total, "an empty cell shows logo.png");
     } else {
-        std::printf("note: no logo.svg next to the profile; logo check skipped\n");
+        std::printf("note: no logo.png next to the profile; logo check skipped\n");
     }
 
     // A web cell: a browser --app command is shown by WonderWall itself.

@@ -8,7 +8,7 @@ computer, for example over SSH. There are two parts:
   atomically. It needs no display and does not talk to the running
   WonderWall at all.
 - **The running WonderWall** checks the profile, `settings.json` (and, on
-  the Mac, `logo.svg`) once a second. When one has changed and the profile is
+  the Mac, `logo.png`) once a second. When one has changed and the profile is
   valid, it stops every cell and starts again with the new files, just as
   after *Save* in Admin View. A file that cannot be used is ignored and
   logged; the wall keeps running as it was.
