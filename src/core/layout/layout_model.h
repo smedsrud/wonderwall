@@ -81,6 +81,9 @@ public:
     // the cells cover the area with no gaps or overlaps.
     std::vector<Rect> cellRects(const Rect &area) const;
     Rect cellRect(int cellId, const Rect &area) const;
+    // Pixel positions of the track edges (columns + 1 / rows + 1 values).
+    std::vector<int> columnEdges(const Rect &area) const;
+    std::vector<int> rowEdges(const Rect &area) const;
 
     std::string toJson() const;
     json::Value toJsonValue() const;

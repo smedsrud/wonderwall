@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(WonderWall VERSION 0.1.0 DESCRIPTION "Native fullscreen multi-window workspace" LANGUAGES C CXX)
+project(WonderWall VERSION 0.1.0 DESCRIPTION "Native fullscreen multi-window workspace" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +61,11 @@ if(WONDERWALL_PLATFORM STREQUAL "x11")
     if(BUILD_TESTING AND WONDERWALL_E2E)
         add_test(NAME e2e_x11
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/x11_test.sh $<TARGET_FILE:wonderwall>)
+        add_test(NAME e2e_x11_admin
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/x11_admin.sh $<TARGET_FILE:wonderwall>)
+        # Each test starts its own Xvfb on its own display number.
+        set_tests_properties(e2e_x11 PROPERTIES ENVIRONMENT "DISPLAY_NUM=97")
+        set_tests_properties(e2e_x11_admin PROPERTIES ENVIRONMENT "DISPLAY_NUM=95")
     endif()
 elseif(WONDERWALL_PLATFORM STREQUAL "win32")
     add_executable(wonderwall src/platform/win32/main.cpp)
@@ -107,4 +112,8 @@ if(WONDERWALL_FUZZ)
     target_link_libraries(fuzz_profile PRIVATE wonderwall_core)
     target_compile_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
     target_link_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_admin tests/fuzz_admin.cpp)
+    target_link_libraries(fuzz_admin PRIVATE wonderwall_core)
+    target_compile_options(fuzz_admin PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_admin PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()

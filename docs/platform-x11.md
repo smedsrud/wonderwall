@@ -33,10 +33,19 @@ Layout and applications come from a WonderWall profile (`--profile`), parsed
 by the shared core in `src/core`. Each app is an argv list, so nothing is
 split or expanded by a shell. F9 toggles STOY in WonderWall only.
 
+## Admin View
+
+F10 opens Admin View (and turns STOY off); it also opens by itself when the
+profile could not be used. It is an override-redirect window above all cells,
+painted from the core's `ww::AdminView` display list with core X fonts
+(`xfonts-base`; the Unicode fixed font if present, else Latin-1). Save writes
+the profile atomically, stops every cell and restarts WonderWall with the new
+layout. `tests/e2e/x11_admin.sh` drives it with real clicks and keys.
+
 ## Runtime dependencies
 
-`libc`, `libX11` (and its own `libxcb`, `libXau`, `libXdmcp`) and an X server
-(`xserver-xorg`). libstdc++ is linked statically.
+`libc`, `libX11` (and its own `libxcb`, `libXau`, `libXdmcp`), an X server
+(`xserver-xorg`) and its fonts (`xfonts-base`). libstdc++ is linked statically.
 
 ## Build and test
 

@@ -1,6 +1,9 @@
 # WonderWall core: platform independent, C++20 standard library only.
 # Linked by the platform shells (src/platform) and the tests.
 add_library(wonderwall_core STATIC
+    admin/admin_view.cpp
+    admin/admin_view.h
+    ui/display_list.h
     json/json.cpp
     json/json.h
     layout/layout_model.cpp

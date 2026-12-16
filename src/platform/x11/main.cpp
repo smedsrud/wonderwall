@@ -10,6 +10,7 @@
 //
 // No Qt, no toolkit, no extra libraries.
 
+#include "core/admin/admin_view.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
@@ -54,6 +55,11 @@ ww::Profile profile;
 ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
 std::string settingsLine = "settings missing";
+ww::Settings loadedSettings;     // the catalog, for Admin View
+std::string profilePathForSave;  // where Admin View saves
+char **originalArgv = nullptr;   // to restart with the saved profile
+bool keepRunning = true;
+bool restartAfterShutdown = false;
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
@@ -80,6 +86,19 @@ int controlFd = -1;
 std::string controlPath;
 std::vector<Cell> cells;
 std::map<Window, Client> clients;
+
+struct AdminUi {
+    Window window = None;
+    Pixmap buffer = None;
+    GC gc = nullptr;
+    XFontStruct *font = nullptr;
+    bool unicodeFont = false; // iso10646 font: draw UCS-2, else Latin-1
+    ww::ui::FontMetrics metrics;
+    int ascent = 12;
+    std::unique_ptr<ww::AdminView> view;
+    bool open = false;
+};
+AdminUi admin;
 
 // Every process descended from a cell, keyed by pid. The start time guards
 // against PID reuse. Orphans re-parent to us (child subreaper), so this map
@@ -521,6 +540,18 @@ void writeStatus()
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
+    std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
+    if (admin.open && admin.view) {
+        // Geometry of the Admin View controls, for automated tests and support.
+        for (const auto &b : admin.view->buttons())
+            std::fprintf(file, "button %s %d %d %d %d enabled=%d\n", b.id.c_str(), b.rect.x, b.rect.y,
+                         b.rect.width, b.rect.height, b.enabled ? 1 : 0);
+        for (const auto &c : admin.view->profile().layout.cells()) {
+            const ww::Rect r = admin.view->previewCellRect(c.id);
+            std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x, r.y, r.width, r.height);
+        }
+        std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
+    }
     for (const auto &cell : cells) {
         char extra[64];
         std::snprintf(extra, sizeof extra, " pid=%d window=0x%lx", cell.pid, cell.tiled);
@@ -589,8 +620,257 @@ bool isFullscreenRequest(const XClientMessageEvent &event)
             static_cast<Atom>(event.data.l[2]) == aNetWmStateFullscreen);
 }
 
+// ---- Admin View ----------------------------------------------------------
+// The logic is ww::AdminView (core). Here: an override-redirect window on top
+// of everything, painted from its DisplayList with core X fonts, and input.
+
+
+unsigned long pixelFor(ww::ui::Color c)
+{
+    Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy));
+    if (visual->c_class == TrueColor) {
+        const auto channel = [](unsigned long mask, unsigned value) {
+            if (!mask)
+                return 0UL;
+            const int shift = __builtin_ctzl(mask);
+            const unsigned long max = mask >> shift;
+            return ((value * max + 127) / 255) << shift;
+        };
+        return channel(visual->red_mask, c.r) | channel(visual->green_mask, c.g) |
+               channel(visual->blue_mask, c.b);
+    }
+    XColor color{};
+    color.red = static_cast<unsigned short>(c.r * 257);
+    color.green = static_cast<unsigned short>(c.g * 257);
+    color.blue = static_cast<unsigned short>(c.b * 257);
+    XAllocColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)), &color);
+    return color.pixel;
+}
+
+void initAdmin()
+{
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    attrs.background_pixel = pixelFor(ww::ui::colors::background);
+    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                       KeyPressMask;
+    admin.window = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW),
+                                 static_cast<unsigned>(screenH), 0, CopyFromParent, InputOutput,
+                                 CopyFromParent, CWOverrideRedirect | CWBackPixel | CWEventMask,
+                                 &attrs);
+    XStoreName(dpy, admin.window, "WonderWall Admin View");
+    admin.buffer = XCreatePixmap(dpy, admin.window, static_cast<unsigned>(screenW),
+                                 static_cast<unsigned>(screenH),
+                                 static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))));
+    admin.gc = XCreateGC(dpy, admin.window, 0, nullptr);
+    // Core X fonts ship with the X server (xfonts-base): no font library.
+    // Prefer the Unicode build of the fixed font; fall back to Latin-1.
+    static const struct { const char *name; bool unicode; } fonts[] = {
+        {"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso10646-1", true},
+        {"-misc-fixed-medium-r-normal--13-*-*-*-c-80-iso10646-1", true},
+        {"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso8859-1", false},
+        {"-misc-fixed-medium-r-semicondensed--13-*-*-*-c-60-iso8859-1", false},
+        {"9x15", false},
+        {"fixed", false},
+    };
+    for (const auto &candidate : fonts) {
+        if ((admin.font = XLoadQueryFont(dpy, candidate.name))) {
+            admin.unicodeFont = candidate.unicode;
+            log("Admin View font: %s", candidate.name);
+            break;
+        }
+    }
+    if (admin.font) {
+        XSetFont(dpy, admin.gc, admin.font->fid);
+        admin.metrics.charWidth = admin.font->max_bounds.width;
+        admin.metrics.lineHeight = admin.font->ascent + admin.font->descent;
+        admin.ascent = admin.font->ascent;
+    }
+    admin.metrics.lineHeight += 2;
+}
+
+std::vector<char32_t> decodeUtf8(const std::string &text)
+{
+    std::vector<char32_t> out;
+    for (std::size_t i = 0; i < text.size();) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        int extra = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : (b & 0xF8) == 0xF0 ? 3 : -1;
+        if (extra < 0 || i + static_cast<std::size_t>(extra) >= text.size() + (extra == 0 ? 1 : 0)) {
+            out.push_back(U'?');
+            ++i;
+            continue;
+        }
+        char32_t cp = extra == 0 ? b : b & (0x3F >> extra);
+        for (int k = 1; k <= extra; ++k)
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + static_cast<std::size_t>(k)]) & 0x3F);
+        out.push_back(cp);
+        i += static_cast<std::size_t>(extra) + 1;
+    }
+    return out;
+}
+
+void drawAdmin()
+{
+    if (!admin.open || !admin.view)
+        return;
+    ww::ui::DisplayList list;
+    admin.view->render(&list, [](int id) {
+        const ww::CellStatus *status = supervisor->find(id);
+        return status ? std::string(ww::stateName(status->state)) : std::string();
+    });
+    for (const auto &cmd : list.commands()) {
+        XSetForeground(dpy, admin.gc, pixelFor(cmd.color));
+        const auto &r = cmd.rect;
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill:
+            XFillRectangle(dpy, admin.buffer, admin.gc, r.x, r.y, static_cast<unsigned>(std::max(0, r.width)),
+                           static_cast<unsigned>(std::max(0, r.height)));
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            for (int i = 0; i < cmd.thickness && r.width - 2 * i > 1 && r.height - 2 * i > 1; ++i)
+                XDrawRectangle(dpy, admin.buffer, admin.gc, r.x + i, r.y + i,
+                               static_cast<unsigned>(r.width - 1 - 2 * i),
+                               static_cast<unsigned>(r.height - 1 - 2 * i));
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            const auto codePoints = decodeUtf8(cmd.text);
+            if (admin.unicodeFont) {
+                std::vector<XChar2b> text;
+                for (char32_t cp : codePoints) {
+                    const auto c = cp > 0xFFFF ? char32_t('?') : cp;
+                    text.push_back({static_cast<unsigned char>(c >> 8), static_cast<unsigned char>(c & 0xFF)});
+                }
+                XDrawString16(dpy, admin.buffer, admin.gc, r.x, r.y + admin.ascent + 1, text.data(),
+                              static_cast<int>(text.size()));
+            } else {
+                std::string latin1;
+                for (char32_t cp : codePoints)
+                    latin1.push_back(cp < 0x100 ? static_cast<char>(cp) : '?'); // æøå are Latin-1
+                XDrawString(dpy, admin.buffer, admin.gc, r.x, r.y + admin.ascent + 1, latin1.data(),
+                            static_cast<int>(latin1.size()));
+            }
+            break;
+        }
+        }
+    }
+    XCopyArea(dpy, admin.buffer, admin.window, admin.gc, 0, 0, static_cast<unsigned>(screenW),
+              static_cast<unsigned>(screenH), 0, 0);
+}
+
+void openAdmin(const char *why)
+{
+    if (admin.open)
+        return;
+    setStoy(false);
+    // Start from the profile as it is now; the catalog is the app allowlist.
+    admin.view = std::make_unique<ww::AdminView>(profile, loadedSettings,
+                                                 ww::Rect{0, 0, screenW, screenH}, admin.metrics);
+    admin.open = true;
+    XMapRaised(dpy, admin.window);
+    XGrabKeyboard(dpy, admin.window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+    log("Admin View opened (%s)", why);
+    drawAdmin();
+}
+
+void closeAdmin()
+{
+    admin.open = false;
+    XUngrabKeyboard(dpy, CurrentTime);
+    XUnmapWindow(dpy, admin.window);
+    log("Admin View closed");
+}
+
+void applyAdminAction(const ww::AdminView::Action &action)
+{
+    using Kind = ww::AdminView::Action::Kind;
+    switch (action.kind) {
+    case Kind::Save: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveProfile(fs, profilePathForSave, action.profile, &error);
+        admin.view->onSaved(ok, error);
+        if (ok) {
+            // Simplest robust way to apply a new layout: stop every cell,
+            // then start WonderWall again with the saved profile.
+            log("profile saved; restarting with the new layout");
+            restartAfterShutdown = true;
+            keepRunning = false;
+        } else {
+            log("profile save failed: %s", error.c_str());
+        }
+        break;
+    }
+    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
+    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::Close: closeAdmin(); break;
+    case Kind::Nothing: break;
+    }
+}
+
+ww::ui::Key adminKey(KeySym sym)
+{
+    switch (sym) {
+    case XK_Left: return ww::ui::Key::Left;
+    case XK_Right: return ww::ui::Key::Right;
+    case XK_Up: return ww::ui::Key::Up;
+    case XK_Down: return ww::ui::Key::Down;
+    case XK_Return: case XK_KP_Enter: return ww::ui::Key::Enter;
+    case XK_Escape: return ww::ui::Key::Escape;
+    case XK_F10: return ww::ui::Key::F10;
+    case XK_Tab: return ww::ui::Key::Tab;
+    default: return ww::ui::Key::Unknown;
+    }
+}
+
+// Returns true if the event belonged to Admin View.
+bool handleAdminEvent(const XEvent &event)
+{
+    if (!admin.open)
+        return false;
+    ww::ui::InputEvent input;
+    switch (event.type) {
+    case Expose:
+        if (event.xexpose.window != admin.window)
+            return false;
+        if (event.xexpose.count == 0)
+            drawAdmin();
+        return true;
+    case ButtonPress:
+    case ButtonRelease:
+        if (event.xbutton.window != admin.window)
+            return false;
+        if (event.xbutton.button != Button1)
+            return true;
+        input.kind = event.type == ButtonPress ? ww::ui::InputEvent::Kind::MouseDown
+                                               : ww::ui::InputEvent::Kind::MouseUp;
+        input.x = event.xbutton.x;
+        input.y = event.xbutton.y;
+        break;
+    case MotionNotify:
+        if (event.xmotion.window != admin.window)
+            return false;
+        input.kind = ww::ui::InputEvent::Kind::MouseMove;
+        input.x = event.xmotion.x;
+        input.y = event.xmotion.y;
+        break;
+    case KeyPress:
+        input.kind = ww::ui::InputEvent::Kind::KeyDown;
+        input.key = adminKey(XLookupKeysym(const_cast<XKeyEvent *>(&event.xkey), 0));
+        if (input.key == ww::ui::Key::Unknown)
+            return true;
+        break;
+    default:
+        return false;
+    }
+    applyAdminAction(admin.view->handle(input));
+    drawAdmin();
+    return true;
+}
+
 void handleEvent(XEvent &event)
 {
+    if (handleAdminEvent(event))
+        return;
     switch (event.type) {
     case MapRequest:
         if (!clients.count(event.xmaprequest.window))
@@ -619,6 +899,8 @@ void handleEvent(XEvent &event)
     }
     case MapNotify:
         raiseStoy();
+        if (admin.open)
+            XRaiseWindow(dpy, admin.window); // Admin View stays on top of new windows
         break;
     case UnmapNotify:
         if (event.xunmap.event == root || clients.count(event.xunmap.window))
@@ -645,8 +927,7 @@ void handleEvent(XEvent &event)
         const KeySym sym = XLookupKeysym(&event.xkey, 0);
         if (sym == XK_F10) {
             // Recovery path: always reachable, even with STOY on.
-            log("F10: recovery to Admin View requested");
-            setStoy(false);
+            openAdmin("F10");
         } else if (sym == XK_F9) {
             setStoy(!stoyOn);
         }
@@ -684,6 +965,7 @@ void applySettings(const std::string &path)
         settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
+    loadedSettings = loaded.settings;
     ww::resolveApps(&profile, loaded.settings);
     for (const auto &warning : ww::lintProfile(profile))
         log("warning: %s", warning.c_str());
@@ -707,6 +989,7 @@ void loadProfileOrFallback(const std::string &path)
 
 int main(int argc, char **argv)
 {
+    originalArgv = argv;
     std::string profilePath, settingsPath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -727,6 +1010,7 @@ int main(int argc, char **argv)
     }
     // Never a black screen: a broken profile falls back to the last good one,
     // or to a safe default, and the status says so.
+    profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
 
@@ -761,6 +1045,7 @@ int main(int argc, char **argv)
                              CopyFromParent, CWOverrideRedirect | CWBackPixel, &maskAttrs);
     XStoreName(dpy, stoyMask, "WonderWall STOY");
 
+    initAdmin();
     grabKey(XK_F10);
     grabKey(XK_F9);
 
@@ -800,8 +1085,11 @@ int main(int argc, char **argv)
     supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
 
+    if (profileSource != ww::ProfileSource::Profile)
+        openAdmin("the profile could not be used");
+
     std::string controlBuffer;
-    bool running = true;
+    bool &running = keepRunning;
     const int xfd = ConnectionNumber(dpy);
     while (running) {
         XFlush(dpy);
@@ -852,5 +1140,10 @@ int main(int argc, char **argv)
     if (!controlPath.empty())
         unlink(controlPath.c_str());
     XCloseDisplay(dpy);
+    if (restartAfterShutdown) {
+        execv("/proc/self/exe", originalArgv);
+        std::fprintf(stderr, "[wonderwall] restart failed: %s\n", std::strerror(errno));
+        return 1;
+    }
     return 0;
 }

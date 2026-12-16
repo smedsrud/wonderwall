@@ -1,4 +1,5 @@
 // Core tests: standard library only, run on every platform.
+#include "core/admin/admin_view.h"
 #include "core/json/json.h"
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
@@ -664,6 +665,167 @@ void testBrowserLint()
             "firefox cells sharing the default profile are flagged");
 }
 
+AdminView::Action click(AdminView &view, int x, int y)
+{
+    auto action = view.handle({ui::InputEvent::Kind::MouseDown, x, y});
+    view.handle({ui::InputEvent::Kind::MouseUp, x, y});
+    return action;
+}
+
+AdminView::Action clickButton(AdminView &view, const std::string &id)
+{
+    for (const auto &b : view.buttons()) {
+        if (b.id == id) {
+            require(b.enabled, ("button is enabled: " + id).c_str());
+            return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
+        }
+    }
+    require(false, ("button exists: " + id).c_str());
+    return {};
+}
+
+bool buttonEnabled(const AdminView &view, const std::string &id)
+{
+    for (const auto &b : view.buttons())
+        if (b.id == id)
+            return b.enabled;
+    return false;
+}
+
+void clickCell(AdminView &view, int id)
+{
+    const Rect r = view.previewCellRect(id);
+    click(view, r.x + r.width / 2, r.y + r.height / 2);
+}
+
+void testAdminView()
+{
+    Settings settings;
+    settings.apps = {{"browser", "Browser", {"firefox"}}, {"clock", "Clock", {"xclock"}}};
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    AppSpec browser;
+    browser.cell = 1;
+    browser.appId = "browser";
+    profile.apps = {browser};
+    const Rect screen{0, 0, 1920, 1080};
+    AdminView view(profile, settings, screen);
+
+    require(!view.dirty() && view.selectedCell() == 1, "starts clean with the first cell selected");
+    const Rect p = view.previewRect();
+    require(p.width > 0 && p.x + p.width <= screen.width && p.y + p.height <= screen.height,
+            "preview fits on screen");
+    require(std::abs(p.width * 1080 - p.height * 1920) <= 1920, "preview keeps the screen aspect ratio");
+
+    clickCell(view, 3);
+    require(view.selectedCell() == 3, "clicking a cell selects it");
+    view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Up});
+    require(view.selectedCell() == 2, "arrow up moves to the cell above");
+    view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Left});
+    require(view.selectedCell() == 1, "arrow left moves to the cell on the left");
+
+    // Assign an app from the catalog to cell 2.
+    clickCell(view, 2);
+    require(!buttonEnabled(view, "merge-right") && buttonEnabled(view, "merge-down"),
+            "merge buttons follow the neighbours");
+    clickButton(view, "app:clock");
+    require(view.profile().appForCell(2) && view.profile().appForCell(2)->appId == "clock" && view.dirty(),
+            "choosing a catalog app assigns it and marks the profile dirty");
+
+    // Merge cell 2 (has clock) with cell 3 (empty): one cell, clock survives.
+    clickButton(view, "merge-down");
+    require(view.profile().layout.cells().size() == 2 && view.selectedCell() == 2, "merge leaves two cells");
+    require(view.profile().appForCell(2)->appId == "clock" && !view.profile().appForCell(3),
+            "merged cell keeps the app");
+
+    // Split it again: the new cell has no app.
+    clickButton(view, "split-v");
+    require(view.profile().layout.cells().size() == 3, "split gives three cells");
+    require(view.profile().apps.size() == 2, "the new half starts without an app");
+
+    // Drag the vertical grid line 200 px to the right.
+    const auto xs = view.profile().layout.columnEdges(p);
+    const int lineX = xs[1], lineY = p.y + p.height / 2;
+    const double before = view.profile().layout.columnWeights()[0];
+    view.handle({ui::InputEvent::Kind::MouseDown, lineX, lineY});
+    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY});
+    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY});
+    const auto after = view.profile().layout.columnEdges(p);
+    require(std::abs(after[1] - (lineX + 200)) <= 1, "dragging a grid line moves it with the mouse");
+    require(view.profile().layout.columnWeights()[0] > before, "the left column grew");
+    // Dragging far beyond the edge stops at a minimum track size.
+    view.handle({ui::InputEvent::Kind::MouseDown, after[1], lineY});
+    view.handle({ui::InputEvent::Kind::MouseUp, p.x + p.width + 500, lineY});
+    const auto clamped = view.profile().layout.columnEdges(p);
+    require(clamped[2] - clamped[1] >= 24, "a track never shrinks below the minimum");
+
+    // Close with unsaved changes asks once.
+    auto action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Escape});
+    require(action.kind == AdminView::Action::Kind::Nothing &&
+                view.message().find("Unsaved") == 0,
+            "closing with unsaved changes warns first");
+
+    // Save hands a valid profile to the platform; catalog commands are not copied in.
+    action = clickButton(view, "save");
+    require(action.kind == AdminView::Action::Kind::Save && action.profile.validate(), "save returns a valid profile");
+    require(action.profile.toJson().find("xclock") == std::string::npos &&
+                action.profile.toJson().find("\"app\": \"clock\"") != std::string::npos,
+            "saved profile refers to the catalog by id");
+    view.onSaved(true, "");
+    require(!view.dirty(), "after a successful save nothing is unsaved");
+    action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::F10});
+    require(action.kind == AdminView::Action::Kind::Close, "F10 closes when everything is saved");
+
+    // Start/stop are forwarded to the platform.
+    clickCell(view, 1);
+    action = clickButton(view, "stop");
+    require(action.kind == AdminView::Action::Kind::StopCell && action.cell == 1, "stop is forwarded");
+    action = clickButton(view, "start");
+    require(action.kind == AdminView::Action::Kind::StartCell && action.cell == 1, "start is forwarded");
+
+    // Discard returns to the saved state.
+    clickButton(view, "app:");
+    require(!view.profile().appForCell(1) && view.dirty(), "(none) removes the app");
+    clickButton(view, "discard");
+    require(view.profile().appForCell(1) && !view.dirty(), "discard restores the saved profile");
+    require(!buttonEnabled(view, "save"), "save is disabled when nothing changed");
+
+    // Rendering: everything on screen, labels present, state colours used.
+    ui::DisplayList list;
+    view.render(&list, [](int id) { return id == 1 ? std::string("running") : std::string("failed"); });
+    bool cellLabel = false, appLabel = false, running = false, problem = false, offScreen = false;
+    for (const auto &cmd : list.commands()) {
+        if (cmd.kind == ui::DrawCommand::Kind::Text) {
+            cellLabel = cellLabel || cmd.text == "Cell 1";
+            appLabel = appLabel || cmd.text == "Browser";
+            if (cmd.rect.x + ui::textLength(cmd.text) * 8 > screen.width)
+                offScreen = true;
+        } else if (cmd.rect.x < 0 || cmd.rect.y < 0 || cmd.rect.x + cmd.rect.width > screen.width ||
+                   cmd.rect.y + cmd.rect.height > screen.height) {
+            offScreen = true;
+        }
+        running = running || (cmd.kind == ui::DrawCommand::Kind::Frame && cmd.color == ui::colors::running);
+        problem = problem || (cmd.kind == ui::DrawCommand::Kind::Frame && cmd.color == ui::colors::problem);
+    }
+    require(cellLabel && appLabel, "preview shows cell numbers and app names");
+    require(running && problem, "cell frames show running and failed state");
+    require(!offScreen, "nothing is drawn outside the screen");
+
+    // A tiny screen still renders without drawing outside it.
+    AdminView small(profile, settings, {0, 0, 640, 480});
+    ui::DisplayList smallList;
+    small.render(&smallList);
+    bool smallOff = false;
+    for (const auto &cmd : smallList.commands()) {
+        if (cmd.kind != ui::DrawCommand::Kind::Text &&
+            (cmd.rect.x + cmd.rect.width > 640 || cmd.rect.y + cmd.rect.height > 480))
+            smallOff = true;
+        if (cmd.kind == ui::DrawCommand::Kind::Text && cmd.rect.x + ui::textLength(cmd.text) * 8 > 640)
+            smallOff = true;
+    }
+    require(!smallOff, "Admin View fits a 640x480 screen");
+}
+
 int main()
 {
     testBasicEditing();
@@ -684,6 +846,7 @@ int main()
     testProfileStore();
     testSettingsAndCatalog();
     testBrowserLint();
+    testAdminView();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

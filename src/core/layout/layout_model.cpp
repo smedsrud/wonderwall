@@ -410,6 +410,16 @@ std::vector<Rect> LayoutModel::cellRects(const Rect &area) const
     return rects;
 }
 
+std::vector<int> LayoutModel::columnEdges(const Rect &area) const
+{
+    return trackEdges(columnWeights_, area.x, area.width);
+}
+
+std::vector<int> LayoutModel::rowEdges(const Rect &area) const
+{
+    return trackEdges(rowWeights_, area.y, area.height);
+}
+
 Rect LayoutModel::cellRect(int cellId, const Rect &area) const
 {
     const int index = indexOfCell(cellId);

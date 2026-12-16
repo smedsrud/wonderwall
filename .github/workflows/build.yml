@@ -59,13 +59,14 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
           cmake --build build
           ctest --test-dir build --output-on-failure
-      - name: Fuzz the profile parser for 60 seconds
+      - name: Fuzz the profile parser and Admin View
         run: |
           CXX=clang++-18 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DWONDERWALL_FUZZ=ON -DBUILD_TESTING=OFF
           cmake --build build-fuzz
           mkdir -p corpus
           ./build-fuzz/fuzz_profile corpus -max_total_time=60 -max_len=4096
+          ./build-fuzz/fuzz_admin -max_total_time=60 -max_len=2048
 
   # Optional Qt development shell, built so it does not rot.
   qt-shell:
