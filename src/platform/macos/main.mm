@@ -804,8 +804,11 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     namespace c = ww::ui::colors;
     const ww::Rect area{0, 0, static_cast<int>(self.bounds.size.width), static_cast<int>(self.bounds.size.height)};
     ww::ui::DisplayList list;
-    list.fill(area, c::background);
+    list.fill(area, profile.layout.borders() ? c::divider : c::background); // the gaps are the borders
     const auto rects = profile.layout.cellRects(area);
+    if (profile.layout.borders())
+        for (const ww::Rect &r : rects)
+            list.fill(r, c::background);
     const auto &layoutCells = profile.layout.cells();
     const int line = static_cast<int>(std::ceil(self.font.ascender - self.font.descender)) + 4;
     for (std::size_t i = 0; i < layoutCells.size(); ++i) {

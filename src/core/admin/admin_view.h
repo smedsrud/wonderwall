@@ -9,7 +9,7 @@
 //   click a cell          select it
 //   drag a grid line      resize the neighbouring rows/columns
 //   arrow keys            move the selection
-//   side panel buttons    split, merge, insert row/column, app, start/stop
+//   side panel buttons    split, merge, insert row/column, delete, borders, app, start/stop
 //   Save                  validate and hand the profile to the platform
 //   Esc / F10 / Close     leave Admin View (asks once if there are unsaved changes)
 

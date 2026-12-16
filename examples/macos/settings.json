@@ -67,6 +67,14 @@
         "wonderwall:rss",
         "https://www.nrk.no/toppsaker.rss"
       ]
+    },
+    {
+      "id": "cert-eu",
+      "name": "CERT-EU security advisories",
+      "command": [
+        "wonderwall:rss",
+        "https://cert.europa.eu/publications/security-advisories-rss"
+      ]
     }
   ]
 }

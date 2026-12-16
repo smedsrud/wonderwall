@@ -468,7 +468,15 @@ std::vector<Rect> LayoutModel::cellRects(const Rect &area) const
         const auto r0 = static_cast<std::size_t>(cell.row);
         const auto c1 = c0 + static_cast<std::size_t>(cell.columnSpan);
         const auto r1 = r0 + static_cast<std::size_t>(cell.rowSpan);
-        rects.push_back({xs[c0], ys[r0], xs[c1] - xs[c0], ys[r1] - ys[r0]});
+        Rect r{xs[c0], ys[r0], xs[c1] - xs[c0], ys[r1] - ys[r0]};
+        if (borders_) { // half the gap from each inner edge
+            const int half = borderWidth() / 2;
+            const int left = c0 > 0 ? half : 0, top = r0 > 0 ? half : 0;
+            const int right = c1 < columnWeights_.size() ? borderWidth() - half : 0;
+            const int bottom = r1 < rowWeights_.size() ? borderWidth() - half : 0;
+            r = {r.x + left, r.y + top, std::max(1, r.width - left - right), std::max(1, r.height - top - bottom)};
+        }
+        rects.push_back(r);
     }
     return rects;
 }
@@ -512,6 +520,8 @@ json::Value LayoutModel::toJsonValue() const
         cells.push(item);
     }
     root.set("cells", cells);
+    if (borders_)
+        root.set("borders", json::Value::boolean(true));
     return root;
 }
 
@@ -543,8 +553,14 @@ bool LayoutModel::fromJsonValue(const json::Value &root, LayoutModel *out, std::
         return false;
     }
 
+    const json::Value *borders = root.find("borders");
+    if (borders && !borders->isBool()) {
+        setError(error, "'borders' must be true or false.");
+        return false;
+    }
     LayoutModel candidate;
     candidate.rowWeights_.clear();
+    candidate.borders_ = borders && borders->asBool();
     candidate.columnWeights_.clear();
     candidate.cells_.clear();
     for (const auto &value : rows->asArray()) {

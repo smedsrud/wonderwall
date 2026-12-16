@@ -110,6 +110,9 @@ std::vector<AdminView::Button> AdminView::buttons() const
          {"merge-down", "Merge down", {}, neighbour(0, 1) != nullptr});
     pair({"insert-column", "+ Column", {}, have && canGrowColumns},
          {"insert-row", "+ Row", {}, have && canGrowRows});
+    const bool borders = working_.layout.borders();
+    pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
+         {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
 
     y += metrics_.lineHeight + kGap; // "Application" heading
     const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
@@ -238,6 +241,17 @@ AdminView::Action AdminView::press(const Button &button)
         } else if (other) {
             message_ = error;
         }
+    } else if (button.id == "delete-cell") {
+        int grown = 0;
+        if (edit::removeCell(&working_, sel, &grown, &error)) {
+            selected_ = grown;
+            layoutChanged("Cell " + std::to_string(sel) + " deleted; cell " + std::to_string(grown) + " took its place.");
+        } else {
+            message_ = error;
+        }
+    } else if (button.id == "borders") {
+        working_.layout.setBorders(!working_.layout.borders());
+        layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");
     } else if (button.id == "insert-column" || button.id == "insert-row") {
         const LayoutCell cell = *working_.layout.findCell(sel);
         const bool column = button.id == "insert-column";

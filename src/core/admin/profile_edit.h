@@ -17,13 +17,17 @@ namespace ww::edit {
 // Vertical two stacked cells. The new half has no app; its ID goes to `added`.
 bool split(Profile *profile, int cell, Orientation orientation, int *added, std::string *error);
 
-// The neighbour that shares the whole right (dx=1) or bottom (dy=1) edge
-// of `cell`, or 0.
+// The neighbour that shares the whole right (dx=1), bottom (dy=1), left
+// (dx=-1) or top (dy=-1) edge of `cell`, or 0.
 int neighbour(const Profile &profile, int cell, int dx, int dy);
 
 // Merge `cell` with `other` (they must share a whole edge). The merged cell
 // keeps the lower ID; the app of `cell` wins, else the app of `other`.
 bool merge(Profile *profile, int cell, int other, int *kept, std::string *error);
+
+// Delete `cell` and its app: a neighbour sharing a whole side (left, above,
+// right or below, in that order) grows over it; its ID goes to `grown`.
+bool removeCell(Profile *profile, int cell, int *grown, std::string *error);
 
 // A new row below (or column right of) `cell`: empty cells, IDs in `added`.
 bool addRow(Profile *profile, int cell, std::vector<int> *added, std::string *error);

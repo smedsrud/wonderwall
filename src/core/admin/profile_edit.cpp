@@ -1,6 +1,7 @@
 #include "core/admin/profile_edit.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace ww::edit {
 
@@ -60,6 +61,12 @@ int neighbour(const Profile &profile, int cell, int dx, int dy)
         if (dy > 0 && other.row == sel->row + sel->rowSpan && other.column == sel->column &&
             other.columnSpan == sel->columnSpan)
             return other.id;
+        if (dx < 0 && other.column + other.columnSpan == sel->column && other.row == sel->row &&
+            other.rowSpan == sel->rowSpan)
+            return other.id;
+        if (dy < 0 && other.row + other.rowSpan == sel->row && other.column == sel->column &&
+            other.columnSpan == sel->columnSpan)
+            return other.id;
     }
     return 0;
 }
@@ -87,6 +94,39 @@ bool merge(Profile *profile, int cell, int other, int *kept, std::string *error)
     dropOrphanApps(profile);
     if (kept)
         *kept = keptId;
+    return true;
+}
+
+bool removeCell(Profile *profile, int cell, int *grown, std::string *error)
+{
+    if (!cellExists(*profile, cell, error))
+        return false;
+    if (profile->layout.cells().size() < 2) {
+        if (error)
+            *error = "The last cell cannot be deleted.";
+        return false;
+    }
+    int other = 0;
+    for (const auto &[dx, dy] : {std::pair{-1, 0}, {0, -1}, {1, 0}, {0, 1}}) {
+        if ((other = neighbour(*profile, cell, dx, dy)) != 0)
+            break;
+    }
+    if (!other) {
+        if (error)
+            *error = "Cell " + std::to_string(cell) +
+                     " has no neighbour that shares a whole side; merge or split the cells around it first.";
+        return false;
+    }
+    Profile candidate = *profile;
+    auto &apps = candidate.apps; // the deleted cell's app goes with it
+    apps.erase(std::remove_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == cell; }),
+               apps.end());
+    int kept = 0;
+    if (!merge(&candidate, other, cell, &kept, error))
+        return false;
+    *profile = std::move(candidate);
+    if (grown)
+        *grown = kept;
     return true;
 }
 

@@ -1,5 +1,6 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
+#include "core/admin/profile_edit.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
 #include "core/json/json.h"
@@ -1374,8 +1375,45 @@ void testTicker()
     require(true, "ticker: tiny cells do not crash");
 }
 
+void testDeleteCellAndBorders()
+{
+    using namespace ww;
+    Profile p;
+    p.layout = LayoutModel::standardThreeCell(); // 1: left, full height; 2: top right; 3: bottom right
+    p.apps = {AppSpec{2, "", "a", {"a"}, ""}, AppSpec{3, "", "b", {"b"}, ""}};
+    std::string error;
+    int grown = 0;
+    require(!edit::removeCell(&p, 1, &grown, &error) && p.layout.cells().size() == 3 && !error.empty(),
+            "delete: a cell with no neighbour sharing a whole side is refused, nothing changes");
+    require(edit::removeCell(&p, 3, &grown, &error) && grown == 2 && p.layout.cells().size() == 2,
+            "delete: the cell above grows over the deleted one");
+    const LayoutCell *two = p.layout.findCell(2);
+    require(two && two->rowSpan == 2 && p.apps.size() == 1 && p.apps[0].cell == 2,
+            "delete: the deleted cell's app goes, the neighbour keeps its own");
+    require(edit::removeCell(&p, 2, &grown, &error) && grown == 1 && p.layout.cells().size() == 1 && p.apps.empty(),
+            "delete: down to one cell");
+    require(!edit::removeCell(&p, 1, &grown, &error), "delete: the last cell stays");
+
+    LayoutModel m(1, 2);
+    const auto plain = m.cellRects({0, 0, 100, 50});
+    m.setBorders(true);
+    const auto framed = m.cellRects({0, 0, 100, 50});
+    require(plain[0].width == 50 && framed[0].x == 0 && framed[0].width == 48 && framed[1].x == 52 &&
+                framed[1].width == 48 && framed[0].height == 50,
+            "borders: a gap between cells, none at the screen edge");
+    LayoutModel back;
+    require(LayoutModel::fromJson(m.toJson(), &back) && back.borders() &&
+                m.toJson().find("borders") != std::string::npos,
+            "borders: saved in and read from the profile");
+    LayoutModel bad;
+    require(!LayoutModel::fromJson(R"({"version":1,"rowWeights":[1],"columnWeights":[1],"borders":"yes",
+        "cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]})", &bad),
+            "borders: must be true or false");
+}
+
 int main()
 {
+    testDeleteCellAndBorders();
     testBasicEditing();
     testConstructorsAreValid();
     testJsonRejectsOverflowAndFractions();

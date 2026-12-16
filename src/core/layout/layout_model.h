@@ -86,11 +86,17 @@ public:
     // Pixel rectangles of all cells inside `area`, in cells() order. Track
     // edges are computed once, so neighbouring cells share exact edges and
     // the cells cover the area with no gaps or overlaps.
+    // With borders on, cells keep a gap of borderWidth() pixels between them
+    // (not at the outer edge), where the wall shows a thin line.
     std::vector<Rect> cellRects(const Rect &area) const;
     Rect cellRect(int cellId, const Rect &area) const;
     // Pixel positions of the track edges (columns + 1 / rows + 1 values).
     std::vector<int> columnEdges(const Rect &area) const;
     std::vector<int> rowEdges(const Rect &area) const;
+
+    bool borders() const noexcept { return borders_; }
+    void setBorders(bool on) noexcept { borders_ = on; }
+    static constexpr int borderWidth() noexcept { return 4; }
 
     std::string toJson() const;
     json::Value toJsonValue() const;
@@ -109,6 +115,7 @@ private:
     bool addTrackAfter(Orientation orientation, int index, std::vector<int> *added, std::string *error);
     static void setError(std::string *error, const std::string &message);
 
+    bool borders_ = false;
     std::vector<double> rowWeights_;
     std::vector<double> columnWeights_;
     std::vector<LayoutCell> cells_;

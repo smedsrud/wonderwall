@@ -1264,8 +1264,11 @@ void paintWall(HDC target)
     wall.shown = now;
     const ww::Rect screen{0, 0, w, h}; // window coordinates: the wall covers the work area
     ww::ui::DisplayList list;
-    list.fill(screen, ww::ui::colors::background);
+    list.fill(screen, profile.layout.borders() ? ww::ui::colors::divider : ww::ui::colors::background);
     const auto rects = profile.layout.cellRects(screen);
+    if (profile.layout.borders()) // the gaps between the cells are the borders
+        for (const ww::Rect &r : rects)
+            list.fill(r, ww::ui::colors::background);
     const auto &layoutCells = profile.layout.cells();
     std::vector<ww::Rect> logoCells;
     for (size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
