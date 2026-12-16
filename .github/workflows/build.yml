@@ -109,6 +109,8 @@ jobs:
         run: cmake --build build
       - name: Test (core + end to end in Xvfb)
         run: ctest --test-dir build --output-on-failure
+      - name: Real browsers (Chrome, Firefox) in Xvfb
+        run: tests/e2e/x11_browsers.sh build/wonderwall
 
   e2e-win32:
     # WonderWall for Windows uses only Win32; tested on the runner's desktop
@@ -126,3 +128,6 @@ jobs:
       - name: Test on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_test.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Real browsers (Edge, Chrome) on the desktop session
+        shell: pwsh
+        run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
