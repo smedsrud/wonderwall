@@ -363,22 +363,30 @@ void applyGeometry(const Client &client)
 }
 
 Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc);
-ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on lcd" changes it
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
-// The broken-screen looks: one still picture of the whole screen, made the
-// first time it is shown.
+std::string logoPathFor(const std::string &profilePath);
+bool stoyReload = true; // set when STOY turns on: a replaced stoy-vN.png shows
+
+// Looks v1..v3: one still picture of the whole screen from stoy-vN.png next
+// to the profile (or a built-in broken screen), made when STOY turns on.
 void drawStoyPicture()
 {
     static Pixmap picture = None;
     static ww::image::StoyStyle made = ww::image::StoyStyle::Static;
-    if (picture == None || made != stoyStyle) {
+    if (picture == None || made != stoyStyle || stoyReload) {
+        stoyReload = false;
         if (picture != None)
             XFreePixmap(dpy, picture);
         GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
         const auto seed = static_cast<std::uint32_t>(std::rand());
-        picture = pixmapFromBgra(stoyStyle == ww::image::StoyStyle::Lcd ? ww::image::brokenLcd(screenW, screenH, seed)
-                                                                        : ww::image::crackedGlass(screenW, screenH, seed),
-                                 screenW, screenH, gc);
+        const std::string logo = logoPathFor(profilePathForSave);
+        const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(stoyStyle); // 8: "logo.png"
+        std::string png, error;
+        ww::NativeFileSystem fs;
+        if (!fs.read(file, &png, &error))
+            log("STOY %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
+        picture = pixmapFromBgra(ww::image::stoyPicture(stoyStyle, screenW, screenH, seed, png), screenW, screenH, gc);
         XFreeGC(dpy, gc);
         made = stoyStyle;
     }
@@ -409,6 +417,7 @@ void raiseStoy()
 void setStoy(bool on)
 {
     stoyOn = on;
+    stoyReload = stoyReload || on;
     if (on) {
         XMapRaised(dpy, stoyMask);
         // While STOY is on, no key or click may reach the hidden apps. The
@@ -1582,7 +1591,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|lcd|cracked], quit)\n"
+                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|v1|v2|v3], quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }

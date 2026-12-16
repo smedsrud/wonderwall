@@ -81,7 +81,7 @@ std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
-ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on lcd" changes it
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
@@ -970,18 +970,20 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     }
 }
 
-- (void)makePicture
+- (void)makePicture // each time STOY turns on, so a replaced stoy-vN.png shows
 {
-    if (picture_ && pictureStyle_ == stoyStyle)
-        return;
     if (picture_)
         CGImageRelease(picture_);
     const CGFloat scale = self.window ? self.window.backingScaleFactor : 2; // sharp on Retina
     const int w = static_cast<int>(self.bounds.size.width * scale), h = static_cast<int>(self.bounds.size.height * scale);
     const std::uint32_t seed = arc4random();
-    picture_ = imageFromBgra(stoyStyle == ww::image::StoyStyle::Lcd ? ww::image::brokenLcd(w, h, seed)
-                                                                    : ww::image::crackedGlass(w, h, seed),
-                             w, h);
+    const std::string dir = logoPath().substr(0, logoPath().size() - std::strlen("logo.png"));
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(dir + ww::image::stoyFileName(stoyStyle), &png, &error))
+        log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), dir.c_str(),
+            ww::image::stoyFileName(stoyStyle).c_str());
+    picture_ = imageFromBgra(ww::image::stoyPicture(stoyStyle, w, h, seed, png), w, h);
     pictureStyle_ = stoyStyle;
 }
 
@@ -1841,7 +1843,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         [self setStoy:NO];
         check(!stoyOn && view.timer == nil, "STOY off stops the animation");
         // The broken-screen looks: one still picture, in colour.
-        for (const auto style : {ww::image::StoyStyle::Lcd, ww::image::StoyStyle::Cracked}) {
+        for (const auto style : {ww::image::StoyStyle::V1, ww::image::StoyStyle::V2}) {
             stoyStyle = style;
             [self setStoy:YES];
             NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
@@ -1854,9 +1856,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                     coloured += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}) > 80 ? 1 : 0;
                     bright += p[0] > 180 && p[1] > 180 && p[2] > 180 ? 1 : 0;
                 }
-            const bool lcd = style == ww::image::StoyStyle::Lcd;
+            const bool lcd = style == ww::image::StoyStyle::V1; // no stoy-vN.png here: the built-in pictures
             check(view.timer == nil && (lcd ? coloured > 200 : bright > 50),
-                  lcd ? "STOY lcd shows a broken LCD (coloured lines, ink)" : "STOY cracked shows cracked glass");
+                  lcd ? "STOY v1 without stoy-v1.png shows a built-in broken LCD" : "STOY v2 without stoy-v2.png shows cracked glass");
             [self setStoy:NO];
         }
         stoyStyle = ww::image::StoyStyle::Static;
@@ -1897,7 +1899,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
-                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|lcd|cracked], quit)\n"
+                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|v1|v2|v3], quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }

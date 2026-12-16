@@ -40,12 +40,19 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 // them in turn at random offsets makes the screen flicker like static.
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
-// STOY can also look like a broken screen. Each picture is made once for the
-// whole screen (w x h, B,G,R,255 per pixel) and shown as it is.
-enum class StoyStyle { Static, Lcd, Cracked };
-// "static", "lcd" or "cracked"; false for anything else.
+// STOY looks: TV static (the default), or v1, v2, v3: the operator's own
+// pictures stoy-v1.png, stoy-v2.png, stoy-v3.png next to the profile.
+enum class StoyStyle { Static, V1, V2, V3 };
+// "static", "v1", "v2" or "v3"; false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
 const char *stoyStyleName(StoyStyle style);
+// The picture file of a look: "stoy-v1.png" ... (empty for static).
+std::string stoyFileName(StoyStyle style);
+// The whole screen (w x h, B,G,R,255) for look v1..v3 from the PNG file's
+// bytes, scaled to cover the screen (cropped, never stretched). Without a
+// usable file a built-in broken screen is shown instead (v2: cracked glass,
+// v1 and v3: a dead LCD), so STOY never shows the apps.
+std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png);
 // A dead LCD panel: an ink blot bleeding in from one side with a rainbow edge,
 // and coloured lines running across the whole screen.
 std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed);

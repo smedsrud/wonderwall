@@ -565,10 +565,12 @@ bool parseStoyStyle(const std::string &name, StoyStyle *out)
 {
     if (name == "static")
         *out = StoyStyle::Static;
-    else if (name == "lcd")
-        *out = StoyStyle::Lcd;
-    else if (name == "cracked")
-        *out = StoyStyle::Cracked;
+    else if (name == "v1")
+        *out = StoyStyle::V1;
+    else if (name == "v2")
+        *out = StoyStyle::V2;
+    else if (name == "v3")
+        *out = StoyStyle::V3;
     else
         return false;
     return true;
@@ -577,8 +579,9 @@ bool parseStoyStyle(const std::string &name, StoyStyle *out)
 const char *stoyStyleName(StoyStyle style)
 {
     switch (style) {
-    case StoyStyle::Lcd: return "lcd";
-    case StoyStyle::Cracked: return "cracked";
+    case StoyStyle::V1: return "v1";
+    case StoyStyle::V2: return "v2";
+    case StoyStyle::V3: return "v3";
     case StoyStyle::Static: break;
     }
     return "static";
@@ -827,6 +830,34 @@ std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed)
         c.line(x, y, x + std::cos(b) * l, y + std::sin(b) * l, 250, 252, 255, 0.7);
     }
     return std::move(c.px);
+}
+
+std::string stoyFileName(StoyStyle style)
+{
+    return style == StoyStyle::Static ? std::string() : std::string("stoy-") + stoyStyleName(style) + ".png";
+}
+
+std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png)
+{
+    w = std::max(1, w);
+    h = std::max(1, h);
+    Rgba picture;
+    if (!png.empty() && decodePng(png, &picture) && picture.width > 0 && picture.height > 0) {
+        // Cover the screen: scale until both sides are filled, cut the rest off evenly.
+        const double s = std::max(static_cast<double>(w) / picture.width, static_cast<double>(h) / picture.height);
+        const Rgba big = scaleToFit(picture, static_cast<int>(std::ceil(picture.width * s)),
+                                    static_cast<int>(std::ceil(picture.height * s)));
+        if (big.width >= w && big.height >= h) {
+            const auto bgra = toBgra(big, {0, 0, 0});
+            std::vector<std::uint8_t> out(sz(w) * sz(h) * 4);
+            const int ox = (big.width - w) / 2, oy = (big.height - h) / 2;
+            for (int y = 0; y < h; ++y)
+                std::copy_n(bgra.data() + (sz(y + oy) * sz(big.width) + sz(ox)) * 4, sz(w) * 4,
+                            out.data() + sz(y) * sz(w) * 4);
+            return out;
+        }
+    }
+    return style == StoyStyle::V2 ? crackedGlass(w, h, seed) : brokenLcd(w, h, seed);
 }
 
 } // namespace ww::image

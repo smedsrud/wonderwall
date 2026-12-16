@@ -528,7 +528,7 @@ void testCommandParser()
     require(parseCommand("  stop   12 ").kind == Command::Kind::Stop, "whitespace is tolerated");
     require(parseCommand("restart 1").kind == Command::Kind::Restart, "restart");
     require(parseCommand("stoy on").toggle == Command::Toggle::On, "stoy on");
-    require(parseCommand("stoy on lcd").style == "lcd" && parseCommand("stoy toggle cracked").style == "cracked" &&
+    require(parseCommand("stoy on v1").style == "v1" && parseCommand("stoy toggle v3").style == "v3" &&
                 parseCommand("stoy on").style.empty(),
             "stoy on|toggle takes a look");
     require(parseCommand("stoy on broken").kind == Command::Kind::Invalid && parseCommand("stoy off lcd").kind == Command::Kind::Invalid,
@@ -1156,9 +1156,17 @@ void testImageScaleAndNoise()
                     image::brokenLcd(320, 200, 3) == lcd && image::brokenLcd(1, 1, 9).size() == 4,
                 "stoy looks: whole-screen pictures, the same for the same seed, tiny sizes work");
         image::StoyStyle s{};
-        require(image::parseStoyStyle("lcd", &s) && s == image::StoyStyle::Lcd && !image::parseStoyStyle("x", &s) &&
-                    std::string(image::stoyStyleName(image::StoyStyle::Cracked)) == "cracked",
+        require(image::parseStoyStyle("v2", &s) && s == image::StoyStyle::V2 && !image::parseStoyStyle("x", &s) &&
+                    image::stoyFileName(image::StoyStyle::V3) == "stoy-v3.png" && image::stoyFileName(image::StoyStyle::Static).empty(),
                 "stoy looks: names");
+        std::ifstream png(std::string(WW_SOURCE_DIR) + "/examples/logo.png", std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(png)), std::istreambuf_iterator<char>());
+        const auto own = image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, bytes);
+        require(own.size() == 300u * 100 * 4 && own != image::brokenLcd(300, 100, 5),
+                "stoy v1: the operator's PNG covers the screen");
+        require(image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, "") == image::brokenLcd(300, 100, 5) &&
+                    image::stoyPicture(image::StoyStyle::V2, 300, 100, 5, "not a png") == image::crackedGlass(300, 100, 5),
+                "stoy v1..v3: without a usable file a built-in broken screen, never the apps");
     }
     image::Rgba img;
     img.width = 4;

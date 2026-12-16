@@ -45,6 +45,8 @@ The project will validate each platform approach before claiming that external w
               "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
 ```
 
+**STOY pictures**: STOY shows TV static by default. `stoy on v1`, `v2` or `v3` show `stoy-v1.png`, `stoy-v2.png` or `stoy-v3.png` from the folder of the profile instead, scaled to cover the screen (cut off at the edges, never stretched). The file is read each time STOY turns on, so a replaced picture shows the next time. A missing or broken file gives a built-in broken screen, never the apps.
+
 **Logo**: `logo.png` next to the profile is shown in every cell without an app. It is an ordinary file, not built into the program: replace it, or run `wonderwall --profile P config logo our-logo.png`, and a running WonderWall shows the new one within a few seconds without restarting the apps. PNG only (WonderWall decodes PNG itself, with no libraries); export an SVG logo as PNG first.
 
 Built-in apps are drawn by WonderWall itself, with no process to start:

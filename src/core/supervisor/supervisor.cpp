@@ -61,10 +61,10 @@ Command parseCommand(const std::string &line)
         return command;
     }
     if (verb == "stoy") {
-        // An optional look: stoy on lcd, stoy toggle cracked.
-        const char *usage = "usage: stoy on|off|toggle [static|lcd|cracked]";
+        // An optional look: stoy on v1, stoy toggle v2.
+        const char *usage = "usage: stoy on|off|toggle [static|v1|v2|v3]";
         if (words.size() == 3 && words[1] != "off" &&
-            (words[2] == "static" || words[2] == "lcd" || words[2] == "cracked"))
+            (words[2] == "static" || words[2] == "v1" || words[2] == "v2" || words[2] == "v3"))
             command.style = words[2];
         else if (words.size() != 2)
             return error(usage);

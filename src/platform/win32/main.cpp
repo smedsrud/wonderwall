@@ -269,11 +269,14 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on lcd" changes it
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
+
+bool stoyReload = true; // set when STOY turns on: a replaced stoy-vN.png shows
 
 void setStoy(bool on)
 {
     stoyOn = on;
+    stoyReload = stoyReload || on;
     if (on && !stoyKeyboardHook)
         stoyKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, stoyKeyboardProc, GetModuleHandleW(nullptr), 0);
     if (!on && stoyKeyboardHook) {
@@ -1211,16 +1214,25 @@ BITMAPINFO dibInfo(int w, int h)
     return info;
 }
 
+std::wstring logoPathFor(const std::wstring &profilePath);
+
 void paintStoy(HDC target, int w, int h)
 {
-    if (stoyStyle != ww::image::StoyStyle::Static) { // the broken-screen looks: one still picture
+    if (stoyStyle != ww::image::StoyStyle::Static) { // v1..v3: one still picture from stoy-vN.png
         static std::vector<std::uint8_t> picture;
         static int pw = 0, ph = 0;
         static ww::image::StoyStyle made = ww::image::StoyStyle::Static;
-        if (picture.empty() || pw != w || ph != h || made != stoyStyle) {
+        if (picture.empty() || pw != w || ph != h || made != stoyStyle || stoyReload) {
+            stoyReload = false;
             const auto seed = static_cast<std::uint32_t>(GetTickCount64());
-            picture = stoyStyle == ww::image::StoyStyle::Lcd ? ww::image::brokenLcd(w, h, seed)
-                                                             : ww::image::crackedGlass(w, h, seed);
+            const std::wstring logo = logoPathFor(profilePathForSave);
+            const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(stoyStyle));
+            std::string png, error;
+            ww::NativeFileSystem fs;
+            if (!fs.read(narrow(file), &png, &error))
+                log(L"STOY %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(stoyStyle)).c_str(),
+                    file.c_str());
+            picture = ww::image::stoyPicture(stoyStyle, w, h, seed, png);
             pw = w;
             ph = h;
             made = stoyStyle;
