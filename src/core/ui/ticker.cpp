@@ -110,7 +110,7 @@ void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMe
 
     // The headline gets up to half the room, the summary what is left; both
     // shrink until they fit (down to a readable minimum).
-    const int titleSize = fitSize(item.title, clampInt(std::min(r.height / 11, width / 18), 14, 64), 14, width,
+    const int titleSize = fitSize(item.title, clampInt(std::min(r.height / 10, width / 16), 15, 72), 15, width,
                                   (bottom - y) / 2, 3, 1.0, measure);
     const FontMetrics title = measure(titleSize);
     const int titleRoom = std::max(1, (bottom - y) / std::max(1, title.lineHeight));
@@ -121,7 +121,7 @@ void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMe
     if (!item.title.empty())
         y += title.lineHeight / 2;
 
-    const int bodySize = fitSize(item.summary, clampInt(std::min(r.height / 24, width / 36), 12, 32), 12, width,
+    const int bodySize = fitSize(item.summary, clampInt(std::min(r.height / 20, width / 30), 14, 40), 14, width,
                                  bottom - y, 1000, 1.25, measure);
     const FontMetrics body = measure(bodySize);
     const int bodyLines = (bottom - y) / std::max(1, body.lineHeight + body.lineHeight / 4);
