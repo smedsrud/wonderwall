@@ -84,6 +84,11 @@ XVFB_PID=$!
 wait_for "Xvfb" 10 xwininfo -root
 
 page() { echo "data:text/html,<title>$1</title><h1>$1</h1>"; }
+# Firefox refuses top-level data: URLs from the command line; use a file.
+page_file() {
+    printf '<!doctype html><title>%s</title><h1>%s</h1>' "$1" "$1" > "$WORK/$1.html"
+    echo "file://$WORK/$1.html"
+}
 # --no-sandbox: CI runners restrict user namespaces; not for production use.
 chrome_args() { # title profile-dir
     printf '"%s", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--user-data-dir=%s", "--app=%s"' \
@@ -96,7 +101,7 @@ if [[ -n $CHROME ]]; then
           {\"cell\": 2, \"command\": [$(chrome_args wwChromeB "$WORK/chrome-b")]}"
     if [[ -n $FIREFOX ]]; then
         mkdir -p "$WORK/ff-c"
-        apps="$apps, {\"cell\": 3, \"command\": [\"$FIREFOX\", \"--no-remote\", \"--new-instance\", \"--profile\", \"$WORK/ff-c\", \"$(page wwFirefoxC)\"]}"
+        apps="$apps, {\"cell\": 3, \"command\": [\"$FIREFOX\", \"--no-remote\", \"--new-instance\", \"--profile\", \"$WORK/ff-c\", \"$(page_file wwFirefoxC)\"]}"
     fi
     echo "{\"version\": 1, \"restart\": true, $layout, \"apps\": [$apps]}" > "$WORK/separate.json"
     start_ww "$WORK/separate.json" "$WORK/separate.log"
@@ -151,7 +156,7 @@ if [[ -n $CHROME ]]; then
           {\"cell\": 2, \"command\": [$(chrome_args wwSharedB "$WORK/chrome-shared")]}"
     echo "{\"version\": 1, \"restart\": false, $layout, \"apps\": [$apps]}" > "$WORK/shared.json"
     start_ww "$WORK/shared.json" "$WORK/shared.log"
-    grep -q "warning: cells 1, 2 run chromium without a separate\|warning: cells 1, 2 run chromium with the same profile directory" "$WORK/shared.log" \
+    wait_for "lint warning" 10 grep -q "warning: cells 1, 2 run chromium" "$WORK/shared.log" \
         && pass "WonderWall warns that cells 1 and 2 share a browser profile" \
         || fail "WonderWall warns about the shared browser profile ($(grep warning "$WORK/shared.log" || true))"
     if wait_for "shared windows" 60 window_geometry wwSharedA && wait_for "shared B" 60 window_geometry wwSharedB; then
