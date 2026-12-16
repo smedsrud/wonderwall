@@ -229,6 +229,69 @@ bool LayoutModel::insertColumn(int index, std::string *error)
     return insertTrack(Orientation::Horizontal, index, error);
 }
 
+bool LayoutModel::addTrackAfter(Orientation orientation, int index, std::vector<int> *added,
+                                std::string *error)
+{
+    const bool columns = orientation == Orientation::Horizontal;
+    const std::vector<double> &weights = columns ? columnWeights_ : rowWeights_;
+    if (index < 0 || index >= static_cast<int>(weights.size())) {
+        setError(error, "Track index is out of range.");
+        return false;
+    }
+    if (static_cast<int>(weights.size()) >= kMaxTracks) {
+        setError(error, "The grid already has the maximum of " + std::to_string(kMaxTracks) + " tracks.");
+        return false;
+    }
+
+    LayoutModel candidate = *this;
+    std::vector<double> &target = columns ? candidate.columnWeights_ : candidate.rowWeights_;
+    // Weights are relative: the new track is as big as track `index`, the
+    // others shrink in proportion.
+    target.insert(target.begin() + index + 1, target[static_cast<std::size_t>(index)]);
+
+    std::vector<LayoutCell> fresh;
+    for (auto &cell : candidate.cells_) {
+        int &start = columns ? cell.column : cell.row;
+        int &span = columns ? cell.columnSpan : cell.rowSpan;
+        if (start > index) {
+            ++start; // after the new track
+        } else if (start + span - 1 > index) {
+            ++span; // crosses the boundary: grows over the new track
+        } else if (start + span - 1 == index) {
+            LayoutCell next = cell; // ends on the track: a new cell beside it
+            (columns ? next.column : next.row) = index + 1;
+            (columns ? next.columnSpan : next.rowSpan) = 1;
+            fresh.push_back(next);
+        }
+    }
+    std::vector<int> ids;
+    for (auto &cell : fresh) {
+        cell.id = candidate.nextCellId();
+        ids.push_back(cell.id);
+        candidate.cells_.push_back(cell);
+    }
+    if (static_cast<int>(candidate.cells_.size()) > kMaxCells) {
+        setError(error, "The grid already has the maximum number of cells.");
+        return false;
+    }
+    if (!candidate.validate(error))
+        return false;
+    *this = std::move(candidate);
+    if (added)
+        *added = std::move(ids);
+    return true;
+}
+
+bool LayoutModel::addRowAfter(int index, std::vector<int> *added, std::string *error)
+{
+    return addTrackAfter(Orientation::Vertical, index, added, error);
+}
+
+bool LayoutModel::addColumnAfter(int index, std::vector<int> *added, std::string *error)
+{
+    return addTrackAfter(Orientation::Horizontal, index, added, error);
+}
+
 bool LayoutModel::mergeCells(int firstId, int secondId, std::string *error)
 {
     if (firstId == secondId) {

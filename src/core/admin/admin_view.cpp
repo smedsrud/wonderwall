@@ -283,14 +283,29 @@ AdminView::Action AdminView::press(const Button &button)
             }
         }
     } else if (button.id == "insert-column" || button.id == "insert-row") {
-        const LayoutCell *cell = working_.layout.findCell(sel);
-        const bool ok = button.id == "insert-column"
-                            ? working_.layout.insertColumn(cell->column + cell->columnSpan - 1, &error)
-                            : working_.layout.insertRow(cell->row + cell->rowSpan - 1, &error);
-        if (ok)
-            layoutChanged(button.id == "insert-column" ? "Column added." : "Row added.");
-        else
+        const LayoutCell cell = *working_.layout.findCell(sel);
+        const bool column = button.id == "insert-column";
+        std::vector<int> added;
+        const bool ok = column ? working_.layout.addColumnAfter(cell.column + cell.columnSpan - 1, &added, &error)
+                               : working_.layout.addRowAfter(cell.row + cell.rowSpan - 1, &added, &error);
+        if (ok) {
+            // Select the new cell right beside (or below) the selected one.
+            for (int id : added) {
+                const LayoutCell *fresh = working_.layout.findCell(id);
+                if (fresh && (column ? fresh->row == cell.row : fresh->column == cell.column)) {
+                    selected_ = id;
+                    break;
+                }
+            }
+            std::string list;
+            for (int id : added)
+                list += (list.empty() ? "" : ", ") + std::to_string(id);
+            layoutChanged(std::string(column ? "Column added right of" : "Row added below") + " cell " +
+                          std::to_string(sel) + ": new " + (added.size() == 1 ? "cell " : "cells ") + list +
+                          ".");
+        } else {
             message_ = error;
+        }
     } else if (button.id.rfind("app:", 0) == 0) {
         const std::string appId = button.id.substr(4);
         auto &apps = working_.apps;
@@ -320,6 +335,14 @@ AdminView::Action AdminView::press(const Button &button)
         }
         if (!toSave.validate(&error)) {
             message_ = "Cannot save: " + error;
+            return action;
+        }
+        // Two cells on one browser profile: the second browser hands its
+        // window to the first and quits, so the cell restarts forever.
+        Profile resolved = toSave;
+        resolveApps(&resolved, settings_);
+        if (const auto warnings = lintProfile(resolved); !warnings.empty()) {
+            message_ = "Cannot save: " + warnings.front() + ". Choose a different app for one of them.";
             return action;
         }
         action.kind = Action::Kind::Save;

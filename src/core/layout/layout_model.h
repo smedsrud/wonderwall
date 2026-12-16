@@ -58,6 +58,13 @@ public:
     // grow by one span, so the on-screen geometry is unchanged.
     bool insertRow(int index, std::string *error = nullptr);
     bool insertColumn(int index, std::string *error = nullptr);
+    // Adds a new row after row `index` (Admin View's "+ Row"): every cell
+    // that ends on that row gets a new empty cell below it, with the same
+    // columns; cells that cross the boundary grow into the new row. The new
+    // row is as tall as row `index`. New cell IDs go to `added` (optional).
+    bool addRowAfter(int index, std::vector<int> *added = nullptr, std::string *error = nullptr);
+    // The same for columns ("+ Column"): new cells to the right.
+    bool addColumnAfter(int index, std::vector<int> *added = nullptr, std::string *error = nullptr);
     bool setRowWeights(const std::vector<double> &weights, std::string *error = nullptr);
     bool setColumnWeights(const std::vector<double> &weights, std::string *error = nullptr);
     bool resizeColumnDivider(int divider, double firstWeight, double secondWeight,
@@ -99,6 +106,7 @@ private:
     bool resizeDivider(std::vector<double> *weights, int divider, double firstWeight,
                        double secondWeight, const char *axis, std::string *error);
     bool insertTrack(Orientation orientation, int index, std::string *error);
+    bool addTrackAfter(Orientation orientation, int index, std::vector<int> *added, std::string *error);
     static void setError(std::string *error, const std::string &message);
 
     std::vector<double> rowWeights_;

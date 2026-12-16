@@ -190,6 +190,42 @@ void testInsertTracks()
     require(!full.insertRow(0, &error), "insert beyond the maximum track count is rejected");
 }
 
+void testAddRowAndColumn()
+{
+    std::string error;
+    // Standard: cell 1 spans both rows on the left; cells 2 and 3 stacked right.
+    LayoutModel model = LayoutModel::standardThreeCell();
+    const std::size_t before = model.cells().size();
+    std::vector<int> added;
+    require(model.addRowAfter(1, &added, &error), "a row can be added at the bottom");
+    require(model.rows() == 3 && model.validate(), "the grid gets one more row and stays valid");
+    require(model.cells().size() == before + 2 && added.size() == 2,
+            "every cell on the last row gets a new cell below it");
+    for (int id : added) {
+        const LayoutCell *cell = findCell(model, id);
+        require(cell && cell->row == 2 && cell->rowSpan == 1, "new cells sit on the new row");
+    }
+    require(std::abs(model.rowWeights()[2] - model.rowWeights()[1]) < 1e-9,
+            "the new row is as tall as the row it was added after");
+
+    // Between rows: a cell crossing the boundary grows, the rest get new cells.
+    LayoutModel middle = LayoutModel::standardThreeCell();
+    const int spanning = middle.cells().front().rowSpan > 1 ? middle.cells().front().id : 0;
+    require(middle.addRowAfter(0, &added, &error), "a row can be added between rows");
+    require(added.size() == 1, "only the cell ending on row 0 gets a new cell");
+    if (spanning)
+        require(findCell(middle, spanning)->rowSpan == 3, "a cell crossing the new row grows over it");
+
+    LayoutModel cols(1, 1);
+    require(cols.addColumnAfter(0, &added, &error) && cols.columns() == 2 && cols.cells().size() == 2,
+            "a column adds a cell to the right");
+    require(!cols.addColumnAfter(5, &added, &error), "an out-of-range column is rejected");
+    LayoutModel full(1, LayoutModel::maxTracks());
+    const std::string fullJson = full.toJson();
+    require(!full.addColumnAfter(0, &added, &error) && full.toJson() == fullJson,
+            "adding beyond the maximum is rejected and changes nothing");
+}
+
 void testFailedEditsLeaveModelUnchanged()
 {
     std::string error;
@@ -785,6 +821,42 @@ void testAdminView()
     action = clickButton(view, "start");
     require(action.kind == AdminView::Action::Kind::StartCell && action.cell == 1, "start is forwarded");
 
+    // + Row / + Column add visible cells and select the new one.
+    {
+        AdminView grow(profile, settings, screen);
+        const std::size_t cells = grow.profile().layout.cells().size();
+        clickCell(grow, 3);
+        clickButton(grow, "insert-row");
+        require(grow.profile().layout.cells().size() > cells, "+ Row adds cells");
+        const LayoutCell *sel = grow.profile().layout.findCell(grow.selectedCell());
+        require(sel && sel->row == grow.profile().layout.rows() - 1, "+ Row selects the new cell below");
+        const std::size_t afterRow = grow.profile().layout.cells().size();
+        clickButton(grow, "insert-column");
+        require(grow.profile().layout.cells().size() > afterRow, "+ Column adds cells");
+        require(grow.message().find("Column added") == 0, "the message names what happened");
+        require(clickButton(grow, "save").kind == AdminView::Action::Kind::Save, "the grown layout can be saved");
+    }
+
+    // Two cells on the same browser profile cannot be saved: the second
+    // browser would quit at once and restart forever.
+    {
+        Settings browsers;
+        browsers.apps = {{"yr", "Yr", {"/Applications/Google Chrome.app", "--user-data-dir=/tmp/yr"}},
+                         {"vg", "VG", {"/Applications/Google Chrome.app", "--user-data-dir=/tmp/vg"}}};
+        AdminView same(profile, browsers, screen);
+        clickCell(same, 1);
+        clickButton(same, "app:yr");
+        clickCell(same, 2);
+        clickButton(same, "app:yr");
+        auto saved = clickButton(same, "save");
+        require(saved.kind == AdminView::Action::Kind::Nothing && same.message().find("Cannot save") == 0 &&
+                    same.message().find("same profile directory") != std::string::npos,
+                "save refuses two cells on one browser profile");
+        clickButton(same, "app:vg");
+        saved = clickButton(same, "save");
+        require(saved.kind == AdminView::Action::Kind::Save, "separate browser profiles save");
+    }
+
     // Discard returns to the saved state.
     clickButton(view, "app:");
     require(!view.profile().appForCell(1) && view.dirty(), "(none) removes the app");
@@ -853,6 +925,7 @@ int main()
     testDividerKeepsMinimumTrackSize();
     testSplitSingleTrackCell();
     testInsertTracks();
+    testAddRowAndColumn();
     testFailedEditsLeaveModelUnchanged();
     testCellGeometry();
     testJson();

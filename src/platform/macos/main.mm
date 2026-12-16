@@ -21,8 +21,6 @@
 #include "core/supervisor/supervisor.h"
 #include "platform/fs/native_file_system.h"
 
-#include <mach-o/dyld.h>
-
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -72,10 +70,10 @@ std::string profileProblem;
 std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;
 std::string profilePath;
+std::string settingsPath;
 std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
-std::vector<std::string> originalArgs;
 bool stoyOn = false;
 bool selfTest = false;
 
@@ -270,8 +268,31 @@ void reapChildren()
     }
 }
 
-// Move the first window of each running app into its cell. Needs the
-// Accessibility permission (System Settings > Privacy & Security).
+// Keep every window of each running app in its cell. Needs the
+// Accessibility permission (System Settings > Privacy & Security). Runs on
+// every tick: a window that is moved, resized or minimised goes back, and
+// extra windows the app opens land in its cell too.
+bool sameValue(AXUIElementRef window, CFStringRef attribute, AXValueType type, void *wanted)
+{
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue(window, attribute, &value) != kAXErrorSuccess || !value)
+        return false;
+    bool same = false;
+    if (type == static_cast<AXValueType>(kAXValueCGPointType)) {
+        CGPoint have{};
+        AXValueGetValue(static_cast<AXValueRef>(value), type, &have);
+        const CGPoint *want = static_cast<CGPoint *>(wanted);
+        same = std::fabs(have.x - want->x) < 1 && std::fabs(have.y - want->y) < 1;
+    } else {
+        CGSize have{};
+        AXValueGetValue(static_cast<AXValueRef>(value), type, &have);
+        const CGSize *want = static_cast<CGSize *>(wanted);
+        same = std::fabs(have.width - want->width) < 1 && std::fabs(have.height - want->height) < 1;
+    }
+    CFRelease(value);
+    return same;
+}
+
 void placeWindows()
 {
     if (!AXIsProcessTrusted())
@@ -283,21 +304,43 @@ void placeWindows()
         AXUIElementRef app = AXUIElementCreateApplication(cell.pid);
         CFArrayRef windows = nullptr;
         if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, reinterpret_cast<CFTypeRef *>(&windows)) ==
-                kAXErrorSuccess &&
-            windows && CFArrayGetCount(windows) > 0) {
-            auto window = static_cast<AXUIElementRef>(const_cast<void *>(CFArrayGetValueAtIndex(windows, 0)));
+                kAXErrorSuccess && windows) {
             const ww::Rect r = profile.layout.cellRect(cell.id, area);
             CGPoint position = CGPointMake(r.x, r.y);
             CGSize size = CGSizeMake(r.width, r.height);
-            AXValueRef positionValue = AXValueCreate(static_cast<AXValueType>(kAXValueCGPointType), &position);
-            AXValueRef sizeValue = AXValueCreate(static_cast<AXValueType>(kAXValueCGSizeType), &size);
-            AXUIElementSetAttributeValue(window, kAXPositionAttribute, positionValue);
-            AXUIElementSetAttributeValue(window, kAXSizeAttribute, sizeValue);
-            CFRelease(positionValue);
-            CFRelease(sizeValue);
-            if (!cell.placed)
-                log("cell %d: window placed at %d,%d %dx%d", cell.id, r.x, r.y, r.width, r.height);
-            cell.placed = true;
+            for (CFIndex i = 0; i < CFArrayGetCount(windows); ++i) {
+                auto window = static_cast<AXUIElementRef>(const_cast<void *>(CFArrayGetValueAtIndex(windows, i)));
+                CFTypeRef subrole = nullptr;
+                const bool standard =
+                    AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole) == kAXErrorSuccess &&
+                    subrole && CFEqual(subrole, kAXStandardWindowSubrole);
+                if (subrole)
+                    CFRelease(subrole);
+                if (!standard)
+                    continue; // dialogs, menus and popups stay where the app puts them
+                CFTypeRef minimized = nullptr;
+                if (AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute, &minimized) == kAXErrorSuccess &&
+                    minimized) {
+                    if (CFBooleanGetValue(static_cast<CFBooleanRef>(minimized)))
+                        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute, kCFBooleanFalse);
+                    CFRelease(minimized);
+                }
+                const auto pointType = static_cast<AXValueType>(kAXValueCGPointType);
+                const auto sizeType = static_cast<AXValueType>(kAXValueCGSizeType);
+                if (!sameValue(window, kAXSizeAttribute, sizeType, &size)) {
+                    AXValueRef v = AXValueCreate(sizeType, &size);
+                    AXUIElementSetAttributeValue(window, kAXSizeAttribute, v);
+                    CFRelease(v);
+                }
+                if (!sameValue(window, kAXPositionAttribute, pointType, &position)) {
+                    AXValueRef v = AXValueCreate(pointType, &position);
+                    AXUIElementSetAttributeValue(window, kAXPositionAttribute, v);
+                    CFRelease(v);
+                }
+                if (!cell.placed)
+                    log("cell %d: window placed at %d,%d %dx%d", cell.id, r.x, r.y, r.width, r.height);
+                cell.placed = true;
+            }
         }
         if (windows)
             CFRelease(windows);
@@ -307,12 +350,13 @@ void placeWindows()
 
 // ---- profile and settings ------------------------------------------------
 
-void loadEverything(const std::string &settingsPath)
+void loadEverything()
 {
     ww::NativeFileSystem fs;
     ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
     profile = std::move(loaded.profile);
     profileSource = loaded.source;
+    profileProblem.clear();
     for (const auto &problem : loaded.problems)
         log("profile: %s", problem.c_str());
     if (loaded.needsAdmin())
@@ -332,7 +376,114 @@ void loadEverything(const std::string &settingsPath)
         log("warning: %s", warning.c_str());
 }
 
+// One Cell per layout cell, and a supervisor for the profile's apps.
+void buildCells()
+{
+    cells.clear();
+    for (const auto &layoutCell : profile.layout.cells()) {
+        Cell cell;
+        cell.id = layoutCell.id;
+        cells.push_back(cell);
+    }
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+}
+
+std::string cellState(int id)
+{
+    const ww::CellStatus *status = supervisor ? supervisor->find(id) : nullptr;
+    if (!status)
+        return std::string();
+    std::string text = ww::stateName(status->state);
+    if (status->state != ww::CellState::Running && !status->lastError.empty())
+        text += ": " + status->lastError;
+    return text;
+}
+
 } // namespace
+
+static NSColor *toNSColor(ww::ui::Color c)
+{
+    return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:1.0];
+}
+
+// Paints a core DisplayList into the current (flipped) view.
+static void paint(const ww::ui::DisplayList &list, NSFont *font)
+{
+    for (const auto &cmd : list.commands()) {
+        const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill:
+            [toNSColor(cmd.color) setFill];
+            NSRectFill(r);
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            [toNSColor(cmd.color) setFill];
+            NSFrameRectWithWidth(r, cmd.thickness);
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            NSString *text = [NSString stringWithUTF8String:cmd.text.c_str()];
+            if (!text)
+                break;
+            NSDictionary *attrs = @{NSFontAttributeName : font, NSForegroundColorAttributeName : toNSColor(cmd.color)};
+            [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
+            break;
+        }
+        }
+    }
+}
+
+// ---- wall backdrop ---------------------------------------------------------
+// WonderWall's own surface: covers the usable screen just above the desktop,
+// so every app window sits on top of it, held in its cell. Empty, starting
+// and failed cells show their name and state here.
+
+@interface WallView : NSView
+@property(nonatomic, strong) NSFont *font;
+@property(nonatomic, strong) NSFont *bigFont;
+@end
+
+@implementation WallView
+
+- (BOOL)isFlipped
+{
+    return YES;
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    namespace c = ww::ui::colors;
+    const ww::Rect area{0, 0, static_cast<int>(self.bounds.size.width), static_cast<int>(self.bounds.size.height)};
+    ww::ui::DisplayList list;
+    list.fill(area, c::background);
+    const auto rects = profile.layout.cellRects(area);
+    const auto &layoutCells = profile.layout.cells();
+    const int line = static_cast<int>(std::ceil(self.font.ascender - self.font.descender)) + 4;
+    for (std::size_t i = 0; i < layoutCells.size(); ++i) {
+        const ww::Rect r = rects[i];
+        const int id = layoutCells[i].id;
+        const ww::AppSpec *app = profile.appForCell(id);
+        const std::string state = cellState(id);
+        const std::string word = state.substr(0, state.find(':'));
+        list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
+        const ww::ui::Color edge = word == "running" ? c::running
+                                   : (word == "failed" || word == "waiting") ? c::problem
+                                                                             : c::divider;
+        list.frame({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, edge, 1);
+        const int x = r.x + 16;
+        int y = r.y + 14;
+        const std::string name = !app ? "(no app)" : !app->name.empty() ? app->name : app->appId;
+        list.text(x, y, c::text, "Cell " + std::to_string(id) + "  " + name);
+        y += line;
+        if (!state.empty() && state != "empty")
+            list.text(x, y, word == "running" ? c::textDim : edge, word == "running" ? "running - waiting for its window" : state);
+        if (!app)
+            list.text(x, y, c::textDim, "Cmd+, opens Admin View to choose an app");
+    }
+    paint(list, self.font);
+}
+
+@end
 
 // ---- Admin View window -----------------------------------------------------
 
@@ -347,6 +498,8 @@ void loadEverything(const std::string &settingsPath)
 @property(nonatomic, strong) NSWindow *adminWindow;
 @property(nonatomic, strong) AdminViewWidget *adminWidget;
 @property(nonatomic, strong) NSWindow *stoyWindow;
+@property(nonatomic, strong) NSWindow *wallWindow;
+@property(nonatomic, strong) WallView *wallView;
 @property(nonatomic, strong) NSTimer *timer;
 - (void)openAdmin:(const char *)why;
 - (void)closeAdmin;
@@ -355,17 +508,12 @@ void loadEverything(const std::string &settingsPath)
 - (void)writeStatus;
 - (void)readControl;
 - (void)stopAllCells;
-- (void)restartWithSavedProfile;
+- (void)applySavedProfile;
 - (void)runSelfTest;
 @end
 
 static WonderWallDelegate *appDelegate = nil;
 static std::unique_ptr<ww::AdminView> adminView;
-
-static NSColor *toNSColor(ww::ui::Color c)
-{
-    return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:1.0];
-}
 
 @implementation AdminViewWidget
 
@@ -385,37 +533,8 @@ static NSColor *toNSColor(ww::ui::Color c)
     if (!self.admin)
         return;
     ww::ui::DisplayList list;
-    self.admin->render(&list, [](int id) {
-        const ww::CellStatus *status = supervisor->find(id);
-        if (!status)
-            return std::string();
-        std::string text = ww::stateName(status->state);
-        if (status->state != ww::CellState::Running && !status->lastError.empty())
-            text += ": " + status->lastError;
-        return text;
-    });
-    for (const auto &cmd : list.commands()) {
-        const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
-        switch (cmd.kind) {
-        case ww::ui::DrawCommand::Kind::Fill:
-            [toNSColor(cmd.color) setFill];
-            NSRectFill(r);
-            break;
-        case ww::ui::DrawCommand::Kind::Frame:
-            [toNSColor(cmd.color) setFill];
-            NSFrameRectWithWidth(r, cmd.thickness);
-            break;
-        case ww::ui::DrawCommand::Kind::Text: {
-            NSString *text = [NSString stringWithUTF8String:cmd.text.c_str()];
-            if (!text)
-                break;
-            NSDictionary *attrs = @{NSFontAttributeName : self.font,
-                                    NSForegroundColorAttributeName : toNSColor(cmd.color)};
-            [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
-            break;
-        }
-        }
-    }
+    self.admin->render(&list, cellState);
+    paint(list, self.font);
 }
 
 - (void)send:(const ww::ui::InputEvent &)event
@@ -534,6 +653,25 @@ static NSColor *toNSColor(ww::ui::Color c)
     self.adminWindow.contentView = self.adminWidget;
     (void)area;
 
+    // The wall: WonderWall's surface behind the apps. Its level is just above
+    // the desktop icons, so app windows are always in front of it while it
+    // still hides the desktop. Clicking it makes WonderWall the active app
+    // (Cmd+, then opens Admin View).
+    self.wallWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    self.wallWindow.level = kCGDesktopIconWindowLevel + 1;
+    self.wallWindow.releasedWhenClosed = NO;
+    self.wallWindow.backgroundColor = toNSColor(ww::ui::colors::background);
+    self.wallWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                         NSWindowCollectionBehaviorStationary |
+                                         NSWindowCollectionBehaviorIgnoresCycle;
+    self.wallView = [[WallView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    self.wallView.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightRegular];
+    self.wallWindow.contentView = self.wallView;
+    [self.wallWindow orderFrontRegardless];
+
     self.stoyWindow = [[NSWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
@@ -581,6 +719,17 @@ static NSColor *toNSColor(ww::ui::Color c)
     [self readControl];
     [self writeStatus];
     [self.adminWidget setNeedsDisplay:YES];
+    [self.wallView setNeedsDisplay:YES];
+}
+
+- (ww::ui::FontMetrics)adminMetrics
+{
+    NSDictionary *attrs = @{NSFontAttributeName : self.adminWidget.font};
+    const NSSize m = [@"M" sizeWithAttributes:attrs];
+    ww::ui::FontMetrics metrics;
+    metrics.charWidth = static_cast<int>(std::ceil(m.width));
+    metrics.lineHeight = static_cast<int>(std::ceil(m.height)) + 2;
+    return metrics;
 }
 
 - (void)openAdmin:(const char *)why
@@ -593,12 +742,7 @@ static NSColor *toNSColor(ww::ui::Color c)
     }
     const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                           static_cast<int>(self.adminWidget.bounds.size.height)};
-    NSDictionary *attrs = @{NSFontAttributeName : self.adminWidget.font};
-    const NSSize m = [@"M" sizeWithAttributes:attrs];
-    ww::ui::FontMetrics metrics;
-    metrics.charWidth = static_cast<int>(std::ceil(m.width));
-    metrics.lineHeight = static_cast<int>(std::ceil(m.height)) + 2;
-    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, metrics);
+    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
     self.adminWidget.admin = adminView.get();
     [self.adminWindow makeKeyAndOrderFront:nil];
     [self.adminWindow makeFirstResponder:self.adminWidget];
@@ -656,7 +800,7 @@ static NSColor *toNSColor(ww::ui::Color c)
         const bool ok = ww::saveProfile(fs, profilePath, action.profile, &error);
         adminView->onSaved(ok, error);
         if (ok)
-            [self restartWithSavedProfile];
+            [self applySavedProfile];
         else
             log("profile save failed: %s", error.c_str());
         break;
@@ -685,22 +829,28 @@ static NSColor *toNSColor(ww::ui::Color c)
     }
 }
 
-- (void)restartWithSavedProfile
+// After Save: stop the apps, load the saved profile and start them again,
+// in this process. Admin View stays open with the new profile, so the
+// operator sees the result (re-executing WonderWall closed it, which looked
+// like a crash).
+- (void)applySavedProfile
 {
-    log("profile saved; restarting with the new layout");
+    log("profile saved; restarting the apps with the new layout");
     [self stopAllCells];
-    if (!controlPath.empty())
-        unlink(controlPath.c_str());
-    char path[4096];
-    uint32_t size = sizeof path;
-    if (_NSGetExecutablePath(path, &size) != 0)
-        return;
-    std::vector<char *> argv;
-    for (auto &arg : originalArgs)
-        argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    execv(path, argv.data());
-    log("restart failed: %s", std::strerror(errno));
+    loadEverything();
+    buildCells();
+    supervisor->startAll(Clock::now());
+    if (adminView && self.adminWindow.visible) {
+        const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
+                              static_cast<int>(self.adminWidget.bounds.size.height)};
+        adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        self.adminWidget.admin = adminView.get();
+        adminView->setMessage(profileSource == ww::ProfileSource::Profile
+                                  ? "Saved. The apps restart with the new layout; Close to see them."
+                                  : "Saved, but the profile could not be read back: " + profileProblem);
+    }
+    [self.wallView setNeedsDisplay:YES];
+    [self writeStatus];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note
@@ -791,6 +941,18 @@ static NSColor *toNSColor(ww::ui::Color c)
         }
     }
     check(adminView->profile().layout.cells().size() == 4, "Split adds a cell");
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "insert-row") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+            break;
+        }
+    }
+    check(adminView->profile().layout.cells().size() > 4, "+ Row adds cells");
+    check(self.wallWindow.visible, "the wall is shown behind the apps");
 
     // Render the view into a bitmap: proves the drawing code runs on macOS.
     NSBitmapImageRep *bitmap = [self.adminWidget bitmapImageRepForCachingDisplayInRect:self.adminWidget.bounds];
@@ -802,6 +964,23 @@ static NSColor *toNSColor(ww::ui::Color c)
     check(png.length > 1000, "Admin View renders to an image");
     NSColor *centre = [bitmap colorAtX:static_cast<NSInteger>(r2.x + 4) y:static_cast<NSInteger>(r2.y + 40)];
     check(centre != nil, "rendered pixels can be read back");
+
+    // Save applies the profile in this process and keeps Admin View open.
+    const std::size_t wanted = adminView->profile().layout.cells().size();
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "save") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+            break;
+        }
+    }
+    check(profile.layout.cells().size() == wanted && cells.size() == wanted, "Save loads the saved layout");
+    check(self.adminWindow.visible && adminView && !adminView->dirty() &&
+              adminView->message().find("Saved") == 0,
+          "Admin View stays open after Save and says so");
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
     std::fflush(stdout);
     [self stopAllCells];
@@ -812,9 +991,6 @@ static NSColor *toNSColor(ww::ui::Color c)
 
 int main(int argc, char **argv)
 {
-    std::string settingsPath;
-    for (int i = 0; i < argc; ++i)
-        originalArgs.emplace_back(argv[i]);
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--profile" && i + 1 < argc) {
@@ -839,13 +1015,8 @@ int main(int argc, char **argv)
         settingsPath = (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
                        "settings.json";
     }
-    loadEverything(settingsPath);
-    for (const auto &layoutCell : profile.layout.cells()) {
-        Cell cell;
-        cell.id = layoutCell.id;
-        cells.push_back(cell);
-    }
-    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    loadEverything();
+    buildCells();
     signal(SIGPIPE, SIG_IGN);
 
     if (!controlPath.empty()) {
