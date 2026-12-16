@@ -45,7 +45,9 @@ layout. `tests/e2e/x11_admin.sh` drives it with real clicks and keys.
 ## Runtime dependencies
 
 `libc`, `libX11` (and its own `libxcb`, `libXau`, `libXdmcp`), an X server
-(`xserver-xorg`) and its fonts (`xfonts-base`). libstdc++ is linked statically.
+(`xserver-xorg`) and its fonts (`xfonts-base`). The news app fetches feeds with
+`curl`; its big text uses a scalable monospace core font when the X server has
+one (`xfonts-scalable`), else the largest fixed font. libstdc++ is linked statically.
 
 ## Build and test
 

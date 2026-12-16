@@ -19,7 +19,9 @@
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/rss.h"
 #include "core/ui/clock.h"
+#include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
 #include <X11/Xatom.h>
@@ -76,7 +78,8 @@ struct Cell {
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
     bool clock = false;            // the built-in clock is shown (no process)
-    bool clockStopped = false;     // reported as an exit on the next reap
+    bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
+    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
 };
 
 struct Client {
@@ -131,6 +134,8 @@ unsigned stoyFrame = 0;
 ww::LogFile logFile; // --log FILE
 
 void drawWall();
+bool drawTickers();
+bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 times a second
 
 // Every process descended from a cell, keyed by pid. The start time guards
 // against PID reuse. Orphans re-parent to us (child subreaper), so this map
@@ -474,7 +479,7 @@ int indexOf(const Cell &cell)
     return static_cast<int>(&cell - cells.data());
 }
 
-bool stopClock(Cell &cell);
+bool stopBuiltin(Cell &cell);
 
 class X11Backend final : public ww::ProcessBackend
 {
@@ -486,9 +491,16 @@ public:
             return false;
         if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
             cell->clock = true;
-            cell->clockStopped = false;
+            cell->builtinStopped = false;
             wall.dirty = true;
             log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isTickerCommand(command)) { // drawn on the wall; the feeds are fetched by curl
+            cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(command));
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the news from %zu feed(s)", cellId, command.size() - 1);
             return true;
         }
         // The child reports a failed exec through this pipe; a successful exec
@@ -541,7 +553,7 @@ public:
     void requestStop(int cellId) override
     {
         if (Cell *cell = findCell(cellId)) {
-            if (stopClock(*cell))
+            if (stopBuiltin(*cell))
                 return;
             scanProcesses();
             signalCellTree(indexOf(*cell), SIGTERM);
@@ -552,7 +564,7 @@ public:
     void forceStop(int cellId) override
     {
         if (Cell *cell = findCell(cellId)) {
-            if (stopClock(*cell))
+            if (stopBuiltin(*cell))
                 return;
             scanProcesses();
             signalCellTree(indexOf(*cell), SIGKILL);
@@ -564,22 +576,168 @@ public:
 X11Backend backend;
 std::unique_ptr<ww::Supervisor> supervisor;
 
-bool stopClock(Cell &cell)
+bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock)
+    if (!cell.clock && !cell.ticker)
         return false;
     cell.clock = false;
-    cell.clockStopped = true;
+    cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+    cell.builtinStopped = true;
     wall.dirty = true;
     return true;
+}
+
+// News feeds. http(s) is fetched by curl in a child process (no TLS or HTTP
+// code in WonderWall), its output read through a pipe without blocking;
+// file:// is read directly. Results go to the cell's TickerSource if the cell
+// still shows that ticker.
+struct Fetch {
+    std::weak_ptr<ww::ui::TickerSource> source;
+    std::string url;
+    pid_t pid = 0;
+    int fd = -1;          // curl's stdout, -1 once read to the end
+    std::string body;
+    bool exited = false;
+    int status = 0;
+};
+std::vector<Fetch> fetches;
+constexpr std::size_t kMaxFeedBytes = 8u << 20;
+
+// The ticker's clock: seconds since WonderWall started (steady).
+double wallSeconds()
+{
+    static const auto start = Clock::now();
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+std::string curlProblem(int status)
+{
+    if (!WIFEXITED(status))
+        return "curl was stopped";
+    switch (WEXITSTATUS(status)) {
+    case 6: return "cannot find the server";
+    case 7: return "cannot connect to the server";
+    case 22: return "the server answered with an error";
+    case 28: return "timed out";
+    case 35: case 60: return "secure connection failed";
+    case 127: return "curl is not installed";
+    default: return "curl failed (" + std::to_string(WEXITSTATUS(status)) + ")";
+    }
+}
+
+void finishFetch(Fetch &f)
+{
+    auto source = f.source.lock();
+    if (!source)
+        return;
+    const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
+    source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
+    log("feed %s: %s", f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+    wall.dirty = true;
+}
+
+void startFetches()
+{
+    const double now = wallSeconds();
+    for (Cell &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        for (const std::string &url : cell.ticker->due(now)) {
+            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+                ww::NativeFileSystem fs;
+                std::string body, error;
+                const bool ok = fs.read(path, &body, &error);
+                cell.ticker->deliver(url, ok, body, error, now);
+                wall.dirty = true;
+                continue;
+            }
+            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+                cell.ticker->deliver(url, false, "", "not a web address", now);
+                continue;
+            }
+            int out[2];
+            if (pipe2(out, O_CLOEXEC) != 0) {
+                cell.ticker->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
+                continue;
+            }
+            const pid_t pid = fork();
+            if (pid == 0) {
+                dup2(out[1], STDOUT_FILENO);
+                const int null = open("/dev/null", O_WRONLY);
+                if (null >= 0)
+                    dup2(null, STDERR_FILENO);
+                sigset_t none;
+                sigemptyset(&none);
+                sigprocmask(SIG_SETMASK, &none, nullptr);
+                execlp("curl", "curl", "-fsSL", "--max-time", "20", "--max-filesize", "8388608", "--", url.c_str(),
+                       static_cast<char *>(nullptr));
+                _exit(127);
+            }
+            close(out[1]);
+            if (pid < 0) {
+                close(out[0]);
+                cell.ticker->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
+                continue;
+            }
+            fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+            Fetch f;
+            f.source = cell.ticker;
+            f.url = url;
+            f.pid = pid;
+            f.fd = out[0];
+            fetches.push_back(std::move(f));
+        }
+    }
+}
+
+// Reads what curl wrote so far; a fetch is done when its output has ended
+// and curl has exited.
+void readFetches()
+{
+    char chunk[65536];
+    for (Fetch &f : fetches) {
+        while (f.fd >= 0) {
+            const ssize_t n = read(f.fd, chunk, sizeof chunk);
+            if (n > 0 && f.body.size() < kMaxFeedBytes) {
+                f.body.append(chunk, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EINTR))
+                break;
+            if (n > 0)
+                continue; // over the limit: read on to the end, keep nothing more
+            close(f.fd);
+            f.fd = -1;
+        }
+    }
+    for (auto it = fetches.begin(); it != fetches.end();) {
+        if (it->fd < 0 && it->exited) {
+            finishFetch(*it);
+            it = fetches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool fetchExited(pid_t pid, int status)
+{
+    for (Fetch &f : fetches) {
+        if (f.pid == pid) {
+            f.exited = true;
+            f.status = status;
+            return true;
+        }
+    }
+    return false;
 }
 
 void reapChildren()
 {
     for (auto &cell : cells) {
-        if (cell.clockStopped) {
-            cell.clockStopped = false;
-            log("cell %d: clock stopped", cell.id);
+        if (cell.builtinStopped) {
+            cell.builtinStopped = false;
+            log("cell %d: built-in app stopped", cell.id);
             supervisor->onExited(cell.id, Clock::now());
         }
     }
@@ -587,6 +745,8 @@ void reapChildren()
     pid_t pid;
     // As child subreaper we also reap orphaned grandchildren here.
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        if (fetchExited(pid, status))
+            continue;
         for (auto &cell : cells) {
             if (cell.pid <= 0 || cell.pid != pid)
                 continue;
@@ -637,13 +797,17 @@ void readInbox()
 void runTimers()
 {
     const auto now = Clock::now();
-    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{};
+    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
     if (stoyOn && now >= nextStoy) { // about 15 frames a second
         drawStoy();
         nextStoy = now + std::chrono::milliseconds(66);
     }
     if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
         drawWall();
+    if (now >= nextFrame) {
+        tickersMoving = drawTickers();
+        nextFrame = now + std::chrono::milliseconds(33);
+    }
     if (now >= nextScan) {
         scanProcesses();
         nextScan = now + std::chrono::milliseconds(250);
@@ -651,6 +815,7 @@ void runTimers()
     if (now >= nextWatch) {
         nextWatch = now + std::chrono::seconds(1);
         readInbox();
+        startFetches();
         ww::NativeFileSystem fs;
         if (fileWatch.changed(fs)) {
             if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
@@ -697,6 +862,11 @@ void writeStatus()
         char extra[64];
         std::snprintf(extra, sizeof extra, " pid=%d window=0x%lx", cell.pid, cell.tiled);
         std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+    }
+    for (const auto &cell : cells) {
+        if (cell.ticker)
+            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
+                         quoteFree(cell.ticker->status()).c_str());
     }
     std::fclose(file);
     std::rename(tmp.c_str(), path.c_str()); // atomic replace
@@ -850,6 +1020,63 @@ std::vector<char32_t> decodeUtf8(const std::string &text)
     return out;
 }
 
+// Bigger text (the news app): the nearest core X font to a pixel size.
+// Scalable monospace fonts give the exact size when the server has them
+// (fonts-dejavu-core, xfonts-scalable); otherwise the largest fixed bitmap
+// font that fits.
+struct SizedFont {
+    XFontStruct *font = nullptr;
+    bool unicode = false;
+};
+
+SizedFont fontFor(int size)
+{
+    if (size <= 0 || !admin.font)
+        return {admin.font, admin.unicodeFont};
+    static std::map<int, SizedFont> cache;
+    if (auto it = cache.find(size); it != cache.end())
+        return it->second;
+    static const struct { const char *pattern; bool unicode; bool exact; } candidates[] = {
+        {"-misc-fixed-medium-r-normal--%d-*-*-*-c-*-iso10646-1", true, true},
+        {"-*-dejavu sans mono-medium-r-normal--%d-*-*-*-m-*-iso10646-1", true, true},
+        {"-*-liberation mono-regular-r-normal--%d-*-*-*-m-*-iso10646-1", true, true},
+        {"-*-courier*-medium-r-normal--%d-*-*-*-m-*-iso8859-1", false, true},
+        {"-sony-fixed-medium-r-normal--%d-*-*-*-c-*-iso8859-1", false, false},
+        {"-misc-fixed-medium-r-normal--%d-*-*-*-c-*-iso10646-1", true, false},
+    };
+    SizedFont best{admin.font, admin.unicodeFont};
+    bool found = false;
+    for (const auto &c : candidates) {
+        static const int bitmapSizes[] = {24, 20, 18, 15, 14, 13};
+        for (int px : c.exact ? std::vector<int>{size} : std::vector<int>(std::begin(bitmapSizes), std::end(bitmapSizes))) {
+            if (px > size)
+                continue;
+            char name[160];
+            std::snprintf(name, sizeof name, c.pattern, px);
+            if (XFontStruct *font = XLoadQueryFont(dpy, name)) {
+                best = {font, c.unicode};
+                found = true;
+                log("font for %dpx text: %s", size, name);
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    cache[size] = best;
+    return best;
+}
+
+ww::ui::FontMetrics x11Measure(int size)
+{
+    if (size <= 0)
+        return admin.metrics;
+    const SizedFont f = fontFor(size);
+    if (!f.font)
+        return admin.metrics;
+    return {f.font->max_bounds.width, f.font->ascent + f.font->descent};
+}
+
 // Paints a core DisplayList into a drawable with core X calls.
 void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
 {
@@ -869,25 +1096,39 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
             break;
         case ww::ui::DrawCommand::Kind::Text: {
             const auto codePoints = decodeUtf8(cmd.text);
-            if (admin.unicodeFont) {
+            const SizedFont f = fontFor(cmd.size);
+            const int ascent = f.font ? f.font->ascent : admin.ascent;
+            if (f.font)
+                XSetFont(dpy, gc, f.font->fid);
+            if (f.unicode) {
                 std::vector<XChar2b> text;
                 for (char32_t cp : codePoints) {
                     const auto c = cp > 0xFFFF ? char32_t('?') : cp;
                     text.push_back({static_cast<unsigned char>(c >> 8), static_cast<unsigned char>(c & 0xFF)});
                 }
-                XDrawString16(dpy, target, gc, r.x, r.y + admin.ascent + 1, text.data(),
+                XDrawString16(dpy, target, gc, r.x, r.y + ascent + 1, text.data(),
                               static_cast<int>(text.size()));
             } else {
                 std::string latin1;
                 for (char32_t cp : codePoints)
                     latin1.push_back(cp < 0x100 ? static_cast<char>(cp) : '?'); // æøå are Latin-1
-                XDrawString(dpy, target, gc, r.x, r.y + admin.ascent + 1, latin1.data(),
+                XDrawString(dpy, target, gc, r.x, r.y + ascent + 1, latin1.data(),
                             static_cast<int>(latin1.size()));
             }
             break;
         }
+        case ww::ui::DrawCommand::Kind::Clip:
+            if (r.width > 0 && r.height > 0) {
+                XRectangle clip{static_cast<short>(r.x), static_cast<short>(r.y), static_cast<unsigned short>(r.width),
+                                static_cast<unsigned short>(r.height)};
+                XSetClipRectangles(dpy, gc, 0, 0, &clip, 1, Unsorted);
+            } else {
+                XSetClipMask(dpy, gc, None);
+            }
+            break;
         }
     }
+    XSetClipMask(dpy, gc, None);
 }
 
 void drawAdmin()
@@ -1012,6 +1253,9 @@ void drawWall()
         if (cell && cell->clock)
             ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->ticker)
+            ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
+                                 x11Measure);
         else if (!profile.appForCell(layoutCells[i].id))
             logoCells.push_back(rects[i]);
     }
@@ -1037,6 +1281,39 @@ void drawWall()
     }
     XCopyArea(dpy, wall.buffer, wall.window, wall.gc, 0, 0, static_cast<unsigned>(screenW),
               static_cast<unsigned>(screenH), 0, 0);
+}
+
+// News cells move (a ticker scrolls, a carousel slides): about 30 times a
+// second only those cells are drawn again and copied to the screen. Returns
+// whether any cell is moving, so the main loop wakes up often enough.
+bool drawTickers()
+{
+    if (wall.window == None)
+        return false;
+    static std::map<int, bool> moving; // cell id -> moved in the last frame
+    const ww::Rect screen{0, 0, screenW, screenH};
+    const auto rects = profile.layout.cellRects(screen);
+    const auto &layoutCells = profile.layout.cells();
+    const double now = wallSeconds();
+    bool any = false;
+    for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (!cell || !cell->ticker)
+            continue;
+        const ww::Rect &r = rects[i];
+        const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
+        bool &was = moving[cell->id];
+        if (!animating && !was)
+            continue;
+        was = animating; // one more frame after the slide, so it ends in place
+        any = any || animating;
+        ww::ui::DisplayList list;
+        ww::ui::renderTicker(&list, r, cell->ticker->items(), cell->ticker->status(), now, x11Measure);
+        paintList(list, wall.buffer, wall.gc);
+        XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                  static_cast<unsigned>(r.height), r.x, r.y);
+    }
+    return any;
 }
 
 void initStoy()
@@ -1470,7 +1747,14 @@ int main(int argc, char **argv)
             FD_SET(controlFd, &fds);
             maxFd = std::max(maxFd, controlFd);
         }
-        timeval timeout{0, stoyOn ? 66000 : 250000}; // timers: forced kill, restart backoff, STOY frames
+        for (const Fetch &f : fetches) {
+            if (f.fd >= 0) {
+                FD_SET(f.fd, &fds);
+                maxFd = std::max(maxFd, f.fd);
+            }
+        }
+        // timers: forced kill, restart backoff, STOY frames, moving news cells
+        timeval timeout{0, tickersMoving ? 33000 : stoyOn ? 66000 : 250000};
         if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
             errno != EINTR)
             break;
@@ -1485,6 +1769,7 @@ int main(int argc, char **argv)
         }
         if (controlFd >= 0 && FD_ISSET(controlFd, &fds))
             running = readControl(&controlBuffer) && running;
+        readFetches();
         while (XPending(dpy)) {
             XEvent event;
             XNextEvent(dpy, &event);
@@ -1495,6 +1780,8 @@ int main(int argc, char **argv)
     }
 
     log("shutting down");
+    for (const Fetch &f : fetches)
+        kill(f.pid, SIGTERM);
     supervisor->stopAll(Clock::now());
     const auto deadline = Clock::now() + std::chrono::seconds(4);
     while (Clock::now() < deadline && !supervisor->allDown()) {

@@ -66,7 +66,7 @@ Rules are the same as in Admin View:
 
 | Platform | How |
 |---|---|
-| Ubuntu and macOS | `echo "stop 2" > /tmp/ww` (the `--control` FIFO). Status: `cat /tmp/ww.status` |
+| Ubuntu and macOS | `wonderwall --profile P --send "stop 2"` works from any terminal, also over SSH: the line is left in `P.commands` and WonderWall runs it within a second. Tests also use `echo "stop 2" > /tmp/ww` (the `--control` FIFO). Status: `cat /tmp/ww.status` |
 | Windows | `wonderwall --profile P --send "stop 2"`. In an SSH session the wall's desktop cannot be reached directly, so the command is left in `P.commands` and WonderWall runs it within a second. Status: the `--status` file |
 
 Commands: `start N`, `stop N`, `restart N`, `stoy on|off|toggle`, `quit`.

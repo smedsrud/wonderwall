@@ -23,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winhttp.h>
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
@@ -33,10 +34,13 @@
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/rss.h"
 #include "core/ui/clock.h"
+#include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <cwchar>
@@ -54,6 +58,8 @@ constexpr wchar_t kControlClass[] = L"WonderWallSpikeControl";
 constexpr wchar_t kStoyClass[] = L"WonderWallSpikeStoy";
 constexpr wchar_t kWallClass[] = L"WonderWallWall";
 constexpr UINT_PTR kTimerStoy = 2;
+constexpr UINT_PTR kTimerFrame = 3;             // moving news cells, about 30 frames a second
+constexpr UINT kMsgFeed = WM_APP + 2;          // lParam = FeedResult*, from a fetch thread
 constexpr ULONG_PTR kCopyDataCommand = 0x5757; // "WW"
 constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cell index
 constexpr UINT_PTR kTimerTick = 1;
@@ -70,7 +76,8 @@ struct Cell {
                                // previous instance cannot end the new one
     HWND tiled = nullptr;
     bool clock = false;        // the built-in clock is shown (no process)
-    bool clockStopped = false; // reported as an exit on the next tick
+    bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
+    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
 };
 
 ww::Profile profile;
@@ -388,15 +395,145 @@ constexpr ULONG_PTR jobKey(int index, unsigned generation)
     return (static_cast<ULONG_PTR>(generation) << 16) | static_cast<ULONG_PTR>(index & 0xFFFF);
 }
 
-bool stopClock(Cell &cell)
+bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock)
+    if (!cell.clock && !cell.ticker)
         return false;
     cell.clock = false;
-    cell.clockStopped = true;
+    cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+    cell.builtinStopped = true;
     if (wall.window)
         InvalidateRect(wall.window, nullptr, FALSE);
     return true;
+}
+
+// News feeds. http(s) is fetched with WinHTTP (part of Windows) on a short-
+// lived thread, which posts the result back to the control window; file:// is
+// read directly. Results go to the cell's TickerSource if the cell still
+// shows that ticker.
+struct FeedResult {
+    std::weak_ptr<ww::ui::TickerSource> source;
+    std::string url;
+    bool ok = false;
+    std::string body;
+    std::string error;
+};
+constexpr std::size_t kMaxFeedBytes = 8u << 20;
+
+// The ticker's clock: seconds since WonderWall started (steady).
+double wallSeconds()
+{
+    static const auto start = ww::Clock::now();
+    return std::chrono::duration<double>(ww::Clock::now() - start).count();
+}
+
+std::string winHttpGet(const std::wstring &url, std::string *body)
+{
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof parts;
+    wchar_t host[256] = {}, path[4096] = {};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = 256;
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = 4096;
+    wchar_t extra[4096] = {};
+    parts.lpszExtraInfo = extra; // the ?query
+    parts.dwExtraInfoLength = 4096;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
+        return "not a web address";
+    std::string error;
+    HINTERNET session = WinHttpOpen(L"WonderWall", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+    const std::wstring object = std::wstring(path) + extra;
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr,
+                                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+    if (request)
+        WinHttpSetTimeouts(request, 20000, 20000, 20000, 20000);
+    DWORD status = 0, size = sizeof status;
+    if (!request || !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request, nullptr)) {
+        const DWORD code = GetLastError();
+        error = code == ERROR_WINHTTP_TIMEOUT ? "timed out"
+                : code == ERROR_WINHTTP_NAME_NOT_RESOLVED ? "cannot find the server"
+                : code == ERROR_WINHTTP_CANNOT_CONNECT ? "cannot connect to the server"
+                : code == ERROR_WINHTTP_SECURE_FAILURE ? "secure connection failed"
+                : "WinHTTP error " + std::to_string(code);
+    } else if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                   WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+               status >= 400) {
+        error = "the server answered " + std::to_string(status);
+    } else {
+        char chunk[65536];
+        DWORD got = 0;
+        while (WinHttpReadData(request, chunk, static_cast<DWORD>(sizeof chunk), &got) && got > 0) {
+            if (body->size() < kMaxFeedBytes)
+                body->append(chunk, got);
+        }
+    }
+    if (request)
+        WinHttpCloseHandle(request);
+    if (connection)
+        WinHttpCloseHandle(connection);
+    if (session)
+        WinHttpCloseHandle(session);
+    return error;
+}
+
+DWORD WINAPI fetchThread(void *param)
+{
+    auto *result = static_cast<FeedResult *>(param);
+    result->error = winHttpGet(widen(result->url), &result->body);
+    result->ok = result->error.empty();
+    if (!PostMessageW(controlWindow, kMsgFeed, 0, reinterpret_cast<LPARAM>(result)))
+        delete result; // WonderWall is shutting down
+    return 0;
+}
+
+void deliverFeed(FeedResult *result)
+{
+    std::unique_ptr<FeedResult> owned(result);
+    if (auto source = result->source.lock()) {
+        source->deliver(result->url, result->ok, result->body, result->error, wallSeconds());
+        log(L"feed %ls: %ls", widen(result->url).c_str(), result->ok ? L"fetched" : widen(result->error).c_str());
+        if (wall.window)
+            InvalidateRect(wall.window, nullptr, FALSE);
+    }
+}
+
+void startFetches()
+{
+    const double now = wallSeconds();
+    for (Cell &cell : cells) {
+        if (!cell.ticker)
+            continue;
+        for (const std::string &url : cell.ticker->due(now)) {
+            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+                ww::NativeFileSystem fs;
+                std::string body, error;
+                const bool ok = fs.read(path, &body, &error);
+                cell.ticker->deliver(url, ok, body, error, now);
+                if (wall.window)
+                    InvalidateRect(wall.window, nullptr, FALSE);
+                continue;
+            }
+            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+                cell.ticker->deliver(url, false, "", "not a web address", now);
+                continue;
+            }
+            auto *result = new FeedResult;
+            result->source = cell.ticker;
+            result->url = url;
+            if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result, 0, nullptr)) {
+                CloseHandle(thread);
+            } else {
+                cell.ticker->deliver(url, false, "", "cannot start a fetch thread", now);
+                delete result;
+            }
+        }
+    }
 }
 
 class Win32Backend final : public ww::ProcessBackend
@@ -410,10 +547,19 @@ public:
             return false;
         if (ww::ui::isClockCommand(argv)) { // drawn on the wall, no process
             cell->clock = true;
-            cell->clockStopped = false;
+            cell->builtinStopped = false;
             if (wall.window)
                 InvalidateRect(wall.window, nullptr, FALSE);
             log(L"cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isTickerCommand(argv)) { // drawn on the wall; feeds fetched by WinHTTP
+            cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(argv));
+            cell->builtinStopped = false;
+            if (wall.window)
+                InvalidateRect(wall.window, nullptr, FALSE);
+            SetTimer(controlWindow, kTimerFrame, 33, nullptr);
+            log(L"cell %d: showing the news from %d feed(s)", cellId, static_cast<int>(argv.size()) - 1);
             return true;
         }
         if (cell->job)
@@ -460,7 +606,7 @@ public:
     {
         int index = 0;
         if (Cell *cell = findCell(cellId, &index)) {
-            if (stopClock(*cell))
+            if (stopBuiltin(*cell))
                 return;
             EnumWindows(closeJobWindows, index); // polite: WM_CLOSE to its windows
             log(L"cell %d: stopping", cellId);
@@ -469,7 +615,7 @@ public:
 
     void forceStop(int cellId) override
     {
-        if (Cell *cell = findCell(cellId); cell && stopClock(*cell))
+        if (Cell *cell = findCell(cellId); cell && stopBuiltin(*cell))
             return;
         if (Cell *cell = findCell(cellId); cell && cell->job) {
             TerminateJobObject(cell->job, 1);
@@ -594,6 +740,11 @@ void writeStatus()
                       static_cast<void *>(cell.tiled));
         std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
     }
+    for (const auto &cell : cells) {
+        if (cell.ticker)
+            std::fprintf(file, "ticker %d items=%d status=\"%s\"\n", cell.id, static_cast<int>(cell.ticker->items().size()),
+                         quoteFree(cell.ticker->status()).c_str());
+    }
     std::fclose(file);
     MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING); // atomic
 }
@@ -641,13 +792,42 @@ void readInbox()
 ww::ChangeWatch fileWatch;
 int watchTicks = 0;
 
+// News cells move (a ticker scrolls, a carousel slides): about 30 times a
+// second only those cells of the wall are painted again.
+void animateTickers()
+{
+    static std::map<int, bool> moving; // cell id -> moved in the last frame
+    const ww::Rect screen{0, 0, area.right - area.left, area.bottom - area.top}; // wall window coordinates
+    const auto rects = profile.layout.cellRects(screen);
+    const auto &layoutCells = profile.layout.cells();
+    const double now = wallSeconds();
+    bool any = false;
+    for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (!cell || !cell->ticker)
+            continue;
+        any = true;
+        const ww::Rect &r = rects[i];
+        const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
+        bool &was = moving[cell->id];
+        if (wall.window && (animating || was)) {
+            const RECT dirty{r.x, r.y, r.x + r.width, r.y + r.height};
+            InvalidateRect(wall.window, &dirty, FALSE);
+        }
+        was = animating; // one more frame after the slide, so it ends in place
+    }
+    if (!any)
+        KillTimer(controlWindow, kTimerFrame);
+}
+
 void onTick()
 {
     readInbox();
+    startFetches();
     for (auto &cell : cells) {
-        if (cell.clockStopped) {
-            cell.clockStopped = false;
-            log(L"cell %d: clock stopped", cell.id);
+        if (cell.builtinStopped) {
+            cell.builtinStopped = false;
+            log(L"cell %d: built-in app stopped", cell.id);
             supervisor->onExited(cell.id, ww::Clock::now());
         }
     }
@@ -768,6 +948,40 @@ void sendToAdmin(const ww::ui::InputEvent &input)
     writeStatus();
 }
 
+// Bigger text (the news app): Consolas at about this pixel size, cached.
+HFONT fontFor(int size)
+{
+    if (size <= 0)
+        return admin.font;
+    static std::map<int, HFONT> cache;
+    HFONT &font = cache[size];
+    if (!font)
+        font = CreateFontW(-std::max(6, size * 8 / 10), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN,
+                           L"Consolas");
+    return font ? font : admin.font;
+}
+
+ww::ui::FontMetrics winMeasure(int size)
+{
+    if (size <= 0)
+        return admin.metrics;
+    static std::map<int, ww::ui::FontMetrics> cache;
+    if (auto it = cache.find(size); it != cache.end())
+        return it->second;
+    HDC dc = GetDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, fontFor(size));
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SIZE m{};
+    GetTextExtentPoint32W(dc, L"M", 1, &m);
+    SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    const ww::ui::FontMetrics metrics{static_cast<int>(m.cx), static_cast<int>(tm.tmHeight + tm.tmExternalLeading)};
+    cache[size] = metrics;
+    return metrics;
+}
+
 // Paints a core DisplayList with GDI.
 void paintList(HDC dc, const ww::ui::DisplayList &list)
 {
@@ -794,11 +1008,23 @@ void paintList(HDC dc, const ww::ui::DisplayList &list)
         case ww::ui::DrawCommand::Kind::Text: {
             const std::wstring text = widen(cmd.text);
             SetTextColor(dc, color);
+            HGDIOBJ old = SelectObject(dc, fontFor(cmd.size));
             TextOutW(dc, cmd.rect.x, cmd.rect.y + 1, text.c_str(), static_cast<int>(text.size()));
+            SelectObject(dc, old);
             break;
         }
+        case ww::ui::DrawCommand::Kind::Clip:
+            if (cmd.rect.width > 0 && cmd.rect.height > 0) {
+                HRGN region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+                SelectClipRgn(dc, region); // the DC keeps a copy
+                DeleteObject(region);
+            } else {
+                SelectClipRgn(dc, nullptr);
+            }
+            break;
         }
     }
+    SelectClipRgn(dc, nullptr);
 }
 
 void paintAdmin(HDC target)
@@ -943,12 +1169,17 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (wparam == kTimerStoy) {
             if (stoyOn)
                 InvalidateRect(stoyWindow, nullptr, FALSE); // next frame of static
+        } else if (wparam == kTimerFrame) {
+            animateTickers();
         } else {
             onTick();
         }
         return 0;
     case kMsgJob:
         onJobMessage(static_cast<DWORD>(wparam), static_cast<ULONG_PTR>(lparam));
+        return 0;
+    case kMsgFeed:
+        deliverFeed(reinterpret_cast<FeedResult *>(lparam));
         return 0;
     default:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1042,6 +1273,9 @@ void paintWall(HDC target)
         if (cell && cell->clock)
             ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->ticker)
+            ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
+                                 winMeasure);
         else if (!profile.appForCell(layoutCells[i].id))
             logoCells.push_back(rects[i]);
     }

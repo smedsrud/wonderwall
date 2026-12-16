@@ -380,6 +380,48 @@ grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z cell 1: showing the clock' "$WO
 echo quit > "$CONTROL"
 wait_for "exit" bash -c "! kill -0 $WALL_PID"
 
+echo "--- the news app: a ticker in a low cell, a carousel in a big one (file:// feed; curl for http)"
+mkdir -p "$WORK/news"
+cat > "$WORK/news/feed.rss" <<'FEED'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Test news</title>
+<item><title>First headline on the wall</title><description>A summary of the first story.</description></item>
+<item><title>Second headline</title><description>And the second one.</description></item>
+</channel></rss>
+FEED
+cat > "$WORK/news/settings.json" <<SETTINGS
+{"version": 1, "allowCustomCommands": false,
+ "apps": [{"id": "ticker", "name": "Ticker", "command": ["wonderwall:rss", "file://$WORK/news/feed.rss"]},
+          {"id": "news", "name": "News", "command": ["wonderwall:rss", "file://$WORK/news/feed.rss", "http://127.0.0.1:9/feed"]}]}
+SETTINGS
+cat > "$WORK/news/profile.json" <<PROFILE
+{"version": 1, "restart": false,
+ "layout": {"version": 1, "rowWeights": [1, 7], "columnWeights": [1],
+            "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 1, "columnSpan": 1},
+                      {"id": 2, "row": 1, "column": 0, "rowSpan": 1, "columnSpan": 1}]},
+ "apps": [{"cell": 1, "app": "ticker"}, {"cell": 2, "app": "news"}]}
+PROFILE
+rm -f "$STATUS"
+"$SPIKE" --profile "$WORK/news/profile.json" --control "$CONTROL" --log "$WORK/news/ww.log" 2> "$WORK/news.log" &
+NEWS_PID=$!
+wait_for "ticker items" grep -q '^ticker 1 items=2' "$STATUS" && pass "the ticker cell reads its feed" \
+    || fail "the ticker cell reads its feed ($(grep '^ticker' "$STATUS"))"
+wait_for "carousel items" grep -q '^ticker 2 items=2' "$STATUS" && pass "the carousel cell reads its feed" \
+    || fail "the carousel cell reads its feed ($(grep '^ticker' "$STATUS"))"
+sleep 1
+strip=$("$WORK/x11_stoy_probe" far 0 0 1280 100 24 26 30 60)
+(( strip > 100 )) && pass "the ticker shows headlines ($strip pixels)" || fail "the ticker shows headlines ($strip)"
+big=$("$WORK/x11_stoy_probe" far 0 100 1280 700 24 26 30 60)
+(( big > 500 )) && pass "the carousel shows a story ($big pixels)" || fail "the carousel shows a story ($big)"
+wait_for "curl answer" grep -q 'feed http://127.0.0.1:9/feed: ' "$WORK/news/ww.log" \
+    && pass "an http feed is fetched by curl and a failure is logged" \
+    || fail "an http feed is fetched by curl and a failure is logged"
+echo "stop 1" > "$CONTROL"
+wait_for "ticker stopped" grep -q '^cell 1 stopped' "$STATUS" && ! grep -q '^ticker 1' "$STATUS" \
+    && pass "stop turns the ticker off" || fail "stop turns the ticker off"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $NEWS_PID"
+
 if (( FAILURES > 0 )); then
     echo "=== $FAILURES check(s) failed. Spike log:"
     cat "$WORK/spike.log"

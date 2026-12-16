@@ -335,6 +335,56 @@ try {
     } else { Fail "--log writes time-stamped lines to the file ($(Get-Content $wlog -Raw -ErrorAction SilentlyContinue))" }
     Send 'quit'
     Wait-For 'wall exit' { $proc5.HasExited } | Out-Null
+
+    Write-Host '--- the news app: a ticker in a low cell, a carousel in a big one (file:// feed; WinHTTP for http)'
+    $ndir = Join-Path $work 'news'
+    New-Item -ItemType Directory -Path $ndir | Out-Null
+    $feed = Join-Path $ndir 'feed.rss'
+    @'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Test news</title>
+<item><title>First headline on the wall</title><description>A summary of the first story.</description></item>
+<item><title>Second headline</title><description>And the second one.</description></item>
+</channel></rss>
+'@ | Set-Content -Path $feed -Encoding utf8NoBOM
+    $feedUrl = 'file:///' + ($feed -replace '\\', '/')
+    [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
+        [ordered]@{ id = 'ticker'; name = 'Ticker'; command = @('wonderwall:rss', $feedUrl) },
+        [ordered]@{ id = 'news'; name = 'News'; command = @('wonderwall:rss', $feedUrl, 'http://127.0.0.1:9/feed') }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $ndir 'settings.json') -Encoding utf8NoBOM
+    $np = Join-Path $ndir 'profile.json'
+    [ordered]@{ version = 1; restart = $false
+        layout = [ordered]@{ version = 1; rowWeights = @(1, 7); columnWeights = @(1)
+            cells = @([ordered]@{ id = 1; row = 0; column = 0; rowSpan = 1; columnSpan = 1 },
+                      [ordered]@{ id = 2; row = 1; column = 0; rowSpan = 1; columnSpan = 1 }) }
+        apps = @([ordered]@{ cell = 1; app = 'ticker' }, [ordered]@{ cell = 2; app = 'news' }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path $np -Encoding utf8NoBOM
+    $nstatus = Join-Path $ndir 'status.txt'
+    $nlog = Join-Path $ndir 'ww.log'
+    $proc6 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $ndir 'spike.log') -ArgumentList @(
+        '--profile', "`"$np`"", '--status', "`"$nstatus`"", '--log', "`"$nlog`"")
+    if (Wait-For 'ticker items' { (Get-Content $nstatus -ErrorAction SilentlyContinue) -match '^ticker 1 items=2' }) {
+        Pass 'the ticker cell reads its feed'
+    } else { Fail "the ticker cell reads its feed ($((Get-Content $nstatus -ErrorAction SilentlyContinue) -match '^ticker'))" }
+    if (Wait-For 'carousel items' { (Get-Content $nstatus -ErrorAction SilentlyContinue) -match '^ticker 2 items=2' }) {
+        Pass 'the carousel cell reads its feed'
+    } else { Fail "the carousel cell reads its feed ($((Get-Content $nstatus -ErrorAction SilentlyContinue) -match '^ticker'))" }
+    (New-Object -ComObject Shell.Application).MinimizeAll()
+    Start-Sleep -Seconds 1
+    $split = $wa[1] + [int](($wa[3] - $wa[1]) / 8)
+    $strip = [long](Probe far $wa[0] $wa[1] $wa[2] $split 24 26 30 60)
+    if ($strip -gt 100) { Pass "the ticker shows headlines ($strip pixels)" } else { Fail "the ticker shows headlines ($strip; on top: $(Probe at ($wa[0] + 50) ($wa[1] + 20)))" }
+    $big = [long](Probe far $wa[0] ($split + 2) $wa[2] $wa[3] 24 26 30 60)
+    if ($big -gt 500) { Pass "the carousel shows a story ($big pixels)" } else { Fail "the carousel shows a story ($big)" }
+    if (Wait-For 'http answer' { (Get-Content $nlog -ErrorAction SilentlyContinue) -match 'feed http://127.0.0.1:9/feed: ' }) {
+        Pass 'an http feed is fetched by WinHTTP and a failure is logged'
+    } else { Fail 'an http feed is fetched by WinHTTP and a failure is logged' }
+    Send 'stop 1'
+    if (Wait-For 'ticker stopped' { $s = Get-Content $nstatus; ($s -match '^cell 1 stopped') -and -not ($s -match '^ticker 1') }) {
+        Pass 'stop turns the ticker off'
+    } else { Fail 'stop turns the ticker off' }
+    Send 'quit'
+    Wait-For 'news exit' { $proc6.HasExited } | Out-Null
 }
 finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
