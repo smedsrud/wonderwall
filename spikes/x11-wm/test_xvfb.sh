@@ -67,9 +67,39 @@ wait
 EOF
 chmod +x "$WORK/two-windows.sh"
 
-"$SPIKE" --restart --control "$CONTROL" \
-    --cell "xterm -T cell1 -e sleep 600" --cell "xterm -T cell2 -e sleep 600" --cell "$WORK/two-windows.sh" \
-    2> "$WORK/spike.log" &
+cat > "$WORK/profile.json" <<PROFILE
+{
+  "version": 1,
+  "restart": true,
+  "layout": {
+    "version": 1,
+    "rowWeights": [1, 1],
+    "columnWeights": [1, 1],
+    "cells": [
+      {"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
+      {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
+      {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}
+    ]
+  },
+  "apps": [
+    {"cell": 1, "name": "Terminal 1", "command": ["xterm", "-T", "cell1", "-e", "sleep", "600"]},
+    {"cell": 2, "name": "Terminal 2", "command": ["xterm", "-T", "cell2", "-e", "sleep", "600"]},
+    {"cell": 3, "name": "Launcher", "command": ["$WORK/two-windows.sh"]}
+  ]
+}
+PROFILE
+
+echo "--- profile validation"
+printf '{"version":1,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]},"apps":[{"cell":7,"command":["xterm"]}]}' > "$WORK/bad.json"
+if "$SPIKE" --profile "$WORK/bad.json" 2> "$WORK/bad.log"; then
+    fail "invalid profile is rejected"
+elif grep -q "does not exist" "$WORK/bad.log" && ! pgrep -x xterm >/dev/null; then
+    pass "invalid profile is rejected with a clear error and nothing is started"
+else
+    fail "invalid profile is rejected with a clear error ($(cat "$WORK/bad.log"))"
+fi
+
+"$SPIKE" --profile "$WORK/profile.json" --control "$CONTROL" 2> "$WORK/spike.log" &
 SPIKE_PID=$!
 
 wait_for "three windows" bash -c "is_viewable() { xwininfo -name \"\$1\" 2>/dev/null | grep -q IsViewable; };

@@ -4,12 +4,14 @@
 // window manager and place real, interactive application windows in grid
 // cells, using nothing but libc and libX11?
 //
-// Scope (deliberately small): fixed three-cell layout, one command per cell,
+// Scope (deliberately small): layout and apps from a WonderWall profile (JSON),
 // process-group start/stop/restart, F10 recovery hotkey, STOY privacy mask,
 // transient/dialog handling, fullscreen-request containment, click-to-focus,
 // and a line-based control FIFO used by tests and a future Admin View.
 //
 // Not production code. No Qt, no toolkit, no extra libraries.
+
+#include "core/profile/profile.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -45,11 +47,12 @@ using Clock = std::chrono::steady_clock;
 
 struct Rect { int x, y, w, h; };
 
+ww::Profile profile;
+
 enum class CellState { Stopped, Running, Exited };
 
 struct Cell {
-    int id = 0;
-    double x = 0, y = 0, w = 1, h = 1; // fractions of the screen
+    int id = 0;                    // layout cell id from the profile
     std::vector<std::string> argv;
     CellState state = CellState::Stopped;
     pid_t pid = 0;                 // process-group leader
@@ -128,11 +131,8 @@ void onSignal(int sig)
 
 Rect cellRect(const Cell &cell)
 {
-    const int x = static_cast<int>(cell.x * screenW + 0.5);
-    const int y = static_cast<int>(cell.y * screenH + 0.5);
-    const int right = static_cast<int>((cell.x + cell.w) * screenW + 0.5);
-    const int bottom = static_cast<int>((cell.y + cell.h) * screenH + 0.5);
-    return {x, y, right - x, bottom - y};
+    const ww::Rect r = profile.layout.cellRect(cell.id, {0, 0, screenW, screenH});
+    return {r.x, r.y, r.width, r.height};
 }
 
 struct ProcStat { pid_t ppid = 0; unsigned long long start = 0; };
@@ -643,36 +643,37 @@ void handleEvent(XEvent &event)
     }
 }
 
-std::vector<std::string> splitArgs(const std::string &command)
-{
-    std::istringstream in(command);
-    std::vector<std::string> args;
-    std::string token;
-    while (in >> token)
-        args.push_back(token);
-    return args;
-}
-
 void usage()
 {
-    std::fprintf(stderr,
-                 "usage: wonderwall-x11-spike [--restart] [--control FIFO] "
-                 "--cell CMD [--cell CMD [--cell CMD]]\n"
-                 "Cells use the standard three-cell layout: 1 = left, 2 = top right, "
-                 "3 = bottom right.\n");
+    std::fprintf(stderr, "usage: wonderwall-x11-spike --profile FILE.json [--control FIFO]\n");
+}
+
+bool loadProfile(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        log("cannot read profile %s", path.c_str());
+        return false;
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
+    std::string error;
+    if (!ww::Profile::fromJson(text.str(), &profile, &error)) {
+        log("invalid profile %s: %s", path.c_str(), error.c_str());
+        return false;
+    }
+    return true;
 }
 
 } // namespace
 
 int main(int argc, char **argv)
 {
-    std::vector<std::string> commands;
+    std::string profilePath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--restart") {
-            restartPolicy = true;
-        } else if (arg == "--cell" && i + 1 < argc) {
-            commands.push_back(argv[++i]);
+        if (arg == "--profile" && i + 1 < argc) {
+            profilePath = argv[++i];
         } else if (arg == "--control" && i + 1 < argc) {
             controlPath = argv[++i];
         } else {
@@ -680,10 +681,13 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (commands.empty() || commands.size() > 3) {
+    if (profilePath.empty()) {
         usage();
         return 2;
     }
+    if (!loadProfile(profilePath))
+        return 1;
+    restartPolicy = profile.restart;
 
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {
@@ -746,15 +750,11 @@ int main(int argc, char **argv)
         controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
     }
 
-    const double layout[3][4] = {{0, 0, 0.5, 1}, {0.5, 0, 0.5, 0.5}, {0.5, 0.5, 0.5, 0.5}};
-    for (size_t i = 0; i < commands.size(); ++i) {
+    for (const auto &layoutCell : profile.layout.cells()) {
         Cell cell;
-        cell.id = static_cast<int>(i) + 1;
-        cell.x = layout[i][0];
-        cell.y = layout[i][1];
-        cell.w = layout[i][2];
-        cell.h = layout[i][3];
-        cell.argv = splitArgs(commands[i]);
+        cell.id = layoutCell.id;
+        if (const ww::AppSpec *app = profile.appForCell(layoutCell.id))
+            cell.argv = app->command; // exact argv: no shell, no splitting
         cells.push_back(cell);
     }
     for (auto &cell : cells)

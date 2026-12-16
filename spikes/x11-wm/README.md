@@ -28,8 +28,9 @@ appears. There is nothing to work around. WonderWall simply is the session.
 | F10 recovery | `XGrabKey` on the root window (works with NumLock/CapsLock) |
 | Admin/test control | Line-based FIFO (`start N`, `stop N`, `stoy on|off|toggle`, `quit`) and an atomically written status file |
 
-Layout is the fixed three-cell layout (left, top right, bottom right).
-F9 toggles STOY in the spike only.
+Layout and applications come from a WonderWall profile (`--profile`), parsed
+by the shared core in `src/core`. Each app is an argv list, so nothing is
+split or expanded by a shell. F9 toggles STOY in the spike only.
 
 ## Runtime dependencies
 
@@ -45,7 +46,8 @@ cmake --build build-spike
 ctest --test-dir build-spike --output-on-failure
 ```
 
-The test starts Xvfb, runs the spike with three xterm cells (one of them a
+The test starts Xvfb, checks that an invalid profile is rejected before
+anything starts, then runs the spike with a three-cell profile (one of them a
 launcher script that opens two windows from child processes and a `setsid`
 helper) and checks placement, containment, STOY stacking, F10, stop/start,
 crash restart, process-tree stop and clean shutdown.
@@ -56,8 +58,7 @@ In a Linux VM (on a Mac: UTM with Ubuntu Server for ARM), install `xinit
 xserver-xorg xterm`, then on a text console:
 
 ```sh
-startx ./build-spike/wonderwall-x11-spike --control /tmp/ww \
-    --cell "xterm" --cell "firefox" --cell "xterm" --
+startx ./build-spike/wonderwall-x11-spike --profile my-profile.json --control /tmp/ww --
 ```
 
 ## Known gaps before production

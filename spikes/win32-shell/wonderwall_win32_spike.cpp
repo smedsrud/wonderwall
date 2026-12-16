@@ -9,7 +9,7 @@
 // there by watching window events. Each cell runs in its own Job Object, so
 // the whole process tree belongs to the cell and stop kills all of it.
 //
-// Scope: fixed three-cell layout, one command per cell, STOY privacy mask,
+// Scope: layout and apps from a WonderWall profile (JSON), STOY privacy mask,
 // F10 recovery hotkey (F9 toggles STOY in the spike), owned windows (dialogs)
 // centered in their cell, and a WM_COPYDATA control channel used by tests and
 // a future Admin View (`wonderwall-win32-spike --send "stop 2"`).
@@ -21,6 +21,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "core/process/command_line.h"
+#include "core/profile/profile.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -41,9 +44,8 @@ constexpr int kHotkeyF9 = 2;
 enum class CellState { Stopped, Running, Exited };
 
 struct Cell {
-    int id = 0;
-    double fx = 0, fy = 0, fw = 1, fh = 1;
-    std::wstring command;
+    int id = 0;                // layout cell id from the profile
+    std::wstring command;      // empty: the cell has no application
     HANDLE job = nullptr;
     HANDLE process = nullptr;  // leader, kept only for diagnostics
     DWORD pid = 0;
@@ -55,6 +57,7 @@ struct Cell {
     HWND tiled = nullptr;
 };
 
+ww::Profile profile;
 std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
@@ -77,14 +80,42 @@ void log(const wchar_t *fmt, ...)
 
 RECT cellRect(const Cell &cell)
 {
-    const LONG w = area.right - area.left;
-    const LONG h = area.bottom - area.top;
-    RECT r;
-    r.left = area.left + static_cast<LONG>(cell.fx * w + 0.5);
-    r.top = area.top + static_cast<LONG>(cell.fy * h + 0.5);
-    r.right = area.left + static_cast<LONG>((cell.fx + cell.fw) * w + 0.5);
-    r.bottom = area.top + static_cast<LONG>((cell.fy + cell.fh) * h + 0.5);
-    return r;
+    const ww::Rect r = profile.layout.cellRect(
+        cell.id, {area.left, area.top, area.right - area.left, area.bottom - area.top});
+    return {r.x, r.y, r.x + r.width, r.y + r.height};
+}
+
+std::wstring widen(const std::string &utf8)
+{
+    if (utf8.empty())
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
+                        out.data(), length);
+    return out;
+}
+
+bool loadProfile(const wchar_t *path)
+{
+    FILE *file = nullptr;
+    if (_wfopen_s(&file, path, L"rb") != 0 || !file) {
+        log(L"cannot read profile %ls", path);
+        return false;
+    }
+    std::string text;
+    char buffer[4096];
+    size_t n;
+    while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0 && text.size() < 2 * 1024 * 1024)
+        text.append(buffer, n);
+    std::fclose(file);
+    std::string error;
+    if (!ww::Profile::fromJson(text, &profile, &error)) {
+        log(L"invalid profile %ls: %ls", path, widen(error).c_str());
+        return false;
+    }
+    return true;
 }
 
 int cellOfProcess(DWORD pid)
@@ -238,7 +269,7 @@ BOOL CALLBACK closeJobWindows(HWND hwnd, LPARAM lparam)
 
 void startCell(Cell &cell, int index)
 {
-    if (cell.state == CellState::Running)
+    if (cell.state == CellState::Running || cell.command.empty())
         return;
     if (cell.job)
         CloseHandle(cell.job);
@@ -460,8 +491,7 @@ int sendCommand(const wchar_t *command)
 void usage()
 {
     std::fwprintf(stderr,
-                  L"usage: wonderwall-win32-spike [--restart] [--status FILE] --cell CMD "
-                  L"[--cell CMD [--cell CMD]]\n"
+                  L"usage: wonderwall-win32-spike --profile FILE.json [--status FILE]\n"
                   L"       wonderwall-win32-spike --send \"stop 2\"\n");
 }
 
@@ -469,26 +499,27 @@ void usage()
 
 int wmain(int argc, wchar_t **argv)
 {
-    std::vector<std::wstring> commands;
+    const wchar_t *profilePath = nullptr;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--send" && i + 1 < argc)
             return sendCommand(argv[i + 1]);
-        if (arg == L"--restart") {
-            restartPolicy = true;
+        if (arg == L"--profile" && i + 1 < argc) {
+            profilePath = argv[++i];
         } else if (arg == L"--status" && i + 1 < argc) {
             statusPath = argv[++i];
-        } else if (arg == L"--cell" && i + 1 < argc) {
-            commands.push_back(argv[++i]);
         } else {
             usage();
             return 2;
         }
     }
-    if (commands.empty() || commands.size() > 3) {
+    if (!profilePath) {
         usage();
         return 2;
     }
+    if (!loadProfile(profilePath))
+        return 1;
+    restartPolicy = profile.restart;
 
     // Physical pixels everywhere, so cell rectangles are exact on any DPI.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -535,15 +566,11 @@ int wmain(int argc, wchar_t **argv)
                         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
     };
 
-    const double layout[3][4] = {{0, 0, 0.5, 1}, {0.5, 0, 0.5, 0.5}, {0.5, 0.5, 0.5, 0.5}};
-    for (size_t i = 0; i < commands.size(); ++i) {
+    for (const auto &layoutCell : profile.layout.cells()) {
         Cell cell;
-        cell.id = static_cast<int>(i) + 1;
-        cell.fx = layout[i][0];
-        cell.fy = layout[i][1];
-        cell.fw = layout[i][2];
-        cell.fh = layout[i][3];
-        cell.command = commands[i];
+        cell.id = layoutCell.id;
+        if (const ww::AppSpec *app = profile.appForCell(layoutCell.id))
+            cell.command = widen(ww::windowsCommandLine(app->command)); // argv, quoted exactly
         cells.push_back(cell);
     }
     for (size_t i = 0; i < cells.size(); ++i)

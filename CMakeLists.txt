@@ -6,37 +6,41 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC OFF)
-set(CMAKE_AUTORCC OFF)
+option(WONDERWALL_FUZZ "Build the profile fuzzer (requires Clang)" OFF)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
+# The core and its tests need nothing but a C++20 compiler.
+add_subdirectory(src/core)
+if(WONDERWALL_FUZZ)
+    # Instrument the core so the fuzzer gets coverage feedback from it.
+    target_compile_options(wonderwall_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+endif()
 
-add_library(wonderwall_layout
-    src/core/layout/layout_model.cpp
-    src/core/layout/layout_model.h
-)
-target_link_libraries(wonderwall_layout PUBLIC Qt6::Core)
-target_include_directories(wonderwall_layout PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-
-add_executable(wonderwall
-    src/main.cpp
-    src/main_window.cpp
-    src/main_window.h
-)
-target_link_libraries(wonderwall PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_layout)
-
-if(MSVC)
-    target_compile_options(wonderwall PRIVATE /W4 /permissive-)
-    target_compile_options(wonderwall_layout PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_options(wonderwall_layout PRIVATE -Wall -Wextra -Wpedantic)
+# The original Qt shell is kept as an optional development POC only; the
+# product direction is native platform shells without Qt (see docs).
+option(WONDERWALL_QT_SHELL "Build the Qt 6 development shell" OFF)
+if(WONDERWALL_QT_SHELL)
+    set(CMAKE_AUTOMOC ON)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
+    add_executable(wonderwall src/main.cpp src/main_window.cpp src/main_window.h)
+    target_link_libraries(wonderwall PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_core)
+    if(MSVC)
+        target_compile_options(wonderwall PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(layout_model_tests tests/layout_model_tests.cpp)
-    target_link_libraries(layout_model_tests PRIVATE wonderwall_layout Qt6::Core)
-    add_test(NAME layout_model_tests COMMAND layout_model_tests)
+    add_executable(core_tests tests/core_tests.cpp)
+    target_link_libraries(core_tests PRIVATE wonderwall_core)
+    add_test(NAME core_tests COMMAND core_tests)
+endif()
+
+# libFuzzer target for the profile parser (Clang only, development tool).
+if(WONDERWALL_FUZZ)
+    add_executable(fuzz_profile tests/fuzz_profile.cpp)
+    target_link_libraries(fuzz_profile PRIVATE wonderwall_core)
+    target_compile_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_profile PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()

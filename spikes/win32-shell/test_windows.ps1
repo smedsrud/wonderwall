@@ -55,13 +55,38 @@ Set-Content -Path $launcher -Encoding ascii -Value @(
     "start `"`" notepad.exe `"$work\cell3b.txt`""
 )
 
+function New-Profile([string] $path, [object[]] $apps) {
+    $layout = [ordered]@{
+        version = 1; rowWeights = @(1, 1); columnWeights = @(1, 1)
+        cells = @(
+            [ordered]@{ id = 1; row = 0; column = 0; rowSpan = 2; columnSpan = 1 },
+            [ordered]@{ id = 2; row = 0; column = 1; rowSpan = 1; columnSpan = 1 },
+            [ordered]@{ id = 3; row = 1; column = 1; rowSpan = 1; columnSpan = 1 })
+    }
+    $profileObject = [ordered]@{ version = 1; restart = $true; layout = $layout; apps = $apps }
+    # ConvertTo-Json escapes the backslashes in Windows paths correctly.
+    [IO.File]::WriteAllText($path, ($profileObject | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+}
+
+$profilePath = Join-Path $work 'profile.json'
+New-Profile $profilePath @(
+    [ordered]@{ cell = 1; name = 'Notepad 1'; command = @('notepad.exe', "$work\cell1.txt") },
+    [ordered]@{ cell = 2; name = 'Notepad 2'; command = @('notepad.exe', "$work\cell2.txt") },
+    [ordered]@{ cell = 3; name = 'Launcher'; command = @('cmd.exe', '/c', $launcher) }
+)
+
+Write-Host '--- profile validation'
+$bad = Join-Path $work 'bad.json'
+[IO.File]::WriteAllText($bad, '{"version":1,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]},"apps":[{"cell":7,"command":["notepad.exe"]}]}')
+$badLog = Join-Path $work 'bad.log'
+$badProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -Wait -RedirectStandardError $badLog -ArgumentList @('--profile', "`"$bad`"")
+if ($badProc.ExitCode -ne 0 -and (Get-Content $badLog -Raw) -match 'does not exist' -and -not (Get-Process notepad -ErrorAction SilentlyContinue)) {
+    Pass 'invalid profile is rejected with a clear error and nothing is started'
+} else { Fail "invalid profile is rejected (exit $($badProc.ExitCode): $(Get-Content $badLog -Raw))" }
+
 $log = Join-Path $work 'spike.log'
 $proc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError $log -ArgumentList @(
-    '--restart', '--status', "`"$status`"",
-    '--cell', "`"notepad.exe $work\cell1.txt`"",
-    '--cell', "`"notepad.exe $work\cell2.txt`"",
-    '--cell', "`"cmd.exe /c $launcher`""
-)
+    '--profile', "`"$profilePath`"", '--status', "`"$status`"")
 
 try {
     $ok = Wait-For 'all windows' { (Rect 'cell1') -ne 'none' -and (Rect 'cell2') -ne 'none' -and (Rect 'cell3 ') -ne 'none' -and (Rect 'cell3b') -ne 'none' }
@@ -126,8 +151,10 @@ try {
     if ([int](Probe count 'cell') -eq 0) { Pass 'shutdown stops all applications' } else { Fail "shutdown stops all applications ($(Probe count 'cell') left)" }
 
     Write-Host '--- watchdog: killing WonderWall kills its applications'
+    $profile2 = Join-Path $work 'profile2.json'
+    New-Profile $profile2 @([ordered]@{ cell = 1; command = @('notepad.exe', "$work\cell1.txt") })
     $proc2 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'spike2.log') -ArgumentList @(
-        '--cell', "`"notepad.exe $work\cell1.txt`"")
+        '--profile', "`"$profile2`"")
     if (Wait-For 'cell1 again' { (Rect 'cell1') -ne 'none' }) {
         Stop-Process -Id $proc2.Id -Force
         if (Wait-For 'apps gone' { [int](Probe count 'cell1') -eq 0 }) { Pass 'KILL_ON_JOB_CLOSE: apps die with WonderWall' } else { Fail 'KILL_ON_JOB_CLOSE: apps die with WonderWall' }

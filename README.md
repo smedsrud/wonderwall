@@ -4,7 +4,7 @@ WonderWall is a native, fullscreen multi-window workspace for a dedicated displa
 
 ## Project status
 
-**Early development / proof of concept.** The repository is being established around the agreed product requirements. External-window placement is not implemented yet.
+**Early development / proof of concept.** Window placement, process supervision, STOY and F10 are proven in spikes on Ubuntu (X11, tested in Xvfb) and Windows (tested on the CI desktop). They are not yet tested on target hardware or with browsers.
 
 ## Product goals
 
@@ -18,11 +18,15 @@ WonderWall is a native, fullscreen multi-window workspace for a dedicated displa
 
 ## Technology direction
 
-- C++20
-- Qt 6 Widgets (Qt Core, Gui, Widgets only)
-- CMake and Ninja
-- JSON configuration/profile files
-- Platform-specific native integration adapters
+WonderWall owns the session instead of asking another desktop for permission:
+
+- **Ubuntu:** WonderWall is the X11 window manager (`spikes/x11-wm`). Runtime: libc, libX11, Xorg.
+- **Windows:** WonderWall is the shell; each cell runs in a Job Object (`spikes/win32-shell`). Runtime: Windows only.
+- **macOS (later):** Accessibility API adapter; also the main development platform.
+- **Core** (`src/core`): layout, profiles, strict JSON, command lines. C++20 standard library only.
+
+No Qt, no toolkit and no third-party libraries in the product. CMake is a build tool only.
+The original Qt shell is kept as an optional development POC (`-DWONDERWALL_QT_SHELL=ON`).
 
 ## Important platform constraint
 
@@ -32,12 +36,15 @@ The project will validate each platform approach before claiming that external w
 
 ## Build
 
-A Qt 6 development environment, CMake, and a C++20 compiler are required.
+The core and its tests need only CMake and a C++20 compiler, on Linux, Windows and macOS:
 
 ```sh
-cmake -S . -B build -G Ninja
+cmake -S . -B build
 cmake --build build
+ctest --test-dir build --output-on-failure
 ```
+
+The platform spikes have their own builds and end-to-end tests; see their READMEs.
 
 ## Documentation
 

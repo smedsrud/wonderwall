@@ -5,8 +5,9 @@
 1. Keep the shared application core platform-independent.
 2. Isolate operating-system window management behind explicit platform adapters.
 3. Keep configuration in versioned JSON files; do not introduce a database.
-4. Keep dependencies limited to C++20, Qt 6 Core/Gui/Widgets, CMake, and platform APIs required for integration.
+4. Keep dependencies limited to the C++20 standard library and the operating system's own APIs (Win32; libX11 on Ubuntu). No toolkit and no third-party libraries in the product; CMake is a build tool only.
 5. Do not use screenshot capture as a substitute for an interactive external window.
+6. Own the session rather than fight it: WonderWall is the window manager on Ubuntu (X11) and the shell on Windows. Never reparent another process's window across processes.
 
 ## Proposed modules
 
@@ -15,7 +16,7 @@
 - **Profile store:** versioned JSON serialization, loading, saving, safe defaults.
 - **Process manager:** launch and terminate selected applications; track process lifetime and errors.
 - **Window integration interface:** map an external application's native window to a cell where the operating system supports it.
-- **Platform adapters:** macOS feasibility adapter, Windows HWND adapter, and a Linux/Wayland strategy validated against the chosen kiosk session.
+- **Platform adapters:** Ubuntu X11 window manager (`spikes/x11-wm`), Windows shell with Job Objects (`spikes/win32-shell`), later a macOS Accessibility adapter. Wayland stays possible behind the same interface (a wlroots-based compositor), but is not planned while Xorg is available.
 
 ## Suggested repository structure
 
