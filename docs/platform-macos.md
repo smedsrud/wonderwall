@@ -51,7 +51,7 @@ Admin View saves over the profile.
 |---|---|
 | Select a cell | Click it, or use the arrow keys |
 | Resize | Drag a grid line |
-| Split, merge, add row/column, delete cell, borders | Buttons in the side panel |
+| Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
 | Choose an app | Click it in the *Application* list (from `settings.json`) |
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |

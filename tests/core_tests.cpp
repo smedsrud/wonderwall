@@ -871,6 +871,13 @@ void testConfigCli()
             "delete removes a cell and says who took its place");
     require(run({"delete", "1"}).exitCode == 0 && saved().layout.cells().size() == 1, "delete down to one cell");
     require(run({"delete", "1"}).exitCode == 1 && saved().layout.cells().size() == 1, "delete keeps the last cell");
+    saveProfile(fs, P, start);
+    r = run({"scramble", "2", "v4"});
+    require(r.exitCode == 0 && saved().layout.findCell(2)->scramble == "v4" && run({"show"}).out.find("(scramble v4)") != std::string::npos,
+            "config scramble sets a cell's STOY look and show lists it");
+    require(run({"scramble", "2", "v0"}).exitCode == 2 && run({"scramble", "2", "default"}).exitCode == 0 &&
+                saved().layout.findCell(2)->scramble.empty(),
+            "config scramble: default clears it, unknown looks are refused");
 
     {
         std::ifstream png(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
@@ -1167,6 +1174,17 @@ void testImageScaleAndNoise()
         require(image::stoyPicture(image::StoyStyle::V1, 300, 100, 5, "") == image::brokenLcd(300, 100, 5) &&
                     image::stoyPicture(image::StoyStyle::V2, 300, 100, 5, "not a png") == image::crackedGlass(300, 100, 5),
                 "stoy v1..v3: without a usable file a built-in broken screen, never the apps");
+        {
+            using image::StoyStyle;
+            const auto none = [](StoyStyle) { return std::string(); };
+            const std::vector<Rect> cells{{0, 0, 50, 40}, {50, 0, 50, 40}};
+            const auto mixed = image::stoyScreen(100, 40, StoyStyle::Static, cells, {StoyStyle::Static, StoyStyle::V2}, 7, none);
+            const auto glass = image::crackedGlass(50, 40, 9);
+            require(mixed[0] == 0 && mixed[(10 * 100 + 60) * 4] == glass[(10 * 50 + 10) * 4] &&
+                        image::cellStoyLook("", StoyStyle::V1) == StoyStyle::V1 && image::cellStoyLook("v4", StoyStyle::V1) == static_cast<StoyStyle>(4) &&
+                        image::cellStoyLook("static", StoyStyle::V1) == StoyStyle::Static && std::string(image::stoyStyleName(static_cast<StoyStyle>(4))) == "v4",
+                    "stoy per cell: static stays for the platform to animate, a v2 cell gets its picture; v4 works");
+        }
     }
     image::Rgba img;
     img.width = 4;
@@ -1466,6 +1484,13 @@ void testDeleteCellAndBorders()
                 framed[1].width == 48 && framed[0].height == 50,
             "borders: a gap between cells, none at the screen edge");
     LayoutModel back;
+    {
+        LayoutModel s(1, 2);
+        require(s.setScramble(2, "v2") && !s.setScramble(2, "v10") && !s.setScramble(9, "v1"), "scramble: set per cell, checked");
+        LayoutModel t;
+        require(LayoutModel::fromJson(s.toJson(), &t) && t.findCell(2)->scramble == "v2" && t.findCell(1)->scramble.empty(),
+                "scramble: saved in and read from the profile");
+    }
     require(LayoutModel::fromJson(m.toJson(), &back) && back.borders() &&
                 m.toJson().find("borders") != std::string::npos,
             "borders: saved in and read from the profile");

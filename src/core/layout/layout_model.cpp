@@ -60,9 +60,9 @@ LayoutModel LayoutModel::standardThreeCell()
 {
     LayoutModel model(2, 2);
     model.cells_ = {
-        {1, 0, 0, 2, 1},
-        {2, 0, 1, 1, 1},
-        {3, 1, 1, 1, 1}
+        {1, 0, 0, 2, 1, {}},
+        {2, 0, 1, 1, 1, {}},
+        {3, 1, 1, 1, 1, {}}
     };
     return model;
 }
@@ -88,7 +88,7 @@ bool LayoutModel::setDimensions(int rowCount, int columnCount, std::string *erro
     int id = 1;
     for (int row = 0; row < rowCount; ++row) {
         for (int column = 0; column < columnCount; ++column)
-            newCells.push_back({id++, row, column, 1, 1});
+            newCells.push_back({id++, row, column, 1, 1, {}});
     }
 
     rowWeights_ = std::move(newRows);
@@ -316,6 +316,7 @@ bool LayoutModel::mergeCells(int firstId, int secondId, std::string *error)
 
     LayoutCell merged;
     merged.id = std::min(a.id, b.id);
+    merged.scramble = a.id < b.id ? a.scramble : b.scramble; // the kept ID keeps its look
     merged.row = std::min(a.row, b.row);
     merged.column = std::min(a.column, b.column);
     merged.rowSpan = orientation == Orientation::Vertical ? a.rowSpan + b.rowSpan : a.rowSpan;
@@ -457,6 +458,23 @@ std::vector<int> trackEdges(const std::vector<double> &weights, int origin, int 
 }
 }
 
+bool validScramble(const std::string &look)
+{
+    return look.empty() || look == "default" || look == "static" ||
+           (look.size() == 2 && look[0] == 'v' && look[1] >= '1' && look[1] <= '9');
+}
+
+bool LayoutModel::setScramble(int cellId, const std::string &look, std::string *error)
+{
+    const int index = indexOfCell(cellId);
+    if (index < 0 || !validScramble(look)) {
+        setError(error, index < 0 ? "No cell " + std::to_string(cellId) + "." : "Scramble must be default, static or v1 .. v9.");
+        return false;
+    }
+    cells_[static_cast<std::size_t>(index)].scramble = look == "default" ? std::string() : look;
+    return true;
+}
+
 std::vector<Rect> LayoutModel::cellRects(const Rect &area) const
 {
     const auto xs = trackEdges(columnWeights_, area.x, area.width);
@@ -517,6 +535,8 @@ json::Value LayoutModel::toJsonValue() const
         item.set("column", json::Value::number(cell.column));
         item.set("rowSpan", json::Value::number(cell.rowSpan));
         item.set("columnSpan", json::Value::number(cell.columnSpan));
+        if (!cell.scramble.empty())
+            item.set("scramble", json::Value::string(cell.scramble));
         cells.push(item);
     }
     root.set("cells", cells);
@@ -591,7 +611,15 @@ bool LayoutModel::fromJsonValue(const json::Value &root, LayoutModel *out, std::
                 return false;
             }
         }
-        candidate.cells_.push_back({fields[0], fields[1], fields[2], fields[3], fields[4]});
+        LayoutCell parsed{fields[0], fields[1], fields[2], fields[3], fields[4], {}};
+        if (const json::Value *look = item.find("scramble")) {
+            if (!look->isString() || !validScramble(look->asString())) {
+                setError(error, "Cell field 'scramble' must be default, static or v1 .. v9.");
+                return false;
+            }
+            parsed.scramble = look->asString() == "default" ? std::string() : look->asString();
+        }
+        candidate.cells_.push_back(std::move(parsed));
     }
 
     if (!candidate.validate(error))

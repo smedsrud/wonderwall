@@ -7,6 +7,7 @@
 #include "core/ui/display_list.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,10 +41,11 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 // them in turn at random offsets makes the screen flicker like static.
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
-// STOY looks: TV static (the default), or v1, v2, v3: the operator's own
-// pictures scramble-v1.png, scramble-v2.png, scramble-v3.png next to the profile.
-enum class StoyStyle { Static, V1, V2, V3 };
-// "static", "v1", "v2" or "v3"; false for anything else.
+// STOY looks: TV static (the default), or v1 .. v9: the operator's own
+// pictures scramble-v1.png .. scramble-v9.png next to the profile.
+enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3 }; // v4..v9: StoyStyle(4..9)
+inline constexpr int kMaxStoyLook = 9;
+// "static", "v1" .. "v9"; false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
 const char *stoyStyleName(StoyStyle style);
 // The picture file of a look: "scramble-v1.png" ... (empty for static).
@@ -53,6 +55,16 @@ std::string stoyFileName(StoyStyle style);
 // usable file a built-in broken screen is shown instead (v2: cracked glass,
 // v1 and v3: a dead LCD), so STOY never shows the apps.
 std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png);
+// STOY with a look per cell: the whole screen in the global look, and every
+// cell whose look differs drawn in its own (its picture fitted to the cell).
+// `looks` are the cells' looks, already resolved (a cell on "default" has the
+// global one), in the order of `rects`. `png` gives a look's file bytes.
+// Static areas are left black: the platform animates static there.
+std::vector<std::uint8_t> stoyScreen(int w, int h, StoyStyle global, const std::vector<Rect> &rects,
+                                     const std::vector<StoyStyle> &looks, std::uint32_t seed,
+                                     const std::function<std::string(StoyStyle)> &png);
+// A cell's scramble setting ("" or "default", "static", "v1" ..) as a look.
+StoyStyle cellStoyLook(const std::string &setting, StoyStyle global);
 // A dead LCD panel: an ink blot bleeding in from one side with a rainbow edge,
 // and coloured lines running across the whole screen.
 std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed);

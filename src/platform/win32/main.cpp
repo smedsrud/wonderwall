@@ -271,12 +271,19 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
 
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
-bool stoyReload = true; // set when STOY turns on: a replaced scramble-vN.png shows
+struct StoyPlan {
+    std::vector<std::uint8_t> picture; // empty: static everywhere
+    int w = 0, h = 0;
+    bool staticEverywhere = true;      // the global look is static: static first, pictures over it
+    std::vector<ww::Rect> overlays;    // cells drawn over the base: pictures or static
+    bool animated = true;              // static somewhere: redraw about 15 times a second
+};
+StoyPlan stoyPlan;
+void planStoy(int w, int h, int ox, int oy);
 
 void setStoy(bool on)
 {
     stoyOn = on;
-    stoyReload = stoyReload || on;
     if (on && !stoyKeyboardHook)
         stoyKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, stoyKeyboardProc, GetModuleHandleW(nullptr), 0);
     if (!on && stoyKeyboardHook) {
@@ -291,7 +298,8 @@ void setStoy(bool on)
         const RECT m = info.rcMonitor;
         SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        if (stoyStyle == ww::image::StoyStyle::Static)
+        planStoy(m.right - m.left, m.bottom - m.top, area.left - m.left, area.top - m.top);
+        if (stoyPlan.animated)
             SetTimer(controlWindow, kTimerStoy, 66, nullptr); // about 15 frames of static a second
         else
             KillTimer(controlWindow, kTimerStoy); // a still picture
@@ -1216,40 +1224,84 @@ BITMAPINFO dibInfo(int w, int h)
 
 std::wstring logoPathFor(const std::wstring &profilePath);
 
+// STOY looks per cell: the pictures (v1 .., from scramble-vN.png next to the
+// profile, or a built-in broken screen) are made into one still picture of the
+// whole screen when STOY turns on; static moves where the look is static.
+void planStoy(int w, int h, int ox, int oy) // ox, oy: the work area inside the STOY window
+{
+    stoyPlan = {};
+    stoyPlan.staticEverywhere = stoyStyle == ww::image::StoyStyle::Static;
+    auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top});
+    std::vector<ww::image::StoyStyle> looks;
+    bool anyPicture = !stoyPlan.staticEverywhere, anyStatic = stoyPlan.staticEverywhere;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        rects[i].x += ox;
+        rects[i].y += oy;
+        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
+        looks.push_back(look);
+        const bool isStatic = look == ww::image::StoyStyle::Static;
+        if (isStatic != stoyPlan.staticEverywhere)
+            stoyPlan.overlays.push_back(rects[i]);
+        anyPicture = anyPicture || !isStatic;
+        anyStatic = anyStatic || isStatic;
+    }
+    stoyPlan.animated = anyStatic;
+    if (!anyPicture)
+        return;
+    const std::wstring logo = logoPathFor(profilePathForSave);
+    const std::wstring dir = logo.substr(0, logo.size() - 8); // 8: "logo.png"
+    const auto png = [&](ww::image::StoyStyle look) {
+        const std::wstring file = dir + widen(ww::image::stoyFileName(look));
+        std::string bytes, error;
+        ww::NativeFileSystem fs;
+        if (!fs.read(narrow(file), &bytes, &error))
+            log(L"STOY %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(look)).c_str(),
+                file.c_str());
+        return bytes;
+    };
+    stoyPlan.picture = ww::image::stoyScreen(w, h, stoyStyle, rects, looks, static_cast<std::uint32_t>(GetTickCount64()), png);
+    stoyPlan.w = w;
+    stoyPlan.h = h;
+}
+
 void paintStoy(HDC target, int w, int h)
 {
-    if (stoyStyle != ww::image::StoyStyle::Static) { // v1..v3: one still picture from scramble-vN.png
-        static std::vector<std::uint8_t> picture;
-        static int pw = 0, ph = 0;
-        static ww::image::StoyStyle made = ww::image::StoyStyle::Static;
-        if (picture.empty() || pw != w || ph != h || made != stoyStyle || stoyReload) {
-            stoyReload = false;
-            const auto seed = static_cast<std::uint32_t>(GetTickCount64());
-            const std::wstring logo = logoPathFor(profilePathForSave);
-            const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(stoyStyle));
-            std::string png, error;
-            ww::NativeFileSystem fs;
-            if (!fs.read(narrow(file), &png, &error))
-                log(L"STOY %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(stoyStyle)).c_str(),
-                    file.c_str());
-            picture = ww::image::stoyPicture(stoyStyle, w, h, seed, png);
-            pw = w;
-            ph = h;
-            made = stoyStyle;
-        }
-        const BITMAPINFO info = dibInfo(pw, ph);
-        SetDIBitsToDevice(target, 0, 0, static_cast<DWORD>(pw), static_cast<DWORD>(ph), 0, 0, 0, static_cast<UINT>(ph),
-                          picture.data(), &info, DIB_RGB_COLORS);
-        return;
+    const auto noise = [&](const RECT &clip) {
+        if (stoyTiles.empty())
+            return;
+        const auto &tile = stoyTiles[stoyFrame % stoyTiles.size()];
+        const BITMAPINFO info = dibInfo(256, 256);
+        const int dx = -static_cast<int>(GetTickCount64() * 7919 % 256), dy = -static_cast<int>(GetTickCount64() * 104729 % 256);
+        const int saved = SaveDC(target);
+        IntersectClipRect(target, clip.left, clip.top, clip.right, clip.bottom);
+        for (int y = dy; y < h; y += 256)
+            for (int x = dx; x < w; x += 256)
+                SetDIBitsToDevice(target, x, y, 256, 256, 0, 0, 0, 256, tile.data(), &info, DIB_RGB_COLORS);
+        RestoreDC(target, saved);
+    };
+    const auto picture = [&](const RECT &clip) {
+        if (stoyPlan.picture.empty())
+            return;
+        const BITMAPINFO info = dibInfo(stoyPlan.w, stoyPlan.h);
+        const int saved = SaveDC(target);
+        IntersectClipRect(target, clip.left, clip.top, clip.right, clip.bottom);
+        SetDIBitsToDevice(target, 0, 0, static_cast<DWORD>(stoyPlan.w), static_cast<DWORD>(stoyPlan.h), 0, 0, 0,
+                          static_cast<UINT>(stoyPlan.h), stoyPlan.picture.data(), &info, DIB_RGB_COLORS);
+        RestoreDC(target, saved);
+    };
+    ++stoyFrame;
+    const RECT all{0, 0, w, h};
+    if (stoyPlan.staticEverywhere)
+        noise(all);
+    else
+        picture(all);
+    for (const ww::Rect &r : stoyPlan.overlays) {
+        const RECT cell{r.x, r.y, r.x + r.width, r.y + r.height};
+        if (stoyPlan.staticEverywhere)
+            picture(cell);
+        else
+            noise(cell);
     }
-    if (stoyTiles.empty())
-        return;
-    const auto &tile = stoyTiles[stoyFrame++ % stoyTiles.size()];
-    const BITMAPINFO info = dibInfo(256, 256);
-    const int dx = -static_cast<int>(GetTickCount64() * 7919 % 256), dy = -static_cast<int>(GetTickCount64() * 104729 % 256);
-    for (int y = dy; y < h; y += 256)
-        for (int x = dx; x < w; x += 256)
-            SetDIBitsToDevice(target, x, y, 256, 256, 0, 0, 0, 256, tile.data(), &info, DIB_RGB_COLORS);
 }
 
 LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)

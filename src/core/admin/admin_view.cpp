@@ -113,6 +113,11 @@ std::vector<AdminView::Button> AdminView::buttons() const
     const bool borders = working_.layout.borders();
     pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
          {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
+    {
+        const std::string look = have && !sel->scramble.empty() ? sel->scramble : "default";
+        list.push_back({"scramble", "Scramble: " + look, {x, y, fullW, h}, have, look != "default"});
+        y += h + kGap;
+    }
 
     y += metrics_.lineHeight + kGap; // "Application" heading
     const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
@@ -249,6 +254,17 @@ AdminView::Action AdminView::press(const Button &button)
         } else {
             message_ = error;
         }
+    } else if (button.id == "scramble") {
+        // default, v1 .. v4, static, and round again (v5 .. v9: config scramble)
+        static const char *const order[] = {"", "v1", "v2", "v3", "v4", "static"};
+        const LayoutCell *cell = working_.layout.findCell(sel);
+        std::size_t next = 0;
+        for (std::size_t i = 0; cell && i < 6; ++i)
+            if (cell->scramble == order[i])
+                next = (i + 1) % 6;
+        working_.layout.setScramble(sel, order[next], &error);
+        layoutChanged("Cell " + std::to_string(sel) + " scrambles with " +
+                      (*order[next] ? std::string(order[next]) : std::string("the default look")) + ".");
     } else if (button.id == "borders") {
         working_.layout.setBorders(!working_.layout.borders());
         layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");

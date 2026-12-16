@@ -942,8 +942,10 @@ static std::unique_ptr<ww::AdminView> adminView;
 @implementation StoyView {
     std::vector<CGImageRef> tiles_;
     std::size_t frame_;
-    CGImageRef picture_; // the broken-screen looks: one picture of the whole screen
-    ww::image::StoyStyle pictureStyle_;
+    CGImageRef picture_;              // the pictures (looks v1 ..), whole screen; nil if all static
+    std::vector<CGRect> staticRects_; // where static moves over the picture (view points)
+    bool staticEverywhere_;           // the global look is static: static first, the picture over it
+    std::vector<CGRect> pictureRects_;
 }
 
 // B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
@@ -974,17 +976,47 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 {
     if (picture_)
         CGImageRelease(picture_);
+    picture_ = nil;
+    staticRects_.clear();
+    pictureRects_.clear();
+    staticEverywhere_ = stoyStyle == ww::image::StoyStyle::Static;
+    // The cells in view points (bottom-left origin) and in picture pixels (top-left).
+    const NSRect screen = self.window ? self.window.frame : [NSScreen mainScreen].frame;
+    const NSRect wall = wallFrame();
     const CGFloat scale = self.window ? self.window.backingScaleFactor : 2; // sharp on Retina
-    const int w = static_cast<int>(self.bounds.size.width * scale), h = static_cast<int>(self.bounds.size.height * scale);
-    const std::uint32_t seed = arc4random();
+    const CGFloat viewH = self.bounds.size.height;
+    const auto rects = profile.layout.cellRects({0, 0, static_cast<int>(wall.size.width), static_cast<int>(wall.size.height)});
+    std::vector<ww::Rect> pixels;
+    std::vector<ww::image::StoyStyle> looks;
+    bool anyPicture = !staticEverywhere_;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const ww::Rect &r = rects[i];
+        const CGRect view = CGRectMake(wall.origin.x - screen.origin.x + r.x,
+                                       wall.origin.y - screen.origin.y + wall.size.height - r.y - r.height, r.width, r.height);
+        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
+        looks.push_back(look);
+        pixels.push_back({static_cast<int>(view.origin.x * scale),
+                          static_cast<int>((viewH - view.origin.y - view.size.height) * scale),
+                          static_cast<int>(view.size.width * scale), static_cast<int>(view.size.height * scale)});
+        if (look == ww::image::StoyStyle::Static && !staticEverywhere_)
+            staticRects_.push_back(view);
+        if (look != ww::image::StoyStyle::Static && staticEverywhere_)
+            pictureRects_.push_back(view);
+        anyPicture = anyPicture || look != ww::image::StoyStyle::Static;
+    }
+    if (!anyPicture)
+        return; // static everywhere, as before
+    const int w = static_cast<int>(self.bounds.size.width * scale), h = static_cast<int>(viewH * scale);
     const std::string dir = logoPath().substr(0, logoPath().size() - std::strlen("logo.png"));
-    std::string png, error;
-    ww::NativeFileSystem fs;
-    if (!fs.read(dir + ww::image::stoyFileName(stoyStyle), &png, &error))
-        log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), dir.c_str(),
-            ww::image::stoyFileName(stoyStyle).c_str());
-    picture_ = imageFromBgra(ww::image::stoyPicture(stoyStyle, w, h, seed, png), w, h);
-    pictureStyle_ = stoyStyle;
+    const auto png = [&](ww::image::StoyStyle look) {
+        std::string bytes, error;
+        ww::NativeFileSystem fs;
+        if (!fs.read(dir + ww::image::stoyFileName(look), &bytes, &error))
+            log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(look), dir.c_str(),
+                ww::image::stoyFileName(look).c_str());
+        return bytes;
+    };
+    picture_ = imageFromBgra(ww::image::stoyScreen(w, h, stoyStyle, pixels, looks, arc4random(), png), w, h);
 }
 
 - (void)setRunning:(BOOL)running
@@ -993,8 +1025,8 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     self.timer = nil;
     if (!running)
         return;
-    if (stoyStyle != ww::image::StoyStyle::Static) { // a still picture: no timer
-        [self makePicture];
+    [self makePicture];
+    if (picture_ && !staticEverywhere_ && staticRects_.empty()) { // only pictures: still, no timer
         [self setNeedsDisplay:YES];
         return;
     }
@@ -1019,9 +1051,10 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 {
     (void)dirty;
     CGContextRef context = [NSGraphicsContext currentContext].CGContext;
-    if (stoyStyle != ww::image::StoyStyle::Static && picture_) {
+    if (picture_ && !staticEverywhere_) {
         CGContextDrawImage(context, self.bounds, picture_);
-        return;
+        if (staticRects_.empty())
+            return;
     }
     if (tiles_.empty()) {
         [NSColor.grayColor setFill];
@@ -1033,9 +1066,18 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     const CGFloat dx = -static_cast<CGFloat>(arc4random_uniform(256)), dy = -static_cast<CGFloat>(arc4random_uniform(256));
     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
     CGContextSaveGState(context);
-    CGContextClipToRect(context, self.bounds);
+    if (staticEverywhere_)
+        CGContextClipToRect(context, self.bounds);
+    else // static only in its cells, over the picture
+        CGContextClipToRects(context, staticRects_.data(), staticRects_.size());
     CGContextDrawTiledImage(context, CGRectMake(dx, dy, size, size), tile);
     CGContextRestoreGState(context);
+    if (picture_ && staticEverywhere_ && !pictureRects_.empty()) { // pictures in their cells, over the static
+        CGContextSaveGState(context);
+        CGContextClipToRects(context, pictureRects_.data(), pictureRects_.size());
+        CGContextDrawImage(context, self.bounds, picture_);
+        CGContextRestoreGState(context);
+    }
 }
 
 @end
@@ -1862,6 +1904,22 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             [self setStoy:NO];
         }
         stoyStyle = ww::image::StoyStyle::Static;
+        // A look per cell: static on the screen, cell 2 with its own picture.
+        const ww::LayoutModel before = profile.layout;
+        profile.layout.setScramble(profile.layout.cells().size() > 1 ? profile.layout.cells()[1].id : 1, "v2");
+        [self setStoy:YES];
+        NSBitmapImageRep *mixed = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:mixed];
+        int bright = 0;
+        for (NSInteger y = 0; y < mixed.pixelsHigh; y += 3)
+            for (NSInteger x = 0; x < mixed.pixelsWide; x += 7) {
+                NSUInteger p[4] = {};
+                [mixed getPixel:p atX:x y:y];
+                bright += p[0] > 200 && p[1] > 200 && p[2] > 200 ? 1 : 0;
+            }
+        check(view.timer != nil && bright > 20, "STOY per cell: static moves, the scrambled cell shows its picture");
+        [self setStoy:NO];
+        profile.layout = before;
     }
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
     std::fflush(stdout);

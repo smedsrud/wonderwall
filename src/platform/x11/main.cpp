@@ -368,44 +368,87 @@ ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" c
 std::string logoPathFor(const std::string &profilePath);
 bool stoyReload = true; // set when STOY turns on: a replaced scramble-vN.png shows
 
-// Looks v1..v3: one still picture of the whole screen from scramble-vN.png next
-// to the profile (or a built-in broken screen), made when STOY turns on.
-void drawStoyPicture()
+// STOY looks per cell: the pictures (v1 .., from scramble-vN.png next to the
+// profile, or a built-in broken screen) are made into one still picture of the
+// whole screen when STOY turns on; static moves where the look is static.
+struct StoyPlan {
+    Pixmap picture = None;           // None: static everywhere
+    bool staticEverywhere = true;    // the global look is static: static first, pictures over it
+    std::vector<ww::Rect> overlays;  // cells drawn over the base: pictures or static
+    bool animated = true;            // static somewhere: redraw about 15 times a second
+};
+StoyPlan stoyPlan;
+
+void planStoy()
 {
-    static Pixmap picture = None;
-    static ww::image::StoyStyle made = ww::image::StoyStyle::Static;
-    if (picture == None || made != stoyStyle || stoyReload) {
-        stoyReload = false;
-        if (picture != None)
-            XFreePixmap(dpy, picture);
-        GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
-        const auto seed = static_cast<std::uint32_t>(std::rand());
-        const std::string logo = logoPathFor(profilePathForSave);
-        const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(stoyStyle); // 8: "logo.png"
-        std::string png, error;
-        ww::NativeFileSystem fs;
-        if (!fs.read(file, &png, &error))
-            log("STOY %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
-        picture = pixmapFromBgra(ww::image::stoyPicture(stoyStyle, screenW, screenH, seed, png), screenW, screenH, gc);
-        XFreeGC(dpy, gc);
-        made = stoyStyle;
+    stoyReload = false;
+    if (stoyPlan.picture != None)
+        XFreePixmap(dpy, stoyPlan.picture);
+    stoyPlan = {};
+    stoyPlan.staticEverywhere = stoyStyle == ww::image::StoyStyle::Static;
+    const auto rects = profile.layout.cellRects({0, 0, screenW, screenH});
+    std::vector<ww::image::StoyStyle> looks;
+    bool anyPicture = !stoyPlan.staticEverywhere, anyStatic = stoyPlan.staticEverywhere;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
+        looks.push_back(look);
+        const bool isStatic = look == ww::image::StoyStyle::Static;
+        if (isStatic != stoyPlan.staticEverywhere)
+            stoyPlan.overlays.push_back(rects[i]);
+        anyPicture = anyPicture || !isStatic;
+        anyStatic = anyStatic || isStatic;
     }
-    GC gc = XCreateGC(dpy, stoyMask, 0, nullptr);
-    XCopyArea(dpy, picture, stoyMask, gc, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0, 0);
+    stoyPlan.animated = anyStatic;
+    if (!anyPicture)
+        return;
+    const std::string logo = logoPathFor(profilePathForSave);
+    const std::string dir = logo.substr(0, logo.size() - 8); // 8: "logo.png"
+    const auto png = [&](ww::image::StoyStyle look) {
+        std::string bytes, error;
+        ww::NativeFileSystem fs;
+        if (!fs.read(dir + ww::image::stoyFileName(look), &bytes, &error))
+            log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(look), dir.c_str(),
+                ww::image::stoyFileName(look).c_str());
+        return bytes;
+    };
+    GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
+    stoyPlan.picture = pixmapFromBgra(ww::image::stoyScreen(screenW, screenH, stoyStyle, rects, looks,
+                                                            static_cast<std::uint32_t>(std::rand()), png),
+                                      screenW, screenH, gc);
     XFreeGC(dpy, gc);
 }
 
 void drawStoy()
 {
-    if (stoyOn && stoyStyle != ww::image::StoyStyle::Static) {
-        drawStoyPicture();
+    if (!stoyOn)
         return;
+    if (stoyReload)
+        planStoy();
+    const auto noise = [](int x, int y, int w, int h) {
+        if (stoyTiles.empty() || !stoyGc)
+            return;
+        XFillRectangle(dpy, stoyMask, stoyGc, x, y, static_cast<unsigned>(std::max(0, w)), static_cast<unsigned>(std::max(0, h)));
+    };
+    const auto picture = [](int x, int y, int w, int h) {
+        GC gc = XCreateGC(dpy, stoyMask, 0, nullptr);
+        XCopyArea(dpy, stoyPlan.picture, stoyMask, gc, x, y, static_cast<unsigned>(std::max(0, w)),
+                  static_cast<unsigned>(std::max(0, h)), x, y);
+        XFreeGC(dpy, gc);
+    };
+    if (!stoyTiles.empty() && stoyGc) {
+        XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
+        XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
     }
-    if (!stoyOn || stoyTiles.empty() || !stoyGc)
-        return;
-    XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
-    XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
-    XFillRectangle(dpy, stoyMask, stoyGc, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH));
+    if (stoyPlan.staticEverywhere)
+        noise(0, 0, screenW, screenH);
+    else if (stoyPlan.picture != None)
+        picture(0, 0, screenW, screenH);
+    for (const ww::Rect &r : stoyPlan.overlays) {
+        if (stoyPlan.staticEverywhere && stoyPlan.picture != None)
+            picture(r.x, r.y, r.width, r.height);
+        else if (!stoyPlan.staticEverywhere)
+            noise(r.x, r.y, r.width, r.height);
+    }
 }
 
 void raiseStoy()
@@ -838,7 +881,7 @@ void runTimers()
 {
     const auto now = Clock::now();
     static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
-    if (stoyOn && stoyStyle == ww::image::StoyStyle::Static && now >= nextStoy) { // about 15 frames a second
+    if (stoyOn && stoyPlan.animated && now >= nextStoy) { // about 15 frames a second
         drawStoy();
         nextStoy = now + std::chrono::milliseconds(66);
     }

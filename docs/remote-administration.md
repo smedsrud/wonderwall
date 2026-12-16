@@ -34,6 +34,7 @@ wonderwall --profile $P config add-column 2             # new empty cells right 
 wonderwall --profile $P config delete 3                 # delete cell 3 and its app; a neighbour takes its place
 wonderwall --profile $P config sizes columns 2,1        # relative sizes of all columns (or rows)
 wonderwall --profile $P config borders on               # lines between the cells (off to remove)
+wonderwall --profile $P config scramble 2 v1            # STOY look of cell 2: default, static, v1 .. v9
 wonderwall --profile $P config check                    # is the profile valid, as Save would see it?
 wonderwall --profile $P config logo /path/to/our-logo.png  # the picture in empty cells (logo none: no picture)
 wonderwall config help
