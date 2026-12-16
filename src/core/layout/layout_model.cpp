@@ -4,17 +4,17 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QStringList>
 #include <QtGlobal>
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <utility>
 
 namespace {
 constexpr int kMaxTracks = 64;
 constexpr int kMaxCells = 4096;
 constexpr double kMinWeight = 0.0001;
-constexpr double kWeightEpsilon = 1e-8;
 
 bool positiveFinite(double value)
 {
@@ -23,19 +23,15 @@ bool positiveFinite(double value)
 
 bool sameEdge(const LayoutCell &a, const LayoutCell &b, Qt::Orientation *orientation)
 {
-    if (a.row == b.row && a.rowSpan == b.rowSpan) {
-        if (a.column + a.columnSpan == b.column ||
-            b.column + b.columnSpan == a.column) {
-            *orientation = Qt::Horizontal;
-            return true;
-        }
+    if (a.row == b.row && a.rowSpan == b.rowSpan &&
+        (a.column + a.columnSpan == b.column || b.column + b.columnSpan == a.column)) {
+        *orientation = Qt::Horizontal;
+        return true;
     }
-    if (a.column == b.column && a.columnSpan == b.columnSpan) {
-        if (a.row + a.rowSpan == b.row ||
-            b.row + b.rowSpan == a.row) {
-            *orientation = Qt::Vertical;
-            return true;
-        }
+    if (a.column == b.column && a.columnSpan == b.columnSpan &&
+        (a.row + a.rowSpan == b.row || b.row + b.rowSpan == a.row)) {
+        *orientation = Qt::Vertical;
+        return true;
     }
     return false;
 }
@@ -125,11 +121,11 @@ bool LayoutModel::resizeColumnDivider(int divider, double firstWeight, double se
         return false;
     }
     const double total = columnWeights_[divider] + columnWeights_[divider + 1];
-    if (!positiveFinite(total) || firstWeight + secondWeight <= kMinWeight) {
+    const double requested = firstWeight + secondWeight;
+    if (!positiveFinite(total) || !positiveFinite(requested) || requested <= kMinWeight) {
         setError(error, QStringLiteral("Divider resize would create an invalid track."));
         return false;
     }
-    const double requested = firstWeight + secondWeight;
     columnWeights_[divider] = total * firstWeight / requested;
     columnWeights_[divider + 1] = total * secondWeight / requested;
     return true;
@@ -144,11 +140,11 @@ bool LayoutModel::resizeRowDivider(int divider, double firstWeight, double secon
         return false;
     }
     const double total = rowWeights_[divider] + rowWeights_[divider + 1];
-    if (!positiveFinite(total) || firstWeight + secondWeight <= kMinWeight) {
+    const double requested = firstWeight + secondWeight;
+    if (!positiveFinite(total) || !positiveFinite(requested) || requested <= kMinWeight) {
         setError(error, QStringLiteral("Divider resize would create an invalid track."));
         return false;
     }
-    const double requested = firstWeight + secondWeight;
     rowWeights_[divider] = total * firstWeight / requested;
     rowWeights_[divider + 1] = total * secondWeight / requested;
     return true;
