@@ -98,6 +98,14 @@ public:
     bool borders() const noexcept { return borders_; }
     // Mark a cell to be scrambled on its own ("scramble on cells").
     bool setScramble(int cellId, bool on, std::string *error = nullptr);
+    // Is any cell marked? Then F9 and "scramble on" cover only those cells.
+    bool anyScramble() const noexcept
+    {
+        for (const auto &cell : cells_)
+            if (cell.scramble)
+                return true;
+        return false;
+    }
     void setBorders(bool on) noexcept { borders_ = on; }
     static constexpr int borderWidth() noexcept { return 4; }
 

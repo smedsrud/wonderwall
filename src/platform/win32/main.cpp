@@ -65,7 +65,7 @@ constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cel
 constexpr UINT_PTR kTimerTick = 1;
 constexpr int kHotkeyF10 = 1;
 constexpr int kHotkeyF9 = 2;
-constexpr int kHotkeyCells = 3;               // Shift+F9: only the cells marked in Admin View
+constexpr int kHotkeyCells = 3;               // Shift+F9: always the whole screen
 constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9 (0 .. 4 are looks), from the keyboard hook
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
@@ -364,11 +364,12 @@ void setStoy(bool on)
         log(L"scramble off");
 }
 
-// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
-// the same key again (or the other one) turns it off or switches.
+// F9 scrambles the cells marked in Admin View, or the whole screen when none
+// is marked; Shift+F9 always the whole screen. F9 again turns it off;
+// Shift+F9 over marked cells switches to the whole screen.
 void scrambleKey(bool cells)
 {
-    if (stoyOn && stoyCells == cells) {
+    if (stoyOn && (cells || !stoyCells)) {
         setStoy(false);
         return;
     }
@@ -958,7 +959,7 @@ bool handleCommand(const std::wstring &line)
         if (!command.style.empty())
             ww::image::parseStoyStyle(command.style, &stoyStyle);
         if (command.toggle != ww::Command::Toggle::Off)
-            stoyCells = command.cells;
+            stoyCells = command.cells || (!command.screen && profile.layout.anyScramble());
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         break;
@@ -1272,9 +1273,9 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 openAdmin(L"F10");
             }
         } else if (wparam == kHotkeyF9) {
-            scrambleKey(false); // the whole screen
+            scrambleKey(profile.layout.anyScramble()); // the marked cells, or the whole screen
         } else if (wparam == kHotkeyCells) {
-            scrambleKey(true); // only the marked cells
+            scrambleKey(false); // Shift: always the whole screen
         }
         return 0;
     case WM_TIMER:

@@ -544,6 +544,11 @@ void testCommandParser()
                     parseCommand("scramble off cells").kind == Command::Kind::Invalid &&
                     parseCommand("scramble on v1 v2").kind == Command::Kind::Invalid,
                 "scramble refuses doubled or misplaced words");
+        const Command screen = parseCommand("scramble on v1 screen");
+        require(screen.screen && !screen.cells && screen.style == "v1" && !parseCommand("scramble on").screen &&
+                    parseCommand("scramble on cells screen").kind == Command::Kind::Invalid &&
+                    parseCommand("scramble on screen screen").kind == Command::Kind::Invalid,
+                "scramble on screen: the whole screen, even with cells marked");
     }
     require(parseCommand("quit").kind == Command::Kind::Quit, "quit");
     require(parseCommand("status").kind == Command::Kind::Report, "status");
@@ -1548,7 +1553,8 @@ void testDeleteCellAndBorders()
     LayoutModel back;
     {
         LayoutModel s(1, 2);
-        require(s.setScramble(2, true) && !s.setScramble(9, true), "scramble: marked per cell");
+        require(!s.anyScramble(), "scramble: no cell is marked at first (F9: the whole screen)");
+        require(s.setScramble(2, true) && !s.setScramble(9, true) && s.anyScramble(), "scramble: marked per cell (F9: those cells)");
         LayoutModel t;
         require(LayoutModel::fromJson(s.toJson(), &t) && t.findCell(2)->scramble && !t.findCell(1)->scramble,
                 "scramble: saved in and read from the profile");

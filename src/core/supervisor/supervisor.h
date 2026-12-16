@@ -71,11 +71,13 @@ struct Command
     int cell = 0;
     Toggle toggle = Toggle::Flip;
     std::string style; // scramble: "static", "v1" .. "v4"; empty = as before
-    bool cells = false; // scramble: only the cells marked to be scrambled
+    bool cells = false;  // scramble: only the cells marked to be scrambled
+    bool screen = false; // scramble: the whole screen, even with cells marked
+    // Neither: the marked cells if there are any, otherwise the whole screen.
     std::string error;
 };
 
-// Parses one control line: "start 2", "stop 2", "restart 2", "scramble on|off|toggle [LOOK] [cells]",
+// Parses one control line: "start 2", "stop 2", "restart 2", "scramble on|off|toggle [LOOK] [cells|screen]",
 // "status", "quit". Strict: unknown words and extra tokens are errors.
 Command parseCommand(const std::string &line);
 

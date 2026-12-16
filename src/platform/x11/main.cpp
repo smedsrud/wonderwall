@@ -500,11 +500,12 @@ void setStoy(bool on)
         log("scramble off");
 }
 
-// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
-// the same key again (or the other one) turns it off or switches.
+// F9 scrambles the cells marked in Admin View, or the whole screen when none
+// is marked; Shift+F9 always the whole screen. F9 again turns it off;
+// Shift+F9 over marked cells switches to the whole screen.
 void scrambleKey(bool cells)
 {
-    if (stoyOn && stoyCells == cells) {
+    if (stoyOn && (cells || !stoyCells)) {
         setStoy(false);
         return;
     }
@@ -1003,7 +1004,7 @@ bool handleCommand(const std::string &line)
         if (!command.style.empty())
             ww::image::parseStoyStyle(command.style, &stoyStyle);
         if (command.toggle != ww::Command::Toggle::Off)
-            stoyCells = command.cells;
+            stoyCells = command.cells || (!command.screen && profile.layout.anyScramble());
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         return true;
@@ -1713,7 +1714,7 @@ void handleEvent(XEvent &event)
             // Recovery path: always reachable, even with STOY on.
             openAdmin("F10");
         } else if (sym == XK_F9) {
-            scrambleKey((event.xkey.state & ShiftMask) != 0); // Shift: only the marked cells
+            scrambleKey((event.xkey.state & ShiftMask) == 0 && profile.layout.anyScramble()); // Shift: the whole screen
         } else if (stoyOn && !stoyCells) { // the keyboard is WonderWall's now: 0 .. 4 pick the look
             int n = -1;
             if (sym >= XK_0 && sym <= XK_9)
@@ -1735,7 +1736,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells], quit)\n"
+                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells|screen], quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }
@@ -1898,7 +1899,7 @@ int main(int argc, char **argv)
     initStoy();
     grabKey(XK_F10);
     grabKey(XK_F9);
-    grabKey(XK_F9, ShiftMask); // Shift+F9: only the cells marked in Admin View
+    grabKey(XK_F9, ShiftMask); // Shift+F9: always the whole screen
 
     // Keep orphaned grandchildren (browser helpers, launchers) attached to us.
     prctl(PR_SET_CHILD_SUBREAPER, 1);

@@ -166,7 +166,7 @@ std::string usage()
            "  delete CELL                   delete CELL and its app; a neighbour takes its place\n"
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
            "  borders on|off                lines between the cells\n"
-           "  scramble CELL on|off          scramble CELL with 'scramble on cells'\n"
+           "  scramble CELL on|off          mark CELL: F9 and 'scramble on' then cover only the marked cells\n"
            "  check                         check the profile as Save would\n"
            "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
            "                                next to the profile), or no picture\n"
@@ -325,7 +325,7 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
             return usageError("usage: scramble CELL on|off");
         if (!profile.layout.setScramble(cell, args[2] == "on", &error))
             return withWarning(failed(error));
-        done = "Cell " + std::to_string(cell) + (args[2] == "on" ? " is scrambled by 'scramble on cells'."
+        done = "Cell " + std::to_string(cell) + (args[2] == "on" ? " is marked: F9 and 'scramble on' now cover only the marked cells."
                                                                   : " is no longer scrambled on its own.");
     } else if (verb == "delete") {
         if (args.size() != 2)

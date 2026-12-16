@@ -914,11 +914,12 @@ static std::unique_ptr<ww::AdminView> adminView;
 @interface StoyWindow : NSWindow
 @end
 
-// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
-// the same key again (or the other one) turns it off or switches.
+// F9 scrambles the cells marked in Admin View, or the whole screen when none
+// is marked; Shift+F9 always the whole screen. F9 again turns it off;
+// Shift+F9 over marked cells switches to the whole screen.
 static void scrambleKey(bool cells)
 {
-    if (stoyOn && stoyCells == cells) {
+    if (stoyOn && (cells || !stoyCells)) {
         [appDelegate setStoy:NO];
         return;
     }
@@ -955,7 +956,7 @@ static bool scrambleLookKey(unsigned short keyCode)
     if (event.keyCode == 109 || (event.keyCode == 29 && (mods & chord) == chord))
         [appDelegate openAdmin:"key in STOY"]; // F10 or Ctrl+Option+Cmd+0: also turns STOY off
     else if (event.keyCode == 101 || (event.keyCode == 25 && (mods & chord) == chord))
-        scrambleKey((mods & NSEventModifierFlagShift) != 0); // F9 or Ctrl+Option+Cmd+9 (with Shift: the marked cells)
+        scrambleKey((mods & NSEventModifierFlagShift) == 0 && profile.layout.anyScramble()); // F9 or Ctrl+Option+Cmd+9 (with Shift: the whole screen)
     else if ((mods & chord) == 0)
         scrambleLookKey(event.keyCode); // 0 .. 4: another look
 }
@@ -1244,8 +1245,8 @@ static std::chrono::steady_clock::time_point crawlStart;
     case 53: input.key = ww::ui::Key::Escape; break;
     case 109: input.key = ww::ui::Key::F10; break;
     case 48: input.key = ww::ui::Key::Tab; break;
-    case 101: // F9: scramble, as on the other platforms (Shift: the marked cells)
-        scrambleKey((event.modifierFlags & NSEventModifierFlagShift) != 0);
+    case 101: // F9: scramble, as on the other platforms (Shift: the whole screen)
+        scrambleKey((event.modifierFlags & NSEventModifierFlagShift) == 0 && profile.layout.anyScramble());
         return;
     default: return;
     }
@@ -1266,9 +1267,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     const UInt32 which = hotKey.id;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (which == kHotKeyF9 || which == kHotKeyStoy) {
-            scrambleKey(false); // the whole screen
+            scrambleKey(profile.layout.anyScramble()); // the marked cells, or the whole screen
         } else if (which == kHotKeyCells || which == kHotKeyCellsChord) {
-            scrambleKey(true); // Shift: only the cells marked in Admin View
+            scrambleKey(false); // Shift: always the whole screen
         } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
             // Inside Admin View F10 acts as Close, as on the other platforms.
             ww::ui::InputEvent input;
@@ -1300,7 +1301,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     RegisterEventHotKey(kVK_F9, shiftKey, EventHotKeyID{signature, kHotKeyCells}, GetApplicationEventTarget(), 0, &ref);
     RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey | shiftKey, EventHotKeyID{signature, kHotKeyCellsChord},
                         GetApplicationEventTarget(), 0, &ref);
-    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the screen (with Shift: the marked cells), 0 .. 4 then pick the look");
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the marked cells or the whole screen (with Shift: always the whole screen), 0 .. 4 then pick the look");
 }
 
 - (void)buildMenu
@@ -1374,8 +1375,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 - (void)toggleStoy:(id)sender
 {
     (void)sender;
-    stoyCells = false; // the keys and the menu scramble the whole screen
-    [self setStoy:!stoyOn];
+    scrambleKey(profile.layout.anyScramble()); // as F9
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note
@@ -1763,7 +1763,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             if (!command.style.empty())
                 ww::image::parseStoyStyle(command.style, &stoyStyle);
             if (command.toggle != ww::Command::Toggle::Off)
-                stoyCells = command.cells;
+                stoyCells = command.cells || (!command.screen && profile.layout.anyScramble());
             [self setStoy:command.toggle == ww::Command::Toggle::On ||
                           (command.toggle == ww::Command::Toggle::Flip && !stoyOn)];
             break;
@@ -2064,6 +2064,13 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         // "scramble on cells": only the marked cell is covered, the rest stays visible.
         const ww::LayoutModel before = profile.layout;
         profile.layout.setScramble(profile.layout.cells().size() > 1 ? profile.layout.cells()[1].id : 1, true);
+        scrambleKey(profile.layout.anyScramble()); // F9
+        check(stoyOn && self.cellMasks.count == 1 && !self.stoyWindow.visible,
+              "F9 with a cell marked covers only that cell");
+        scrambleKey(false); // Shift+F9
+        check(stoyOn && self.cellMasks.count == 0 && self.stoyWindow.visible, "Shift+F9 switches to the whole screen");
+        scrambleKey(profile.layout.anyScramble()); // F9 again
+        check(!stoyOn && self.cellMasks.count == 0, "F9 again turns scramble off");
         stoyCells = true;
         [self setStoy:YES];
         check(stoyOn && self.cellMasks.count == 1 && !self.stoyWindow.visible,
@@ -2109,7 +2116,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
-                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells], quit)\n"
+                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4] [cells|screen], quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }
