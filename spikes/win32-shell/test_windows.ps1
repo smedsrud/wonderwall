@@ -1,0 +1,147 @@
+# End-to-end test of the Windows spike on a desktop session (CI runner or VM).
+# Uses only notepad.exe, cmd.exe and the ww-probe helper. Failures are
+# reported as GitHub annotations (::error::) so they are visible without logs.
+param(
+    [Parameter(Mandatory)] [string] $Spike,
+    [Parameter(Mandatory)] [string] $Probe
+)
+$ErrorActionPreference = 'Stop'
+$work = Join-Path $env:RUNNER_TEMP ("ww-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+if (-not $env:RUNNER_TEMP) { $work = Join-Path $env:TEMP ("ww-" + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
+New-Item -ItemType Directory -Path $work | Out-Null
+$status = Join-Path $work 'status.txt'
+$script:failures = 0
+
+function Pass($what) { Write-Host "PASS: $what" }
+function Fail($what) { Write-Host "::error title=Windows spike::FAIL: $what"; $script:failures++ }
+
+function Wait-For([string] $what, [scriptblock] $condition, [int] $seconds = 15) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        try { if (& $condition) { return $true } } catch { }
+        Start-Sleep -Milliseconds 200
+    }
+    Write-Host "timeout waiting for: $what"
+    return $false
+}
+
+function Probe { & $Probe @args }
+function Rect($title) { (Probe rect $title) -join '' }
+function Send($command) { & $Spike --send $command | Out-Null }
+function StatusLine($id) { (Get-Content $status -ErrorAction SilentlyContinue) | Where-Object { $_ -like "cell $id *" } }
+
+# Same rounding as the spike: fractions of the primary work area.
+$wa = (Probe workarea) -split ' ' | ForEach-Object { [int]$_ }
+$w = $wa[2] - $wa[0]; $h = $wa[3] - $wa[1]
+function Edge([double] $f, [int] $origin, [int] $size) { $origin + [int][math]::Floor($f * $size + 0.5) }
+function CellRect([double] $x, [double] $y, [double] $cw, [double] $ch) {
+    "{0} {1} {2} {3}" -f (Edge $x $wa[0] $w), (Edge $y $wa[1] $h), (Edge ($x + $cw) $wa[0] $w), (Edge ($y + $ch) $wa[1] $h)
+}
+$expected = @{ 1 = (CellRect 0 0 0.5 1); 2 = (CellRect 0.5 0 0.5 0.5); 3 = (CellRect 0.5 0.5 0.5 0.5) }
+Write-Host "work area: $($wa -join ' ')"
+
+function Expect-Rect($title, $cell, $what) {
+    $actual = Rect $title
+    if ($actual -eq $expected[$cell]) { Pass $what } else { Fail "$what (expected '$($expected[$cell])', got '$actual')" }
+}
+
+foreach ($name in 'cell1', 'cell2', 'cell3', 'cell3b') { Set-Content -Path (Join-Path $work "$name.txt") -Value $name }
+# Launcher-style cell: cmd starts two notepads and exits immediately.
+$launcher = Join-Path $work 'launch3.cmd'
+Set-Content -Path $launcher -Encoding ascii -Value @(
+    '@echo off',
+    "start `"`" notepad.exe `"$work\cell3.txt`"",
+    'ping -n 2 127.0.0.1 >nul',
+    "start `"`" notepad.exe `"$work\cell3b.txt`""
+)
+
+$log = Join-Path $work 'spike.log'
+$proc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError $log -ArgumentList @(
+    '--restart', '--status', "`"$status`"",
+    '--cell', "`"notepad.exe $work\cell1.txt`"",
+    '--cell', "`"notepad.exe $work\cell2.txt`"",
+    '--cell', "`"cmd.exe /c $launcher`""
+)
+
+try {
+    $ok = Wait-For 'all windows' { (Rect 'cell1') -ne 'none' -and (Rect 'cell2') -ne 'none' -and (Rect 'cell3 ') -ne 'none' -and (Rect 'cell3b') -ne 'none' }
+    if (-not $ok) { Fail 'all four notepad windows appear' }
+    Start-Sleep -Milliseconds 800
+
+    Write-Host '--- placement'
+    Expect-Rect 'cell1' 1 'cell 1 fills the left half'
+    Expect-Rect 'cell2' 2 'cell 2 fills the top right'
+    Expect-Rect 'cell3 ' 3 'cell 3 window from a launcher (cmd /c start) lands in cell 3'
+    $r = (Rect 'cell3b') -split ' ' | ForEach-Object { [int]$_ }
+    $c = $expected[3] -split ' ' | ForEach-Object { [int]$_ }
+    if ($r[0] -ge $c[0] -and $r[1] -ge $c[1] -and $r[2] -le $c[2] -and $r[3] -le $c[3]) { Pass 'second window of cell 3 floats inside cell 3' }
+    else { Fail "second window of cell 3 floats inside cell 3 (got $($r -join ' '), cell $($c -join ' '))" }
+    if ((StatusLine 3) -like '*running*') { Pass 'cell 3 stays running after its launcher exited' } else { Fail "cell 3 stays running after its launcher exited ($(StatusLine 3))" }
+
+    Write-Host '--- containment'
+    Probe move 'cell2' 10 10 900 700 | Out-Null
+    Start-Sleep -Milliseconds 600
+    Expect-Rect 'cell2' 2 'application move/resize is overridden'
+    Probe maximize 'cell1' | Out-Null
+    Start-Sleep -Milliseconds 600
+    Expect-Rect 'cell1' 1 'maximize stays inside the cell'
+    Probe minimize 'cell1' | Out-Null
+    Start-Sleep -Milliseconds 600
+    Expect-Rect 'cell1' 1 'minimize is undone'
+
+    Write-Host '--- STOY and F10'
+    Send 'stoy on'
+    if (Wait-For 'STOY on top' { (Probe top) -eq 'WonderWall STOY' }) { Pass 'STOY is topmost' } else { Fail "STOY is topmost (top: $(Probe top))" }
+    Probe topmost 'cell2' | Out-Null
+    Start-Sleep -Milliseconds 800
+    if ((Probe top) -eq 'WonderWall STOY') { Pass 'STOY stays on top when an app makes itself topmost' } else { Fail "STOY stays on top when an app makes itself topmost (top: $(Probe top))" }
+    Probe key F10 | Out-Null
+    if (Wait-For 'STOY hidden' { (Probe top) -ne 'WonderWall STOY' -and (Get-Content $status) -contains 'stoy off' }) { Pass 'F10 removes STOY (recovery path)' } else { Fail 'F10 removes STOY (recovery path)' }
+
+    Write-Host '--- stop / start'
+    $pid2 = [int](Probe pid 'cell2')
+    Send 'stop 2'
+    if (Wait-For 'cell 2 stopped' { (StatusLine 2) -like '*stopped*' }) { Pass 'stop marks cell 2 stopped' } else { Fail "stop marks cell 2 stopped ($(StatusLine 2))" }
+    if (-not (Get-Process -Id $pid2 -ErrorAction SilentlyContinue)) { Pass 'cell 2 process is gone' } else { Fail 'cell 2 process is gone' }
+    Send 'start 2'
+    if (Wait-For 'cell 2 back' { (Rect 'cell2') -ne 'none' }) { Start-Sleep -Milliseconds 600; Expect-Rect 'cell2' 2 'restarted cell 2 returns to its cell' } else { Fail 'cell 2 starts again' }
+
+    Write-Host '--- crash restart'
+    Stop-Process -Id ([int](Probe pid 'cell1')) -Force
+    if (Wait-For 'cell 1 restarted' { (StatusLine 1) -like '*running*restarts=1' -and (Rect 'cell1') -ne 'none' }) {
+        Start-Sleep -Milliseconds 600
+        Pass 'crashed cell 1 restarts automatically'
+        Expect-Rect 'cell1' 1 'restarted cell 1 returns to its cell'
+    } else { Fail "crashed cell 1 restarts automatically ($(StatusLine 1))" }
+
+    Write-Host '--- process tree stop'
+    $before = [int](Probe count 'cell3')
+    Send 'stop 3'
+    if (Wait-For 'cell 3 tree gone' { (StatusLine 3) -like '*stopped*' -and [int](Probe count 'cell3') -eq 0 }) { Pass "stopping cell 3 closes every window of its tree ($before)" }
+    else { Fail "stopping cell 3 closes every window of its tree (before $before, after $(Probe count 'cell3'))" }
+
+    Write-Host '--- shutdown'
+    Send 'quit'
+    if (Wait-For 'spike exit' { $proc.HasExited }) { Pass 'spike exits on quit' } else { Fail 'spike exits on quit' }
+    if ([int](Probe count 'cell') -eq 0) { Pass 'shutdown stops all applications' } else { Fail "shutdown stops all applications ($(Probe count 'cell') left)" }
+
+    Write-Host '--- watchdog: killing WonderWall kills its applications'
+    $proc2 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'spike2.log') -ArgumentList @(
+        '--cell', "`"notepad.exe $work\cell1.txt`"")
+    if (Wait-For 'cell1 again' { (Rect 'cell1') -ne 'none' }) {
+        Stop-Process -Id $proc2.Id -Force
+        if (Wait-For 'apps gone' { [int](Probe count 'cell1') -eq 0 }) { Pass 'KILL_ON_JOB_CLOSE: apps die with WonderWall' } else { Fail 'KILL_ON_JOB_CLOSE: apps die with WonderWall' }
+    } else { Fail 'second spike instance starts' }
+}
+finally {
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Host '--- spike log'
+    Get-Content $log -ErrorAction SilentlyContinue
+}
+
+if ($script:failures -gt 0) {
+    Write-Host "::error title=Windows spike::$($script:failures) check(s) failed"
+    exit 1
+}
+Write-Host '::notice title=Windows spike::all checks passed'
