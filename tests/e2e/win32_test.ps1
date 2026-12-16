@@ -291,6 +291,48 @@ try {
     if (-not (Test-Path "$rp.commands")) { Pass 'the inbox is emptied' } else { Fail 'the inbox is emptied' }
     Send 'quit'
     Wait-For 'remote exit' { -not (Get-Process -Name wonderwall -ErrorAction SilentlyContinue) } | Out-Null
+
+    Write-Host '--- the wall: the clock app and logo.png in empty cells; --log'
+    $wdir = Join-Path $work 'wall'
+    New-Item -ItemType Directory -Path $wdir | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot '..\..\examples\logo.png') (Join-Path $wdir 'logo.png')
+    [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
+        [ordered]@{ id = 'clock'; name = 'Clock'; command = @('wonderwall:clock') }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $wdir 'settings.json') -Encoding utf8NoBOM
+    $wp = Join-Path $wdir 'profile.json'
+    [ordered]@{ version = 1; restart = $false
+        layout = [ordered]@{ version = 1; rowWeights = @(1); columnWeights = @(1, 1)
+            cells = @([ordered]@{ id = 1; row = 0; column = 0; rowSpan = 1; columnSpan = 1 },
+                      [ordered]@{ id = 2; row = 0; column = 1; rowSpan = 1; columnSpan = 1 }) }
+        apps = @([ordered]@{ cell = 1; app = 'clock' }) } |
+        ConvertTo-Json -Depth 6 | Set-Content -Path $wp -Encoding utf8NoBOM
+    $wstatus = Join-Path $wdir 'status.txt'
+    $wlog = Join-Path $wdir 'ww.log'
+    $proc5 = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $wdir 'spike.log') -ArgumentList @(
+        '--profile', "`"$wp`"", '--status', "`"$wstatus`"", '--log', "`"$wlog`"")
+    if (Wait-For 'clock running' { (Get-Content $wstatus -ErrorAction SilentlyContinue) -match '^cell 1 running' }) {
+        Pass 'the clock cell runs without a process'
+    } else { Fail "the clock cell runs without a process ($(Get-Content $wstatus -Raw))" }
+    Start-Sleep -Seconds 2
+    $mid = $wa[0] + [int](($wa[2] - $wa[0]) / 2)
+    $white = [long](Probe near $wa[0] $wa[1] $mid $wa[3] 230 232 236 30)
+    if ($white -gt 300) { Pass "the clock is drawn in its cell ($white white pixels)" } else { Fail "the clock is drawn in its cell ($white)" }
+    $logo = [long](Probe far $mid $wa[1] $wa[2] $wa[3] 24 26 30 60)
+    if ($logo -gt 2000) { Pass "the empty cell shows logo.png ($logo pixels)" } else { Fail "the empty cell shows logo.png ($logo)" }
+    $edge = [long](Probe far $mid $wa[1] $wa[2] ($wa[1] + 100) 24 26 30 60)
+    if ($edge -lt 50) { Pass 'the logo is centred, the cell edge is plain' } else { Fail "the logo is centred ($edge pixels at the edge)" }
+    Send 'stoy on'
+    Start-Sleep -Milliseconds 500
+    $noise = Probe noise $wa[0] $wa[1] $wa[2] $wa[3]
+    if ($LASTEXITCODE -eq 0) { Pass "STOY shows moving TV static, not a black screen ($noise)" } else { Fail "STOY shows moving TV static ($noise)" }
+    Send 'stoy off'
+    Send 'stop 1'
+    if (Wait-For 'clock stopped' { (Get-Content $wstatus) -match '^cell 1 stopped' }) { Pass 'stop turns the clock off' } else { Fail 'stop turns the clock off' }
+    if ((Get-Content $wlog -ErrorAction SilentlyContinue) -match '^\d{4}-\d\d-\d\dT[\d:]{8}Z cell 1: showing the clock') {
+        Pass '--log writes time-stamped lines to the file'
+    } else { Fail "--log writes time-stamped lines to the file ($(Get-Content $wlog -Raw -ErrorAction SilentlyContinue))" }
+    Send 'quit'
+    Wait-For 'wall exit' { $proc5.HasExited } | Out-Null
 }
 finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }

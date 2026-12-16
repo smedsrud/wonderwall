@@ -110,12 +110,12 @@ int pixelProbe(int argc, wchar_t **argv)
     if ((cmd == L"near" || cmd == L"far") && argc == 10) { // pixels within / beyond TOL of R,G,B
         const auto px = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
         const int R = _wtoi(argv[6]), G = _wtoi(argv[7]), B = _wtoi(argv[8]), tol = _wtoi(argv[9]);
-        long long near = 0;
+        long long matching = 0; // not "near": windows.h defines that as a macro
         for (unsigned v : px) {
             const int r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
-            near += std::abs(r - R) + std::abs(g - G) + std::abs(b - B) <= tol ? 1 : 0;
+            matching += std::abs(r - R) + std::abs(g - G) + std::abs(b - B) <= tol ? 1 : 0;
         }
-        std::wprintf(L"%lld\n", cmd == L"near" ? near : static_cast<long long>(px.size()) - near);
+        std::wprintf(L"%lld\n", cmd == L"near" ? matching : static_cast<long long>(px.size()) - matching);
         return 0;
     }
     return -1;
