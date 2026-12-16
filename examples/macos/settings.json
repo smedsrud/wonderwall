@@ -52,6 +52,13 @@
       "command": [
         "/System/Applications/Calendar.app"
       ]
+    },
+    {
+      "id": "clock",
+      "name": "Klokke",
+      "command": [
+        "wonderwall:clock"
+      ]
     }
   ]
 }

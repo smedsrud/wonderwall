@@ -6,8 +6,8 @@
 //  - Starts the profile's apps with the shared supervisor (POSIX process
 //    groups) and, when WonderWall has the Accessibility permission, moves
 //    each app's main window into its cell (AXUIElement).
-//  - STOY as a black screen-saver-level window; F10 or the window's close
-//    button handling; control FIFO and status file like the other platforms.
+//  - STOY as a screen-saver-level window of animated TV static; F10 or
+//    Ctrl+Option+Cmd+0 opens Admin View; control FIFO and status file like the other platforms.
 //
 // Only system frameworks (AppKit, ApplicationServices). No Qt, no libraries.
 
@@ -18,10 +18,12 @@
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
+#include "core/image/image.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/clock.h"
 #include "platform/fs/native_file_system.h"
 
 #include <cerrno>
@@ -89,6 +91,8 @@ struct WallCell {
     WKWebView *web = nil;            // set for a web cell (browser --app=URL)
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
+    bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    bool builtinExited = false;        // the clock was stopped: reported like an exit
     std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
 };
 
@@ -140,7 +144,7 @@ WallCell *findCell(int id)
 bool wallFullScreen()
 {
     for (const auto &app : profile.apps) {
-        if (!app.command.empty() && !isWebCommand(app.command))
+        if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command))
             return false;
     }
     return true;
@@ -179,6 +183,14 @@ public:
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
             return startWeb(*cell, url, error);
+        if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
+            cell->clock = true;
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            log("cell %d: showing the clock", cellId);
+            return true;
+        }
         const std::string bundle = appBundleOf(command.front());
         if (!bundle.empty())
             return startBundle(*cell, bundle, command, error);
@@ -276,12 +288,20 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->web)
+        if (cell->clock)
+            stopClock(*cell);
+        else if (cell->web)
             stopWeb(*cell);
         else if (cell->app)
             [cell->app terminate]; // polite: like Cmd+Q
         else if (cell->pid > 0)
             kill(-cell->pid, SIGTERM);
+    }
+
+    static void stopClock(WallCell &cell)
+    {
+        cell.clock = false;
+        cell.builtinExited = true;
     }
 
     static void stopWeb(WallCell &cell)
@@ -298,7 +318,9 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->web)
+        if (cell->clock)
+            stopClock(*cell);
+        else if (cell->web)
             stopWeb(*cell);
         else if (cell->app)
             [cell->app forceTerminate];
@@ -388,6 +410,11 @@ std::unique_ptr<ww::Supervisor> supervisor;
 void reapChildren()
 {
     for (auto &cell : cells) {
+        if (cell.builtinExited) {
+            cell.builtinExited = false;
+            log("cell %d: clock stopped", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
         if (cell.webExited) {
             cell.webExited = false;
             log("cell %d: web page closed", cell.id);
@@ -662,6 +689,15 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
         const ww::AppSpec *app = profile.appForCell(id);
         const std::string state = cellState(id);
         const std::string word = state.substr(0, state.find(':'));
+        if (const WallCell *wc = findCell(id); wc && wc->clock) {
+            const std::time_t now = std::time(nullptr);
+            ww::ui::FontMetrics metrics;
+            metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
+            metrics.lineHeight = line;
+            ww::ui::renderClock(&list, r, ww::ui::localClock(now), ww::ui::utcClock(now), ww::ui::utcOffsetMinutes(now),
+                                metrics);
+            continue;
+        }
         if (!app && wallLogo)
             continue; // only the logo, drawn below
         list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
@@ -684,7 +720,8 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     // Empty cells: the logo, centred, at most 60 % of the cell, aspect kept.
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
-            if (profile.appForCell(layoutCells[i].id))
+            const WallCell *wc = findCell(layoutCells[i].id);
+            if (profile.appForCell(layoutCells[i].id) || (wc && wc->clock))
                 continue;
             const ww::Rect r = rects[i];
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
@@ -752,8 +789,85 @@ static std::unique_ptr<ww::AdminView> adminView;
     const NSEventModifierFlags chord = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
     if (event.keyCode == 109 || (event.keyCode == 29 && (mods & chord) == chord))
         [appDelegate openAdmin:"key in STOY"]; // F10 or Ctrl+Option+Cmd+0: also turns STOY off
-    else if (event.keyCode == 101)
-        [appDelegate setStoy:NO]; // F9
+    else if (event.keyCode == 101 || (event.keyCode == 25 && (mods & chord) == chord))
+        [appDelegate setStoy:NO]; // F9 or Ctrl+Option+Cmd+9
+}
+
+@end
+
+// STOY's picture: television static. A few noise tiles are made once and
+// shown in turn at random offsets, about 15 times a second.
+@interface StoyView : NSView
+@property(nonatomic, strong) NSTimer *timer;
+- (void)setRunning:(BOOL)running;
+- (void)nextFrame:(NSTimer *)timer;
+@end
+
+@implementation StoyView {
+    std::vector<CGImageRef> tiles_;
+    std::size_t frame_;
+}
+
+- (void)makeTiles
+{
+    const int size = 256;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        const auto pixels = ww::image::noiseTile(size, seed * 2654435761u, 2);
+        CFDataRef data = CFDataCreate(nullptr, pixels.data(), static_cast<CFIndex>(pixels.size())); // copies
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+        // B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
+        CGImageRef image = CGImageCreate(size, size, 8, 32, size * 4, space,
+                                         static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst), provider, nullptr,
+                                         false, kCGRenderingIntentDefault);
+        CGDataProviderRelease(provider);
+        CFRelease(data);
+        if (image)
+            tiles_.push_back(image);
+    }
+    CGColorSpaceRelease(space);
+}
+
+- (void)setRunning:(BOOL)running
+{
+    [self.timer invalidate];
+    self.timer = nil;
+    if (!running)
+        return;
+    if (tiles_.empty())
+        [self makeTiles];
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 15
+                                                  target:self
+                                                selector:@selector(nextFrame:)
+                                                userInfo:nil
+                                                 repeats:YES];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)nextFrame:(NSTimer *)timer
+{
+    (void)timer;
+    ++frame_;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    CGContextRef context = [NSGraphicsContext currentContext].CGContext;
+    if (tiles_.empty()) {
+        [NSColor.grayColor setFill];
+        NSRectFill(self.bounds);
+        return;
+    }
+    CGImageRef tile = tiles_[frame_ % tiles_.size()];
+    const CGFloat size = 256;
+    const CGFloat dx = -static_cast<CGFloat>(arc4random_uniform(256)), dy = -static_cast<CGFloat>(arc4random_uniform(256));
+    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+    CGContextSaveGState(context);
+    CGContextClipToRect(context, self.bounds);
+    CGContextDrawTiledImage(context, CGRectMake(dx, dy, size, size), tile);
+    CGContextRestoreGState(context);
 }
 
 @end
@@ -994,7 +1108,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
-    self.stoyWindow.backgroundColor = NSColor.blackColor;
+    self.stoyWindow.backgroundColor = NSColor.grayColor;
+    self.stoyWindow.contentView = [[StoyView alloc] initWithFrame:NSMakeRect(0, 0, [NSScreen mainScreen].frame.size.width,
+                                                                             [NSScreen mainScreen].frame.size.height)];
     self.stoyWindow.level = NSScreenSaverWindowLevel;
     self.stoyWindow.releasedWhenClosed = NO;
     self.stoyWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
@@ -1141,6 +1257,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         [self.stoyWindow orderFrontRegardless];
     } else
         [self.stoyWindow orderOut:nil];
+    [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:on];
     log("STOY %s", on ? "on" : "off");
 }
 
@@ -1405,6 +1522,58 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         check(green, "the web cell shows the page, edge to edge");
         backend.requestStop(1);
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
+    }
+    // The clock: drawn by the wall in its cell, no process.
+    {
+        std::string error;
+        const bool started = backend.start(2, {"wonderwall:clock"}, &error);
+        WallCell *cell = findCell(2);
+        check(started && cell && cell->clock && cell->pid == 0, "the clock starts without a process");
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *clockOut = std::getenv("WW_SELFTEST_CLOCK_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:clockOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            2, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int bright = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                bright += px && px.greenComponent > 0.7 ? 1 : 0;
+            }
+        check(bright > 50, "the clock cell shows its digits");
+        backend.requestStop(2);
+        check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
+    }
+    // STOY: television static, not a black screen.
+    {
+        [self setStoy:YES];
+        StoyView *view = static_cast<StoyView *>(self.stoyWindow.contentView);
+        NSBitmapImageRep *a = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:a];
+        NSBitmapImageRep *b = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view nextFrame:nil];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:b];
+        int levels[256] = {}, distinct = 0, changed = 0, samples = 0;
+        for (NSInteger y = 0; y < a.pixelsHigh; y += 37)
+            for (NSInteger x = 0; x < a.pixelsWide; x += 41) {
+                NSUInteger pa[4] = {}, pb[4] = {};
+                [a getPixel:pa atX:x y:y];
+                [b getPixel:pb atX:x y:y];
+                if (levels[pa[0] & 255]++ == 0)
+                    ++distinct;
+                changed += pa[0] != pb[0] ? 1 : 0;
+                ++samples;
+            }
+        check(stoyOn && view.timer != nil, "STOY animates");
+        check(distinct > 32, "STOY shows static, not a black screen");
+        check(changed * 2 > samples, "STOY's static changes from frame to frame");
+        [self setStoy:NO];
+        check(!stoyOn && view.timer == nil, "STOY off stops the animation");
     }
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
     std::fflush(stdout);

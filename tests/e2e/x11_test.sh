@@ -139,8 +139,12 @@ sleep 0.5
 expect_geometry cell1 "0 0 640 800" "fullscreen request stays inside the cell"
 
 echo "--- STOY and F10"
+cc -o "$WORK/x11_stoy_probe" "$HERE/x11_stoy_probe.c" -lX11
 echo "stoy on" > "$CONTROL"
 wait_for "STOY mapped" is_viewable "WonderWall STOY" && pass "STOY mask is shown" || fail "STOY mask is shown"
+sleep 0.3
+"$WORK/x11_stoy_probe" noise 0 0 1280 800 && pass "STOY shows moving TV static, not a black screen" \
+    || fail "STOY shows moving TV static, not a black screen"
 # xwininfo lists children top of the stack first.
 top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
 [[ "$top" == *"WonderWall STOY"* ]] && pass "STOY is topmost" || fail "STOY is topmost (top: $top)"
@@ -150,7 +154,6 @@ top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
 [[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays on top when a client raises itself" \
     || fail "STOY stays on top when a client raises itself (top: $top)"
 echo "--- STOY hardening"
-cc -o "$WORK/x11_stoy_probe" "$HERE/x11_stoy_probe.c" -lX11
 "$WORK/x11_stoy_probe" popup 3 &
 POPUP_PID=$!
 sleep 1.5
@@ -336,6 +339,39 @@ env -u DISPLAY "$SPIKE" --profile "$RP" config check > /dev/null && pass "config
     || fail "config check accepts the result"
 echo quit > "$CONTROL"
 wait_for "exit" bash -c "! kill -0 $REMOTE_PID"
+
+echo "--- the wall: the clock app and logo.png in empty cells; --log"
+mkdir -p "$WORK/wall"
+cp "$HERE/../../examples/logo.png" "$WORK/wall/logo.png"
+cat > "$WORK/wall/settings.json" <<SETTINGS
+{"version": 1, "allowCustomCommands": false,
+ "apps": [{"id": "clock", "name": "Clock", "command": ["wonderwall:clock"]}]}
+SETTINGS
+cat > "$WORK/wall/profile.json" <<PROFILE
+{"version": 1, "restart": false,
+ "layout": {"version": 1, "rowWeights": [1], "columnWeights": [1, 1],
+            "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 1, "columnSpan": 1},
+                      {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
+ "apps": [{"cell": 1, "app": "clock"}]}
+PROFILE
+rm -f "$STATUS"
+"$SPIKE" --profile "$WORK/wall/profile.json" --control "$CONTROL" --log "$WORK/wall/ww.log" 2> "$WORK/wall.log" &
+WALL_PID=$!
+wait_for "clock running" grep -q '^cell 1 running' "$STATUS" && pass "the clock cell runs without a process" \
+    || fail "the clock cell runs without a process"
+sleep 1
+green=$("$WORK/x11_stoy_probe" near 0 0 640 800 230 232 236 30)
+(( green > 300 )) && pass "the clock is drawn in its cell ($green white pixels)" || fail "the clock is drawn in its cell ($green)"
+logo=$("$WORK/x11_stoy_probe" far 640 0 640 800 24 26 30 60)
+(( logo > 2000 )) && pass "the empty cell shows logo.png ($logo pixels)" || fail "the empty cell shows logo.png ($logo)"
+edge=$("$WORK/x11_stoy_probe" far 640 0 640 120 24 26 30 60)
+(( edge < 50 )) && pass "the logo is centred, the cell edge is plain" || fail "the logo is centred ($edge pixels at the edge)"
+echo "stop 1" > "$CONTROL"
+wait_for "clock stopped" grep -q '^cell 1 stopped' "$STATUS" && pass "stop turns the clock off" || fail "stop turns the clock off"
+grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z cell 1: showing the clock' "$WORK/wall/ww.log" \
+    && pass "--log writes time-stamped lines to the file" || fail "--log writes time-stamped lines to the file"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $WALL_PID"
 
 if (( FAILURES > 0 )); then
     echo "=== $FAILURES check(s) failed. Spike log:"

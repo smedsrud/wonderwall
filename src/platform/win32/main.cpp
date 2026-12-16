@@ -9,7 +9,9 @@
 // there by watching window events. Each cell runs in its own Job Object, so
 // the whole process tree belongs to the cell and stop kills all of it.
 //
-// Scope: layout and apps from a WonderWall profile (JSON), STOY privacy mask,
+// Scope: layout and apps from a WonderWall profile (JSON), STOY privacy mask
+// (animated TV static), the wall under the apps (logo.png in empty cells, the
+// built-in clock), --log FILE,
 // F10 recovery hotkey (F9 toggles STOY for testing), owned windows (dialogs)
 // centered in their cell, and a WM_COPYDATA control channel used by tests and
 // a future Admin View (`wonderwall --send "stop 2"`).
@@ -24,16 +26,24 @@
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
+#include "core/image/image.h"
+#include "core/log/log_file.h"
 #include "core/storage/profile_store.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/clock.h"
 #include "platform/fs/native_file_system.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +52,8 @@ namespace {
 
 constexpr wchar_t kControlClass[] = L"WonderWallSpikeControl";
 constexpr wchar_t kStoyClass[] = L"WonderWallSpikeStoy";
+constexpr wchar_t kWallClass[] = L"WonderWallWall";
+constexpr UINT_PTR kTimerStoy = 2;
 constexpr ULONG_PTR kCopyDataCommand = 0x5757; // "WW"
 constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cell index
 constexpr UINT_PTR kTimerTick = 1;
@@ -57,6 +69,8 @@ struct Cell {
     unsigned generation = 0;   // tags job notifications, so a late one from a
                                // previous instance cannot end the new one
     HWND tiled = nullptr;
+    bool clock = false;        // the built-in clock is shown (no process)
+    bool clockStopped = false; // reported as an exit on the next tick
 };
 
 ww::Profile profile;
@@ -82,6 +96,22 @@ std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
 bool stoyOn = false;
+std::vector<std::vector<std::uint8_t>> stoyTiles; // B,G,R,255 static, 256 x 256
+unsigned stoyFrame = 0;
+
+// The wall: WonderWall's own surface at the bottom of the z-order, under
+// every app. Empty cells show logo.png (next to the profile), clock cells
+// the built-in clock.
+struct WallUi {
+    HWND window = nullptr;
+    ww::image::Rgba logo;
+    std::map<std::pair<int, int>, ww::image::Rgba> scaled; // cell size -> composited logo
+    std::time_t shown = 0;
+};
+WallUi wall;
+
+ww::LogFile logFile; // --log FILE
+std::string narrow(const std::wstring &wide);
 HANDLE completionPort = nullptr;
 std::wstring statusPath;
 RECT area{};               // work area of the primary monitor
@@ -95,6 +125,7 @@ void log(const wchar_t *fmt, ...)
     va_end(args);
     std::fwprintf(stderr, L"[wonderwall] %ls\n", buffer);
     std::fflush(stderr);
+    logFile.write(narrow(buffer));
 }
 
 RECT cellRect(const Cell &cell)
@@ -248,7 +279,9 @@ void setStoy(bool on)
         const RECT m = info.rcMonitor;
         SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetTimer(controlWindow, kTimerStoy, 66, nullptr); // about 15 frames of static a second
     } else {
+        KillTimer(controlWindow, kTimerStoy);
         ShowWindow(stoyWindow, SW_HIDE);
     }
     log(L"STOY %ls", on ? L"on" : L"off");
@@ -257,7 +290,7 @@ void setStoy(bool on)
 // Decide what a newly shown or moved top-level window is.
 void handleWindow(HWND hwnd)
 {
-    if (hwnd == stoyWindow || hwnd == controlWindow || !isCandidateTopLevel(hwnd))
+    if (hwnd == stoyWindow || hwnd == controlWindow || hwnd == wall.window || !isCandidateTopLevel(hwnd))
         return;
     const int index = cellOfWindow(hwnd);
     if (index < 0)
@@ -355,6 +388,17 @@ constexpr ULONG_PTR jobKey(int index, unsigned generation)
     return (static_cast<ULONG_PTR>(generation) << 16) | static_cast<ULONG_PTR>(index & 0xFFFF);
 }
 
+bool stopClock(Cell &cell)
+{
+    if (!cell.clock)
+        return false;
+    cell.clock = false;
+    cell.clockStopped = true;
+    if (wall.window)
+        InvalidateRect(wall.window, nullptr, FALSE);
+    return true;
+}
+
 class Win32Backend final : public ww::ProcessBackend
 {
 public:
@@ -364,6 +408,14 @@ public:
         Cell *cell = findCell(cellId, &index);
         if (!cell)
             return false;
+        if (ww::ui::isClockCommand(argv)) { // drawn on the wall, no process
+            cell->clock = true;
+            cell->clockStopped = false;
+            if (wall.window)
+                InvalidateRect(wall.window, nullptr, FALSE);
+            log(L"cell %d: showing the clock", cellId);
+            return true;
+        }
         if (cell->job)
             CloseHandle(cell->job);
         ++cell->generation;
@@ -407,7 +459,9 @@ public:
     void requestStop(int cellId) override
     {
         int index = 0;
-        if (findCell(cellId, &index)) {
+        if (Cell *cell = findCell(cellId, &index)) {
+            if (stopClock(*cell))
+                return;
             EnumWindows(closeJobWindows, index); // polite: WM_CLOSE to its windows
             log(L"cell %d: stopping", cellId);
         }
@@ -415,6 +469,8 @@ public:
 
     void forceStop(int cellId) override
     {
+        if (Cell *cell = findCell(cellId); cell && stopClock(*cell))
+            return;
         if (Cell *cell = findCell(cellId); cell && cell->job) {
             TerminateJobObject(cell->job, 1);
             log(L"cell %d: forced termination", cellId);
@@ -588,6 +644,16 @@ int watchTicks = 0;
 void onTick()
 {
     readInbox();
+    for (auto &cell : cells) {
+        if (cell.clockStopped) {
+            cell.clockStopped = false;
+            log(L"cell %d: clock stopped", cell.id);
+            supervisor->onExited(cell.id, ww::Clock::now());
+        }
+    }
+    if (wall.window && std::time(nullptr) != wall.shown &&
+        std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; }))
+        InvalidateRect(wall.window, nullptr, FALSE); // the clock shows seconds
     if (++watchTicks >= 4) { // once a second
         watchTicks = 0;
         ww::NativeFileSystem fs;
@@ -702,26 +768,9 @@ void sendToAdmin(const ww::ui::InputEvent &input)
     writeStatus();
 }
 
-void paintAdmin(HDC target)
+// Paints a core DisplayList with GDI.
+void paintList(HDC dc, const ww::ui::DisplayList &list)
 {
-    const RECT &m = admin.monitor;
-    const int w = m.right - m.left, h = m.bottom - m.top;
-    // Double buffering: draw into a memory bitmap, then copy once.
-    HDC dc = CreateCompatibleDC(target);
-    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
-    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-    HGDIOBJ oldFont = SelectObject(dc, admin.font);
-    SetBkMode(dc, TRANSPARENT);
-    ww::ui::DisplayList list;
-    admin.view->render(&list, [](int id) {
-        const ww::CellStatus *status = supervisor->find(id);
-        if (!status)
-            return std::string();
-        std::string text = ww::stateName(status->state);
-        if (status->state != ww::CellState::Running && !status->lastError.empty())
-            text += ": " + status->lastError;
-        return text;
-    });
     for (const auto &cmd : list.commands()) {
         const COLORREF color = RGB(cmd.color.r, cmd.color.g, cmd.color.b);
         const RECT r{cmd.rect.x, cmd.rect.y, cmd.rect.x + cmd.rect.width, cmd.rect.y + cmd.rect.height};
@@ -750,6 +799,29 @@ void paintAdmin(HDC target)
         }
         }
     }
+}
+
+void paintAdmin(HDC target)
+{
+    const RECT &m = admin.monitor;
+    const int w = m.right - m.left, h = m.bottom - m.top;
+    // Double buffering: draw into a memory bitmap, then copy once.
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HGDIOBJ oldFont = SelectObject(dc, admin.font);
+    SetBkMode(dc, TRANSPARENT);
+    ww::ui::DisplayList list;
+    admin.view->render(&list, [](int id) {
+        const ww::CellStatus *status = supervisor->find(id);
+        if (!status)
+            return std::string();
+        std::string text = ww::stateName(status->state);
+        if (status->state != ww::CellState::Running && !status->lastError.empty())
+            text += ": " + status->lastError;
+        return text;
+    });
+    paintList(dc, list);
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, oldFont);
     SelectObject(dc, oldBitmap);
@@ -868,7 +940,12 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case WM_TIMER:
-        onTick();
+        if (wparam == kTimerStoy) {
+            if (stoyOn)
+                InvalidateRect(stoyWindow, nullptr, FALSE); // next frame of static
+        } else {
+            onTick();
+        }
         return 0;
     case kMsgJob:
         onJobMessage(static_cast<DWORD>(wparam), static_cast<ULONG_PTR>(lparam));
@@ -878,11 +955,162 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
 }
 
+// A top-down 32-bit DIB description for B,G,R,X pixels.
+BITMAPINFO dibInfo(int w, int h)
+{
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h; // negative: rows top to bottom
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    return info;
+}
+
+void paintStoy(HDC target, int w, int h)
+{
+    if (stoyTiles.empty())
+        return;
+    const auto &tile = stoyTiles[stoyFrame++ % stoyTiles.size()];
+    const BITMAPINFO info = dibInfo(256, 256);
+    const int dx = -static_cast<int>(GetTickCount64() * 7919 % 256), dy = -static_cast<int>(GetTickCount64() * 104729 % 256);
+    for (int y = dy; y < h; y += 256)
+        for (int x = dx; x < w; x += 256)
+            SetDIBitsToDevice(target, x, y, 256, 256, 0, 0, 0, 256, tile.data(), &info, DIB_RGB_COLORS);
+}
+
 LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
-    if (msg == WM_MOUSEACTIVATE)
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
+    case WM_ERASEBKGND:
+        return 1; // the static covers everything
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT r{};
+        GetClientRect(hwnd, &r);
+        paintStoy(dc, r.right, r.bottom);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+std::wstring logoPathFor(const std::wstring &profilePath)
+{
+    return (std::filesystem::path(profilePath).parent_path() / L"logo.png").wstring();
+}
+
+void loadLogo(const std::wstring &path)
+{
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    if (!in)
+        return; // no logo: empty cells stay plain
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!ww::image::decodePng(data, &wall.logo, &error)) {
+        log(L"logo %ls: %ls", path.c_str(), widen(error).c_str());
+        wall.logo = {};
+        return;
+    }
+    log(L"logo %ls: %dx%d", path.c_str(), wall.logo.width, wall.logo.height);
+}
+
+void paintWall(HDC target)
+{
+    const int w = area.right - area.left, h = area.bottom - area.top;
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HGDIOBJ oldFont = SelectObject(dc, admin.font);
+    SetBkMode(dc, TRANSPARENT);
+    const std::time_t now = std::time(nullptr);
+    wall.shown = now;
+    const ww::Rect screen{0, 0, w, h}; // window coordinates: the wall covers the work area
+    ww::ui::DisplayList list;
+    list.fill(screen, ww::ui::colors::background);
+    const auto rects = profile.layout.cellRects(screen);
+    const auto &layoutCells = profile.layout.cells();
+    std::vector<ww::Rect> logoCells;
+    for (size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->clock)
+            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+                                ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (!profile.appForCell(layoutCells[i].id))
+            logoCells.push_back(rects[i]);
+    }
+    paintList(dc, list);
+    if (wall.logo.width > 0) {
+        for (const ww::Rect &r : logoCells) {
+            const auto key = std::make_pair(r.width, r.height);
+            auto it = wall.scaled.find(key);
+            if (it == wall.scaled.end()) {
+                ww::image::Rgba small = ww::image::scaleToFit(wall.logo, r.width * 6 / 10, r.height * 6 / 10);
+                small.pixels = ww::image::toBgra(small, ww::ui::colors::background);
+                it = wall.scaled.emplace(key, std::move(small)).first;
+            }
+            const ww::image::Rgba &img = it->second;
+            if (img.width <= 0)
+                continue;
+            const BITMAPINFO info = dibInfo(img.width, img.height);
+            SetDIBitsToDevice(dc, r.x + (r.width - img.width) / 2, r.y + (r.height - img.height) / 2,
+                              static_cast<DWORD>(img.width), static_cast<DWORD>(img.height), 0, 0, 0,
+                              static_cast<UINT>(img.height), img.pixels.data(), &info, DIB_RGB_COLORS);
+        }
+    }
+    BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
+// As the shell there is nothing under the wall. With Explorer running (a
+// development machine, the CI desktop) the wall sits just above the desktop
+// window, so it is still seen.
+HWND wallInsertAfter()
+{
+    const HWND desktop = FindWindowW(L"Progman", nullptr);
+    if (!desktop)
+        return HWND_BOTTOM;
+    const HWND above = GetWindow(desktop, GW_HWNDPREV);
+    return above ? above : HWND_TOP;
+}
+
+LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_WINDOWPOSCHANGING: { // always under every app
+        auto *pos = reinterpret_cast<WINDOWPOS *>(lparam);
+        if (!(pos->flags & SWP_NOZORDER)) {
+            const HWND after = wallInsertAfter();
+            if (after == hwnd)
+                pos->flags |= SWP_NOZORDER; // already in place
+            else
+                pos->hwndInsertAfter = after;
+        }
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        paintWall(dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
 }
 
 int sendCommand(const wchar_t *command, const wchar_t *profile)
@@ -923,7 +1151,7 @@ int sendCommand(const wchar_t *command, const wchar_t *profile)
 void usage()
 {
     std::fwprintf(stderr,
-                  L"usage: wonderwall --profile FILE.json [--settings FILE.json] [--status FILE]\n"
+                  L"usage: wonderwall --profile FILE.json [--settings FILE.json] [--status FILE] [--log FILE]\n"
                   L"Settings default to settings.json next to the profile.\n"
                   L"       wonderwall [--profile FILE.json] --send \"stop 2\"\n"
                   L"       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
@@ -959,6 +1187,10 @@ int wmain(int argc, wchar_t **argv)
             settingsPath = argv[++i];
         } else if (arg == L"--status" && i + 1 < argc) {
             statusPath = argv[++i];
+        } else if (arg == L"--log" && i + 1 < argc) {
+            std::string error;
+            if (!logFile.open(std::filesystem::path(argv[++i]), 1u << 20, &error))
+                std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
         } else {
             usage();
             return 2;
@@ -991,7 +1223,8 @@ int wmain(int argc, wchar_t **argv)
     {
         ww::NativeFileSystem fs;
         fileWatch.setPaths({narrow(profilePath),
-                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath)});
+                            narrow(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath),
+                            narrow(logoPathFor(profilePath))}); // a new logo.png is picked up too
         fileWatch.reset(fs);
         DeleteFileW(inboxPath(profilePath).c_str()); // stale commands from before this start
     }
@@ -1014,14 +1247,30 @@ int wmain(int argc, wchar_t **argv)
     WNDCLASSW stoyClass{};
     stoyClass.lpfnWndProc = stoyProc;
     stoyClass.hInstance = instance;
-    stoyClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    stoyClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(GRAY_BRUSH));
     stoyClass.lpszClassName = kStoyClass;
     RegisterClassW(&stoyClass);
     stoyWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStoyClass,
                                  L"WonderWall STOY", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                                  instance, nullptr);
 
+    for (std::uint32_t seed = 1; seed <= 6; ++seed)
+        stoyTiles.push_back(ww::image::noiseTile(256, seed * 2654435761u, 2));
+
     initAdmin(instance);
+
+    WNDCLASSW wallClass{};
+    wallClass.lpfnWndProc = wallProc;
+    wallClass.hInstance = instance;
+    wallClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wallClass.lpszClassName = kWallClass;
+    RegisterClassW(&wallClass);
+    loadLogo(logoPathFor(profilePath));
+    wall.window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWallClass, L"WonderWall wall", WS_POPUP,
+                                  area.left, area.top, area.right - area.left, area.bottom - area.top, nullptr,
+                                  nullptr, instance, nullptr);
+    SetWindowPos(wall.window, wallInsertAfter(), area.left, area.top, area.right - area.left, area.bottom - area.top,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
     if (!RegisterHotKey(controlWindow, kHotkeyF10, MOD_NOREPEAT, VK_F10))
         log(L"warning: F10 hotkey is already taken (%lu)", GetLastError());

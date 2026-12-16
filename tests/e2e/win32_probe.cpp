@@ -10,7 +10,9 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace {
 struct Search { const wchar_t *needle; HWND found; int count; };
@@ -51,11 +53,81 @@ BOOL CALLBACK firstVisible(HWND hwnd, LPARAM lparam)
 }
 }
 
+// The screen's pixels in [l,t,r,b) as 0x00RRGGBB.
+std::vector<unsigned> grab(int l, int t, int r, int b)
+{
+    const int w = r - l, h = b - t;
+    std::vector<unsigned> out;
+    if (w <= 0 || h <= 0)
+        return out;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    BitBlt(dc, 0, 0, w, h, screen, l, t, SRCCOPY);
+    GdiFlush();
+    const auto *p = static_cast<const unsigned *>(bits);
+    out.assign(p, p + static_cast<size_t>(w) * static_cast<size_t>(h));
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    for (auto &v : out)
+        v &= 0xFFFFFF;
+    return out;
+}
+
+int pixelProbe(int argc, wchar_t **argv)
+{
+    const std::wstring cmd = argv[1];
+    if (cmd == L"noise" && argc == 6) { // changing static: many grey levels, different 150 ms later
+        const auto a = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
+        Sleep(150);
+        const auto b = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
+        if (a.empty() || a.size() != b.size())
+            return 2;
+        bool seen[256] = {};
+        int distinct = 0, changed = 0, samples = 0;
+        for (size_t i = 0; i < a.size(); i += 97) {
+            const unsigned level = a[i] & 0xFF;
+            if (!seen[level]) {
+                seen[level] = true;
+                ++distinct;
+            }
+            changed += a[i] != b[i] ? 1 : 0;
+            ++samples;
+        }
+        std::wprintf(L"distinct=%d changed=%d/%d\n", distinct, changed, samples);
+        return distinct > 32 && changed * 2 > samples ? 0 : 1;
+    }
+    if ((cmd == L"near" || cmd == L"far") && argc == 10) { // pixels within / beyond TOL of R,G,B
+        const auto px = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
+        const int R = _wtoi(argv[6]), G = _wtoi(argv[7]), B = _wtoi(argv[8]), tol = _wtoi(argv[9]);
+        long long near = 0;
+        for (unsigned v : px) {
+            const int r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+            near += std::abs(r - R) + std::abs(g - G) + std::abs(b - B) <= tol ? 1 : 0;
+        }
+        std::wprintf(L"%lld\n", cmd == L"near" ? near : static_cast<long long>(px.size()) - near);
+        return 0;
+    }
+    return -1;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc < 2)
         return 2;
+    if (const int result = pixelProbe(argc, argv); result >= 0)
+        return result;
     const std::wstring cmd = argv[1];
     if (cmd == L"workarea") {
         RECT r{};

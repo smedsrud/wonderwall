@@ -4,7 +4,9 @@
 // in grid cells, using nothing but libc and libX11.
 //
 // Current scope: layout and apps from a WonderWall profile (JSON),
-// process-group start/stop/restart, F10 recovery hotkey, STOY privacy mask,
+// process-group start/stop/restart, F10 recovery hotkey, STOY privacy mask
+// (animated TV static), the wall under the apps (logo.png in empty cells,
+// the built-in clock), --log FILE,
 // transient/dialog handling, fullscreen-request containment, click-to-focus,
 // and a line-based control FIFO used by tests and a future Admin View.
 //
@@ -12,9 +14,12 @@
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
+#include "core/image/image.h"
+#include "core/log/log_file.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/clock.h"
 #include "platform/fs/native_file_system.h"
 
 #include <X11/Xatom.h>
@@ -34,12 +39,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <ctime>
 #include <cstdarg>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -68,6 +75,8 @@ struct Cell {
     int id = 0;                    // layout cell id from the profile
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
+    bool clock = false;            // the built-in clock is shown (no process)
+    bool clockStopped = false;     // reported as an exit on the next reap
 };
 
 struct Client {
@@ -101,6 +110,28 @@ struct AdminUi {
 };
 AdminUi admin;
 
+// The wall: WonderWall's own surface under every app window. Empty cells
+// show logo.png (next to the profile), clock cells the built-in clock.
+struct WallUi {
+    Window window = None;
+    Pixmap buffer = None;
+    GC gc = nullptr;
+    bool dirty = true;
+    std::time_t shown = 0;          // the second the clock last showed
+    ww::image::Rgba logo;           // decoded logo.png, empty if none
+    std::map<std::pair<int, int>, std::pair<Pixmap, std::pair<int, int>>> scaled; // cell size -> logo pixmap, size
+};
+WallUi wall;
+
+// STOY: a few tiles of static, shown in turn at random offsets.
+std::vector<Pixmap> stoyTiles;
+GC stoyGc = nullptr;
+unsigned stoyFrame = 0;
+
+ww::LogFile logFile; // --log FILE
+
+void drawWall();
+
 // Every process descended from a cell, keyed by pid. The start time guards
 // against PID reuse. Orphans re-parent to us (child subreaper), so this map
 // is what still ties them to their cell after their parent is gone.
@@ -112,12 +143,13 @@ Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen;
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log(const char *fmt, ...)
 {
+    char text[2048];
     va_list args;
     va_start(args, fmt);
-    std::fprintf(stderr, "[wonderwall] ");
-    std::vfprintf(stderr, fmt, args);
-    std::fprintf(stderr, "\n");
+    std::vsnprintf(text, sizeof text, fmt, args);
     va_end(args);
+    std::fprintf(stderr, "[wonderwall] %s\n", text);
+    logFile.write(text);
 }
 
 std::string quoteFree(std::string text)
@@ -325,6 +357,15 @@ void applyGeometry(const Client &client)
     sendConfigureNotify(client.window, r);
 }
 
+void drawStoy()
+{
+    if (!stoyOn || stoyTiles.empty() || !stoyGc)
+        return;
+    XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
+    XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
+    XFillRectangle(dpy, stoyMask, stoyGc, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH));
+}
+
 void raiseStoy()
 {
     if (stoyOn)
@@ -348,6 +389,7 @@ void setStoy(bool on)
         }
         XGrabPointer(dpy, stoyMask, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
                      GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+        drawStoy();
     } else {
         XUngrabKeyboard(dpy, CurrentTime);
         XUngrabPointer(dpy, CurrentTime);
@@ -432,6 +474,8 @@ int indexOf(const Cell &cell)
     return static_cast<int>(&cell - cells.data());
 }
 
+bool stopClock(Cell &cell);
+
 class X11Backend final : public ww::ProcessBackend
 {
 public:
@@ -440,6 +484,13 @@ public:
         Cell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
+        if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
+            cell->clock = true;
+            cell->clockStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the clock", cellId);
+            return true;
+        }
         // The child reports a failed exec through this pipe; a successful exec
         // closes it (O_CLOEXEC), so the parent reads 0 bytes.
         int report[2];
@@ -490,6 +541,8 @@ public:
     void requestStop(int cellId) override
     {
         if (Cell *cell = findCell(cellId)) {
+            if (stopClock(*cell))
+                return;
             scanProcesses();
             signalCellTree(indexOf(*cell), SIGTERM);
             log("cell %d: stopping process tree of %d", cellId, cell->pid);
@@ -499,6 +552,8 @@ public:
     void forceStop(int cellId) override
     {
         if (Cell *cell = findCell(cellId)) {
+            if (stopClock(*cell))
+                return;
             scanProcesses();
             signalCellTree(indexOf(*cell), SIGKILL);
             log("cell %d: forced kill", cellId);
@@ -509,8 +564,25 @@ public:
 X11Backend backend;
 std::unique_ptr<ww::Supervisor> supervisor;
 
+bool stopClock(Cell &cell)
+{
+    if (!cell.clock)
+        return false;
+    cell.clock = false;
+    cell.clockStopped = true;
+    wall.dirty = true;
+    return true;
+}
+
 void reapChildren()
 {
+    for (auto &cell : cells) {
+        if (cell.clockStopped) {
+            cell.clockStopped = false;
+            log("cell %d: clock stopped", cell.id);
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
     int status = 0;
     pid_t pid;
     // As child subreaper we also reap orphaned grandchildren here.
@@ -536,7 +608,13 @@ ww::ChangeWatch fileWatch;
 void runTimers()
 {
     const auto now = Clock::now();
-    static Clock::time_point nextScan{}, nextWatch{};
+    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{};
+    if (stoyOn && now >= nextStoy) { // about 15 frames a second
+        drawStoy();
+        nextStoy = now + std::chrono::milliseconds(66);
+    }
+    if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
+        drawWall();
     if (now >= nextScan) {
         scanProcesses();
         nextScan = now + std::chrono::milliseconds(250);
@@ -742,6 +820,46 @@ std::vector<char32_t> decodeUtf8(const std::string &text)
     return out;
 }
 
+// Paints a core DisplayList into a drawable with core X calls.
+void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
+{
+    for (const auto &cmd : list.commands()) {
+        XSetForeground(dpy, gc, pixelFor(cmd.color));
+        const auto &r = cmd.rect;
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill:
+            XFillRectangle(dpy, target, gc, r.x, r.y, static_cast<unsigned>(std::max(0, r.width)),
+                           static_cast<unsigned>(std::max(0, r.height)));
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            for (int i = 0; i < cmd.thickness && r.width - 2 * i > 1 && r.height - 2 * i > 1; ++i)
+                XDrawRectangle(dpy, target, gc, r.x + i, r.y + i,
+                               static_cast<unsigned>(r.width - 1 - 2 * i),
+                               static_cast<unsigned>(r.height - 1 - 2 * i));
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            const auto codePoints = decodeUtf8(cmd.text);
+            if (admin.unicodeFont) {
+                std::vector<XChar2b> text;
+                for (char32_t cp : codePoints) {
+                    const auto c = cp > 0xFFFF ? char32_t('?') : cp;
+                    text.push_back({static_cast<unsigned char>(c >> 8), static_cast<unsigned char>(c & 0xFF)});
+                }
+                XDrawString16(dpy, target, gc, r.x, r.y + admin.ascent + 1, text.data(),
+                              static_cast<int>(text.size()));
+            } else {
+                std::string latin1;
+                for (char32_t cp : codePoints)
+                    latin1.push_back(cp < 0x100 ? static_cast<char>(cp) : '?'); // æøå are Latin-1
+                XDrawString(dpy, target, gc, r.x, r.y + admin.ascent + 1, latin1.data(),
+                            static_cast<int>(latin1.size()));
+            }
+            break;
+        }
+        }
+    }
+}
+
 void drawAdmin()
 {
     if (!admin.open || !admin.view)
@@ -756,43 +874,155 @@ void drawAdmin()
             text += ": " + status->lastError;
         return text;
     });
-    for (const auto &cmd : list.commands()) {
-        XSetForeground(dpy, admin.gc, pixelFor(cmd.color));
-        const auto &r = cmd.rect;
-        switch (cmd.kind) {
-        case ww::ui::DrawCommand::Kind::Fill:
-            XFillRectangle(dpy, admin.buffer, admin.gc, r.x, r.y, static_cast<unsigned>(std::max(0, r.width)),
-                           static_cast<unsigned>(std::max(0, r.height)));
-            break;
-        case ww::ui::DrawCommand::Kind::Frame:
-            for (int i = 0; i < cmd.thickness && r.width - 2 * i > 1 && r.height - 2 * i > 1; ++i)
-                XDrawRectangle(dpy, admin.buffer, admin.gc, r.x + i, r.y + i,
-                               static_cast<unsigned>(r.width - 1 - 2 * i),
-                               static_cast<unsigned>(r.height - 1 - 2 * i));
-            break;
-        case ww::ui::DrawCommand::Kind::Text: {
-            const auto codePoints = decodeUtf8(cmd.text);
-            if (admin.unicodeFont) {
-                std::vector<XChar2b> text;
-                for (char32_t cp : codePoints) {
-                    const auto c = cp > 0xFFFF ? char32_t('?') : cp;
-                    text.push_back({static_cast<unsigned char>(c >> 8), static_cast<unsigned char>(c & 0xFF)});
-                }
-                XDrawString16(dpy, admin.buffer, admin.gc, r.x, r.y + admin.ascent + 1, text.data(),
-                              static_cast<int>(text.size()));
-            } else {
-                std::string latin1;
-                for (char32_t cp : codePoints)
-                    latin1.push_back(cp < 0x100 ? static_cast<char>(cp) : '?'); // æøå are Latin-1
-                XDrawString(dpy, admin.buffer, admin.gc, r.x, r.y + admin.ascent + 1, latin1.data(),
-                            static_cast<int>(latin1.size()));
-            }
-            break;
-        }
-        }
-    }
+    paintList(list, admin.buffer, admin.gc);
     XCopyArea(dpy, admin.buffer, admin.window, admin.gc, 0, 0, static_cast<unsigned>(screenW),
               static_cast<unsigned>(screenH), 0, 0);
+}
+
+// A B,G,R,255 image as a pixmap. TrueColor 24/32-bit screens (every
+// current one) take it in one XPutImage; anything else is drawn in runs.
+Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc)
+{
+    const int screen = DefaultScreen(dpy);
+    Visual *visual = DefaultVisual(dpy, screen);
+    const int depth = DefaultDepth(dpy, screen);
+    const Pixmap pixmap = XCreatePixmap(dpy, root, static_cast<unsigned>(w), static_cast<unsigned>(h),
+                                        static_cast<unsigned>(depth));
+    if (visual->c_class == TrueColor && depth >= 24 && visual->red_mask == 0xff0000 &&
+        visual->green_mask == 0xff00 && visual->blue_mask == 0xff) {
+        auto *data = static_cast<char *>(std::malloc(bgra.size()));
+        if (data) {
+            std::memcpy(data, bgra.data(), bgra.size());
+            XImage *image = XCreateImage(dpy, visual, static_cast<unsigned>(depth), ZPixmap, 0, data,
+                                         static_cast<unsigned>(w), static_cast<unsigned>(h), 32, w * 4);
+            if (image && image->bits_per_pixel == 32) {
+                image->byte_order = LSBFirst; // our bytes are B,G,R,X; Xlib swaps for the server
+                XPutImage(dpy, pixmap, gc, image, 0, 0, 0, 0, static_cast<unsigned>(w), static_cast<unsigned>(h));
+                XDestroyImage(image); // frees data
+                return pixmap;
+            }
+            if (image)
+                XDestroyImage(image);
+            else
+                std::free(data);
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        int x = 0;
+        while (x < w) {
+            const std::uint8_t *p = bgra.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4;
+            int run = 1;
+            while (x + run < w && std::memcmp(p, p + run * 4, 3) == 0)
+                ++run;
+            XSetForeground(dpy, gc, pixelFor({p[2], p[1], p[0]}));
+            XFillRectangle(dpy, pixmap, gc, x, y, static_cast<unsigned>(run), 1);
+            x += run;
+        }
+    }
+    return pixmap;
+}
+
+std::string logoPathFor(const std::string &profilePath)
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+}
+
+void loadLogo(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return; // no logo: empty cells say so in text
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!ww::image::decodePng(data, &wall.logo, &error)) {
+        log("logo %s: %s", path.c_str(), error.c_str());
+        wall.logo = {};
+        return;
+    }
+    log("logo %s: %dx%d", path.c_str(), wall.logo.width, wall.logo.height);
+}
+
+void initWall(const std::string &profilePath)
+{
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    attrs.background_pixel = pixelFor(ww::ui::colors::background);
+    attrs.event_mask = ExposureMask;
+    wall.window = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
+                                CopyFromParent, InputOutput, CopyFromParent,
+                                CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+    XStoreName(dpy, wall.window, "WonderWall wall");
+    wall.buffer = XCreatePixmap(dpy, wall.window, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH),
+                                static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))));
+    wall.gc = XCreateGC(dpy, wall.window, 0, nullptr);
+    if (admin.font)
+        XSetFont(dpy, wall.gc, admin.font->fid);
+    loadLogo(logoPathFor(profilePath));
+    XMapWindow(dpy, wall.window);
+    XLowerWindow(dpy, wall.window);
+    wall.dirty = true;
+}
+
+void drawWall()
+{
+    if (wall.window == None)
+        return;
+    wall.dirty = false;
+    const std::time_t now = std::time(nullptr);
+    wall.shown = now;
+    const ww::Rect screen{0, 0, screenW, screenH};
+    ww::ui::DisplayList list;
+    list.fill(screen, ww::ui::colors::background);
+    const auto rects = profile.layout.cellRects(screen);
+    const auto &layoutCells = profile.layout.cells();
+    std::vector<ww::Rect> logoCells;
+    for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->clock)
+            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+                                ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (!profile.appForCell(layoutCells[i].id))
+            logoCells.push_back(rects[i]);
+    }
+    paintList(list, wall.buffer, wall.gc);
+    if (wall.logo.width > 0) {
+        for (const ww::Rect &r : logoCells) {
+            const auto key = std::make_pair(r.width, r.height);
+            auto it = wall.scaled.find(key);
+            if (it == wall.scaled.end()) {
+                const ww::image::Rgba small = ww::image::scaleToFit(wall.logo, r.width * 6 / 10, r.height * 6 / 10);
+                Pixmap pm = None;
+                if (small.width > 0)
+                    pm = pixmapFromBgra(ww::image::toBgra(small, ww::ui::colors::background), small.width, small.height,
+                                        wall.gc);
+                it = wall.scaled.emplace(key, std::make_pair(pm, std::make_pair(small.width, small.height))).first;
+            }
+            const auto &[pm, size] = it->second;
+            if (pm != None)
+                XCopyArea(dpy, pm, wall.buffer, wall.gc, 0, 0, static_cast<unsigned>(size.first),
+                          static_cast<unsigned>(size.second), r.x + (r.width - size.first) / 2,
+                          r.y + (r.height - size.second) / 2);
+        }
+    }
+    XCopyArea(dpy, wall.buffer, wall.window, wall.gc, 0, 0, static_cast<unsigned>(screenW),
+              static_cast<unsigned>(screenH), 0, 0);
+}
+
+void initStoy()
+{
+    XSetWindowAttributes maskAttrs{};
+    maskAttrs.override_redirect = True;
+    maskAttrs.background_pixel = pixelFor({128, 128, 128});
+    maskAttrs.event_mask = ExposureMask;
+    stoyMask = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
+                             CopyFromParent, InputOutput, CopyFromParent,
+                             CWOverrideRedirect | CWBackPixel | CWEventMask, &maskAttrs);
+    XStoreName(dpy, stoyMask, "WonderWall STOY");
+    stoyGc = XCreateGC(dpy, stoyMask, 0, nullptr);
+    for (std::uint32_t seed = 1; seed <= 6; ++seed)
+        stoyTiles.push_back(pixmapFromBgra(ww::image::noiseTile(256, seed * 2654435761u, 2), 256, 256, stoyGc));
+    XSetFillStyle(dpy, stoyGc, FillTiled);
 }
 
 void openAdmin(const char *why)
@@ -941,7 +1171,15 @@ void handleEvent(XEvent &event)
         if (stoyOn && event.xconfigure.window != stoyMask && event.xconfigure.event == root)
             raiseStoy();
         break;
+    case Expose:
+        if (event.xexpose.count == 0 && event.xexpose.window == wall.window)
+            drawWall();
+        else if (event.xexpose.count == 0 && event.xexpose.window == stoyMask)
+            drawStoy();
+        break;
     case MapNotify:
+        if (event.xmap.window != wall.window)
+            XLowerWindow(dpy, wall.window); // the wall stays under every app
         raiseStoy();
         if (admin.open)
             XRaiseWindow(dpy, admin.window); // Admin View stays on top of new windows
@@ -984,7 +1222,8 @@ void handleEvent(XEvent &event)
 
 void usage()
 {
-    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n"
+    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
+                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle, quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }
@@ -1051,6 +1290,10 @@ int main(int argc, char **argv)
             settingsPath = argv[++i];
         } else if (arg == "--control" && i + 1 < argc) {
             controlPath = argv[++i];
+        } else if (arg == "--log" && i + 1 < argc) {
+            std::string error;
+            if (!logFile.open(argv[++i], 1u << 20, &error))
+                std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
         } else {
             usage();
             return 2;
@@ -1080,7 +1323,8 @@ int main(int argc, char **argv)
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
     {
         ww::NativeFileSystem fs;
-        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath});
+        fileWatch.setPaths({profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath,
+                            logoPathFor(profilePath)}); // a new logo.png is picked up too
         fileWatch.reset(fs);
     }
 
@@ -1107,15 +1351,12 @@ int main(int argc, char **argv)
     aNetWmState = XInternAtom(dpy, "_NET_WM_STATE", False);
     aNetWmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
 
-    XSetWindowAttributes maskAttrs{};
-    maskAttrs.override_redirect = True;
-    maskAttrs.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
-    stoyMask = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW),
-                             static_cast<unsigned>(screenH), 0, CopyFromParent, InputOutput,
-                             CopyFromParent, CWOverrideRedirect | CWBackPixel, &maskAttrs);
-    XStoreName(dpy, stoyMask, "WonderWall STOY");
+    // A kiosk screen never blanks by itself (STOY is the privacy screen).
+    XSetScreenSaver(dpy, 0, 0, DontPreferBlanking, DefaultExposures);
 
     initAdmin();
+    initWall(profilePath);
+    initStoy();
     grabKey(XK_F10);
     grabKey(XK_F9);
 
@@ -1173,7 +1414,7 @@ int main(int argc, char **argv)
             FD_SET(controlFd, &fds);
             maxFd = std::max(maxFd, controlFd);
         }
-        timeval timeout{0, 250000}; // timers: forced kill, restart backoff
+        timeval timeout{0, stoyOn ? 66000 : 250000}; // timers: forced kill, restart backoff, STOY frames
         if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
             errno != EINTR)
             break;
