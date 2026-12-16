@@ -45,6 +45,13 @@
         "--no-default-browser-check",
         "--app=https://e24.no"
       ]
+    },
+    {
+      "id": "calendar",
+      "name": "Kalender",
+      "command": [
+        "/System/Applications/Calendar.app"
+      ]
     }
   ]
 }

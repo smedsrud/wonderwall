@@ -127,6 +127,40 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Real browsers (Chrome, Firefox) in Xvfb
         run: tests/e2e/x11_browsers.sh build/wonderwall
+      # Saved only when every test above passed: download it from the run.
+      - name: Keep the Linux build (x86_64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-x86_64
+          path: build/wonderwall
+          if-no-files-found: error
+          retention-days: 30
+
+  # Linux on ARM64: for an Ubuntu VM on an Apple-silicon Mac (UTM).
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Keep the Linux build (ARM64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-arm64
+          path: build/wonderwall
+          if-no-files-found: error
+          retention-days: 30
 
   e2e-win32:
     # WonderWall for Windows uses only Win32; tested on the runner's desktop
@@ -150,3 +184,10 @@ jobs:
       - name: Real browsers (Edge, Chrome) on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      - name: Keep the Windows build (x64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-windows-x64
+          path: build/Release/wonderwall.exe
+          if-no-files-found: error
+          retention-days: 30
