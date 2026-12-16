@@ -10,7 +10,9 @@
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/rss.h"
 #include "core/ui/clock.h"
+#include "core/ui/ticker.h"
 
 #include <chrono>
 #include <clocale>
@@ -1213,6 +1215,165 @@ void testClock()
     require(!tiny.commands().empty(), "clock: a tiny cell still gets its background, without crashing");
 }
 
+ww::ui::FontMetrics testMeasure(int size)
+{
+    return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
+}
+
+void testFeedParsing()
+{
+    feed::Feed f;
+    std::string error;
+    const std::string rss = R"(<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel><title>NRK &#8211; Toppsaker</title><image><title>logo</title></image>
+<item><media:title>not this</media:title><title><![CDATA[Fjellet & fjorden]]></title>
+  <description>&lt;p&gt;Sol i &lt;b&gt;Bergen&lt;/b&gt;   i dag&lt;/p&gt;</description>
+  <pubDate>Wed, 16 Dec 2026 18:05:00 +0100</pubDate></item>
+<item><title>Bl&#xE5;b&#230;r &amp; tyttebær</title><content:encoded><![CDATA[<p>Full <i>tekst</i></p>]]></content:encoded></item>
+<item/>
+<item><title></title></item>
+</channel></rss>)";
+    require(feed::parse(rss, &f, &error), "feed: RSS parses");
+    require(f.title == "NRK \xE2\x80\x93 Toppsaker", "feed: the channel title, numeric entity decoded");
+    require(f.items.size() == 2, "feed: empty items are skipped");
+    require(f.items[0].title == "Fjellet & fjorden", "feed: CDATA title, media:title is not the title");
+    require(f.items[0].summary == "Sol i Bergen i dag", "feed: escaped HTML in the summary is removed");
+    require(f.items[0].date == "Wed, 16 Dec 2026 18:05:00 +0100" && f.items[0].source == f.title, "feed: date and source");
+    require(f.items[1].title == "Bl\xC3\xA5" "b\xC3\xA6r & tyttebær", "feed: hex and decimal entities become UTF-8");
+    require(f.items[1].summary == "Full tekst", "feed: content:encoded when there is no description");
+
+    const std::string atom = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title type="text">Yr</title>
+<entry><title>Kaldt</title><summary>Minus ti</summary><updated>2026-12-16T07:30:00Z</updated></entry>
+<entry><atom:title>Snø</atom:title><content type="html">&lt;b&gt;Mye&lt;/b&gt; snø</content></entry></feed>)";
+    require(feed::parse(atom, &f, &error) && f.title == "Yr" && f.items.size() == 2, "feed: Atom parses");
+    require(f.items[0].summary == "Minus ti" && f.items[0].date == "2026-12-16T07:30:00Z", "feed: Atom summary and date");
+    require(f.items[1].title == "Snø" && f.items[1].summary == "Mye snø", "feed: atom: prefix and HTML content");
+
+    require(!feed::parse("<html><body>404</body></html>", &f, &error) && !error.empty(), "feed: a web page is not a feed");
+    require(!feed::parse(std::string(100, 'x'), &f, &error, 100, 50), "feed: too large is refused");
+    require(feed::parse("<rss><channel><item><title>A</title></item><item><title>B</title></item></channel></rss>", &f,
+                        &error, 1) && f.items.size() == 1, "feed: at most maxItems");
+    // Broken input never crashes and never reads past the end.
+    const std::string cuts[] = {"<rss><item><title>A", "<rss><item><title", "<rss><item", "<rss><item><title>&#99999999999;</title></item>",
+                                "<rss><item><title><![CDATA[x</title></item>", "<rss><item><title>&#x;&#;&bogus;&</title></item>"};
+    for (const auto &cut : cuts)
+        (void)feed::parse(cut, &f, &error);
+    require(feed::parse(cuts[5], &f, &error) && f.items.size() == 1 && f.items[0].title == "&#x;&#;&bogus;&",
+            "feed: bad entities are kept as text");
+
+    require(feed::filePathOf("file:///tmp/f.xml") == "/tmp/f.xml" && feed::filePathOf("https://x") == "" &&
+                feed::filePathOf("file://localhost/a.xml") == "/a.xml",
+            "feed: file:// addresses");
+}
+
+void testTicker()
+{
+    using namespace ww::ui;
+    require(isTickerCommand({"wonderwall:rss", "https://a"}) && !isTickerCommand({"wonderwall:rss"}),
+            "ticker: the catalog command needs an address");
+    require(tickerUrls({"wonderwall:rss", "https://a", "file:///b"}).size() == 2, "ticker: several feeds");
+    require(tickerStyle({0, 0, 1920, 120}) == TickerStyle::Ticker && tickerStyle({0, 0, 300, 600}) == TickerStyle::Ticker &&
+                tickerStyle({0, 0, 960, 540}) == TickerStyle::Carousel,
+            "ticker: a strip is a ticker, a bigger cell a carousel");
+
+    require(wrapText("en to tre fire", 7, 5) == std::vector<std::string>{"en to", "tre", "fire"}, "wrap: by words");
+    require(wrapText("en to tre fire fem", 7, 2) == std::vector<std::string>{"en to", "tre..."}, "wrap: cut with ...");
+    require(wrapText("abcdefghij", 4, 5) == std::vector<std::string>{"abcd", "efgh", "ij"}, "wrap: long words are cut");
+    require(wrapText("æøå æøå", 3, 3) == std::vector<std::string>{"æøå", "æøå"}, "wrap: counts characters, not bytes");
+    require(utf8Slice("blåbær", 2, 3) == "åbæ" && utf8Slice("ab", 5, 2).empty(), "utf8Slice by code points");
+    require(shortDate("Wed, 16 Dec 2026 18:05:00 +0100") == "16 Dec 18:05" && shortDate("2026-12-16T07:30:00Z") == "16.12 07:30" &&
+                shortDate("i går") == "i går",
+            "shortDate");
+
+    std::vector<feed::Item> items(3);
+    items[0].title = "Første sak";
+    items[0].summary = "Mer om den første saken.";
+    items[0].source = "NRK";
+    items[1].title = "Andre sak";
+    items[2].title = "Tredje sak";
+    const auto texts = [](const DisplayList &l) {
+        std::string all;
+        for (const auto &c : l.commands())
+            if (c.kind == DrawCommand::Kind::Text)
+                all += c.text + "|";
+        return all;
+    };
+    const auto clipped = [](const DisplayList &l, const Rect &r) {
+        bool open = false, inside = true;
+        for (const auto &c : l.commands()) {
+            if (c.kind == DrawCommand::Kind::Clip) {
+                open = c.rect.width > 0;
+                inside = inside && (!open || (c.rect.x == r.x && c.rect.width == r.width));
+            } else if (c.kind == DrawCommand::Kind::Text) {
+                inside = inside && open && c.size > 0;
+            }
+        }
+        return inside && !open;
+    };
+
+    const Rect strip{0, 900, 1920, 120};
+    DisplayList a, b;
+    renderTicker(&a, strip, items, "", 0.0, testMeasure);
+    renderTicker(&b, strip, items, "", 1.0, testMeasure);
+    require(texts(a).find("Første sak") != std::string::npos, "ticker: headlines are drawn");
+    require(clipped(a, strip), "ticker: text is big and clipped to the cell");
+    int ax = 0, bx = 0;
+    for (const auto &c : a.commands()) if (c.kind == DrawCommand::Kind::Text) { ax = c.rect.x; break; }
+    for (const auto &c : b.commands()) if (c.kind == DrawCommand::Kind::Text) { bx = c.rect.x; break; }
+    require(bx < ax, "ticker: the text moves left as time goes");
+    require(tickerAnimating(strip, 3, 0.0), "ticker: always animating");
+
+    const Rect big{0, 0, 960, 540};
+    DisplayList c1, c2, slide;
+    renderTicker(&c1, big, items, "", 1.0, testMeasure);
+    renderTicker(&c2, big, items, "", kCarouselSeconds + 1.0, testMeasure);
+    renderTicker(&slide, big, items, "", kCarouselSeconds - kCarouselSlide / 2, testMeasure);
+    require(texts(c1).find("Første sak") != std::string::npos && texts(c1).find("Andre sak") == std::string::npos &&
+                texts(c1).find("Mer om den første saken.") != std::string::npos && texts(c1).find("NRK") != std::string::npos,
+            "carousel: one story with source and summary");
+    require(texts(c2).find("Andre sak") != std::string::npos && texts(c2).find("Første sak") == std::string::npos,
+            "carousel: the next story after the interval");
+    require(texts(slide).find("Første sak") != std::string::npos && texts(slide).find("Andre sak") != std::string::npos,
+            "carousel: both stories during the slide");
+    require(clipped(slide, big), "carousel: the slide is clipped to the cell");
+    require(!tickerAnimating(big, 3, 1.0) && tickerAnimating(big, 3, kCarouselSeconds - 0.3),
+            "carousel: animates only during the slide");
+    int dots = 0;
+    for (const auto &cmd : c1.commands())
+        dots += cmd.kind == DrawCommand::Kind::Fill && cmd.rect.width == cmd.rect.height && cmd.rect.width < 20 ? 1 : 0;
+    require(dots == 3, "carousel: a dot per story");
+
+    TickerSource source({"https://a", "https://b"});
+    require(source.due(0).size() == 2 && source.due(1).empty(), "source: each feed is fetched once at a time");
+    require(source.status() == "Fetching news...", "source: says it is fetching");
+    source.deliver("https://a", true, "<rss><channel><title>A</title><item><title>a1</title></item></channel></rss>", "", 2);
+    source.deliver("https://b", false, "", "timed out", 2);
+    require(source.items().size() == 1 && source.items()[0].source == "A", "source: stories from the feeds that answered");
+    require(source.due(2 + TickerSource::kRetrySeconds - 1).empty() &&
+                source.due(2 + TickerSource::kRetrySeconds) == std::vector<std::string>{"https://b"},
+            "source: a failed feed is tried again after a minute");
+    source.deliver("https://b", true, "garbage", "", 70);
+    require(source.items().size() == 1, "source: a broken answer keeps what is shown");
+    require(source.due(2 + TickerSource::kRefreshSeconds - 1) == std::vector<std::string>{"https://b"},
+            "source: a good feed waits ten minutes, a failed one retries");
+    require(source.due(2 + TickerSource::kRefreshSeconds) == std::vector<std::string>{"https://a"},
+            "source: feeds refresh every ten minutes");
+    TickerSource broken({"https://x"});
+    (void)broken.due(0);
+    broken.deliver("https://x", false, "", "no network", 0);
+    require(broken.items().empty() && broken.status().find("no network") != std::string::npos,
+            "source: the reason is shown when nothing could be fetched");
+
+    DisplayList waiting;
+    renderTicker(&waiting, strip, {}, "Henter nyheter", 0.0, testMeasure);
+    require(texts(waiting).find("Henter nyheter") != std::string::npos, "ticker: status while there are no items");
+    DisplayList tiny;
+    renderTicker(&tiny, {0, 0, 3, 3}, items, "", 5.0, testMeasure);
+    renderTicker(&tiny, {0, 0, 0, 0}, items, "", 5.0, testMeasure);
+    require(true, "ticker: tiny cells do not crash");
+}
+
 int main()
 {
     testBasicEditing();
@@ -1241,6 +1402,8 @@ int main()
     testImageScaleAndNoise();
     testLogFile();
     testClock();
+    testFeedParsing();
+    testTicker();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

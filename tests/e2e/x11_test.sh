@@ -337,6 +337,13 @@ else
 fi
 env -u DISPLAY "$SPIKE" --profile "$RP" config check > /dev/null && pass "config check accepts the result" \
     || fail "config check accepts the result"
+env -u DISPLAY "$SPIKE" --profile "$RP" --send "stop 2" > /dev/null \
+    && wait_for "stop by --send" grep -q '^cell 2 stopped' "$STATUS" \
+    && pass "--send (no display, as over SSH) reaches the running WonderWall" \
+    || fail "--send (no display, as over SSH) reaches the running WonderWall"
+[[ ! -e "$RP.commands" ]] && pass "the inbox is emptied" || fail "the inbox is emptied"
+env -u DISPLAY "$SPIKE" --profile "$RP" --send "nonsense" > /dev/null 2>&1 \
+    && fail "--send refuses an unknown command" || pass "--send refuses an unknown command"
 echo quit > "$CONTROL"
 wait_for "exit" bash -c "! kill -0 $REMOTE_PID"
 

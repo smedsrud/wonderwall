@@ -11,9 +11,13 @@ add_library(wonderwall_core STATIC
     image/image.h
     log/log_file.cpp
     log/log_file.h
+    feed/rss.cpp
+    feed/rss.h
     ui/clock.cpp
     ui/clock.h
     ui/display_list.h
+    ui/ticker.cpp
+    ui/ticker.h
     json/json.cpp
     json/json.h
     layout/layout_model.cpp

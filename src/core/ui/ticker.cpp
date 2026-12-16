@@ -1,0 +1,332 @@
+#include "core/ui/ticker.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ww::ui {
+
+namespace {
+
+int clampInt(int v, int lo, int hi)
+{
+    return std::max(lo, std::min(hi, v));
+}
+
+// Byte offset of code point `n` in `text` (text.size() if past the end).
+std::size_t byteOfCodePoint(const std::string &text, int n)
+{
+    std::size_t i = 0;
+    for (int seen = 0; i < text.size(); ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+            if (seen == n)
+                return i;
+            ++seen;
+        }
+    }
+    return text.size();
+}
+
+double easeInOut(double p)
+{
+    return p < 0.5 ? 2 * p * p : 1 - std::pow(-2 * p + 2, 2) / 2;
+}
+
+const char *const kSeparator = "   \xC2\xB7   "; // middle dot, in Latin-1 too
+
+void renderStatus(DisplayList *out, const Rect &area, const std::string &status, FontMeasure measure)
+{
+    const int size = clampInt(area.height / 6, 12, 40);
+    const FontMetrics m = measure(size);
+    const int maxChars = std::max(1, (area.width - 24) / std::max(1, m.charWidth));
+    const auto lines = wrapText(status, maxChars, std::max(1, area.height / std::max(1, m.lineHeight)));
+    int y = area.y + (area.height - static_cast<int>(lines.size()) * m.lineHeight) / 2;
+    for (const auto &line : lines) {
+        out->text(area.x + (area.width - textLength(line) * m.charWidth) / 2, y, colors::textDim, line, size);
+        y += m.lineHeight;
+    }
+}
+
+void renderScrolling(DisplayList *out, const Rect &area, const std::vector<feed::Item> &items, double seconds,
+                     FontMeasure measure)
+{
+    const int size = clampInt(area.height * 52 / 100, 12, 160);
+    const FontMetrics m = measure(size);
+    const int cw = std::max(1, m.charWidth);
+    std::string line;
+    for (const auto &item : items)
+        line += (item.title.empty() ? item.summary : item.title) + kSeparator;
+    const int loop = textLength(line) * cw;
+    if (loop <= 0)
+        return;
+    const double speed = m.lineHeight * 2.2; // pixels a second, in step with the text size
+    const int offset = static_cast<int>(std::fmod(seconds * speed, static_cast<double>(loop)));
+    const int y = area.y + (area.height - m.lineHeight) / 2;
+    const int visible = area.width / cw + 2;
+    for (int copyX = area.x - offset; copyX < area.x + area.width; copyX += loop) {
+        // Only the characters that can be seen: a feed may be thousands long.
+        const int first = std::max(0, (area.x - copyX) / cw);
+        const std::string part = utf8Slice(line, first, visible);
+        if (!part.empty())
+            out->text(copyX + first * cw, y, colors::text, part, size);
+    }
+}
+
+// One story, laid out in `r` (already offset for the slide).
+void renderStory(DisplayList *out, const Rect &r, const feed::Item &item, FontMeasure measure, int bottomReserve)
+{
+    const int margin = std::max(12, std::min(r.width, r.height) * 8 / 100);
+    const int width = r.width - 2 * margin;
+    int y = r.y + margin;
+    const int bottom = r.y + r.height - margin - bottomReserve;
+
+    const int metaSize = clampInt(r.height / 18, 12, 36);
+    const FontMetrics meta = measure(metaSize);
+    std::string header = item.source;
+    const std::string when = shortDate(item.date);
+    if (!when.empty())
+        header += (header.empty() ? "" : "   ") + when;
+    if (!header.empty()) {
+        const auto lines = wrapText(header, std::max(1, width / std::max(1, meta.charWidth)), 1);
+        out->text(r.x + margin, y, colors::textDim, lines.empty() ? header : lines[0], metaSize);
+        y += meta.lineHeight * 2;
+    }
+
+    const int titleSize = clampInt(r.height / 9, 14, 88);
+    const FontMetrics title = measure(titleSize);
+    const int titleRoom = std::max(1, (bottom - y) / std::max(1, title.lineHeight));
+    for (const auto &line : wrapText(item.title, std::max(1, width / std::max(1, title.charWidth)), std::min(3, titleRoom))) {
+        out->text(r.x + margin, y, colors::text, line, titleSize);
+        y += title.lineHeight;
+    }
+    if (!item.title.empty())
+        y += title.lineHeight / 2;
+
+    const int bodySize = clampInt(r.height / 20, 12, 44);
+    const FontMetrics body = measure(bodySize);
+    const int bodyLines = (bottom - y) / std::max(1, body.lineHeight + body.lineHeight / 4);
+    if (bodyLines > 0) {
+        for (const auto &line : wrapText(item.summary, std::max(1, width / std::max(1, body.charWidth)), bodyLines)) {
+            out->text(r.x + margin, y, colors::textDim, line, bodySize);
+            y += body.lineHeight + body.lineHeight / 4;
+        }
+    }
+}
+
+void renderCarousel(DisplayList *out, const Rect &area, const std::vector<feed::Item> &items, double seconds,
+                    FontMeasure measure)
+{
+    const auto n = static_cast<long long>(items.size());
+    const long long step = static_cast<long long>(std::floor(seconds / kCarouselSeconds));
+    const std::size_t current = static_cast<std::size_t>(((step % n) + n) % n);
+    const std::size_t next = (current + 1) % items.size();
+    const double phase = seconds - static_cast<double>(step) * kCarouselSeconds;
+    const double slideStart = kCarouselSeconds - kCarouselSlide;
+    const double p = n > 1 && phase > slideStart ? easeInOut((phase - slideStart) / kCarouselSlide) : 0.0;
+
+    // Dots (or "3 / 40" for long feeds) along the bottom: where we are.
+    const int dot = clampInt(area.height / 60, 4, 14);
+    const int reserve = dot * 4;
+    const int shift = static_cast<int>(std::lround(p * area.width));
+    renderStory(out, {area.x - shift, area.y, area.width, area.height}, items[current], measure, reserve);
+    if (p > 0)
+        renderStory(out, {area.x + area.width - shift, area.y, area.width, area.height}, items[next], measure, reserve);
+
+    const int y = area.y + area.height - std::max(12, std::min(area.width, area.height) * 8 / 100) - dot;
+    const std::size_t shown = p >= 0.5 ? next : current;
+    if (n <= 20) {
+        const int gap = dot * 2;
+        const int total = static_cast<int>(n) * dot + static_cast<int>(n - 1) * gap;
+        int x = area.x + (area.width - total) / 2;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            out->fill({x, y, dot, dot}, i == shown ? colors::text : colors::button);
+            x += dot + gap;
+        }
+    } else {
+        const int size = clampInt(dot * 3, 12, 30);
+        const FontMetrics m = measure(size);
+        const std::string where = std::to_string(shown + 1) + " / " + std::to_string(n);
+        out->text(area.x + (area.width - textLength(where) * m.charWidth) / 2, y + dot - m.lineHeight, colors::textDim,
+                  where, size);
+    }
+}
+
+} // namespace
+
+bool isTickerCommand(const std::vector<std::string> &command)
+{
+    return command.size() >= 2 && command[0] == "wonderwall:rss";
+}
+
+std::vector<std::string> tickerUrls(const std::vector<std::string> &command)
+{
+    if (!isTickerCommand(command))
+        return {};
+    return {command.begin() + 1, command.end()};
+}
+
+TickerStyle tickerStyle(const Rect &area)
+{
+    // Room for a headline and a few lines of text, and not a long thin strip.
+    return area.height >= 220 && area.width >= 320 && area.width <= area.height * 4 ? TickerStyle::Carousel
+                                                                                    : TickerStyle::Ticker;
+}
+
+void renderTicker(DisplayList *out, const Rect &area, const std::vector<feed::Item> &items, const std::string &status,
+                  double seconds, FontMeasure measure)
+{
+    out->fill(area, colors::background);
+    if (area.width <= 0 || area.height <= 0)
+        return;
+    out->clip(area);
+    if (items.empty())
+        renderStatus(out, area, status, measure);
+    else if (tickerStyle(area) == TickerStyle::Ticker)
+        renderScrolling(out, area, items, seconds, measure);
+    else
+        renderCarousel(out, area, items, seconds, measure);
+    out->endClip();
+}
+
+bool tickerAnimating(const Rect &area, std::size_t items, double seconds)
+{
+    if (items == 0)
+        return false;
+    if (tickerStyle(area) == TickerStyle::Ticker)
+        return true;
+    const double phase = std::fmod(seconds, kCarouselSeconds);
+    return items > 1 && phase > kCarouselSeconds - kCarouselSlide - 0.1;
+}
+
+TickerSource::TickerSource(std::vector<std::string> urls)
+{
+    for (auto &url : urls) {
+        Source source;
+        source.url = std::move(url);
+        sources_.push_back(std::move(source));
+    }
+}
+
+std::vector<std::string> TickerSource::due(double now)
+{
+    std::vector<std::string> urls;
+    for (auto &source : sources_) {
+        if (!source.pending && now >= source.next) {
+            source.pending = true;
+            urls.push_back(source.url);
+        }
+    }
+    return urls;
+}
+
+void TickerSource::deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
+                           double now)
+{
+    for (auto &source : sources_) {
+        if (source.url != url || !source.pending)
+            continue;
+        source.pending = false;
+        source.answered = true;
+        feed::Feed parsed;
+        std::string why = error;
+        if (ok && feed::parse(body, &parsed, &why)) {
+            source.items = std::move(parsed.items);
+            source.error.clear();
+            source.next = now + kRefreshSeconds;
+        } else {
+            source.error = why.empty() ? "no answer" : why; // the stories already shown stay
+            source.next = now + kRetrySeconds;
+        }
+    }
+    items_.clear();
+    for (const auto &source : sources_)
+        items_.insert(items_.end(), source.items.begin(), source.items.end());
+}
+
+std::string TickerSource::status() const
+{
+    bool waiting = false;
+    for (const auto &source : sources_) {
+        if (!source.error.empty())
+            return "Could not fetch " + source.url + ": " + source.error;
+        waiting = waiting || !source.answered;
+    }
+    return waiting ? "Fetching news..." : "The feed has no stories";
+}
+
+std::vector<std::string> wrapText(const std::string &text, int maxChars, int maxLines)
+{
+    std::vector<std::string> lines;
+    if (maxChars <= 0 || maxLines <= 0)
+        return lines;
+    std::string line;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && text[i] == ' ')
+            ++i;
+        std::size_t end = text.find(' ', i);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string word = text.substr(i, end - i);
+        i = end;
+        if (word.empty())
+            continue;
+        while (textLength(word) > maxChars) { // a word longer than a line is cut
+            if (!line.empty())
+                lines.push_back(std::move(line));
+            line.clear();
+            lines.push_back(utf8Slice(word, 0, maxChars));
+            word = word.substr(byteOfCodePoint(word, maxChars));
+        }
+        if (word.empty())
+            continue;
+        if (line.empty())
+            line = word;
+        else if (textLength(line) + 1 + textLength(word) <= maxChars)
+            line += " " + word;
+        else {
+            lines.push_back(std::move(line));
+            line = word;
+        }
+    }
+    if (!line.empty())
+        lines.push_back(std::move(line));
+    if (static_cast<int>(lines.size()) > maxLines) {
+        lines.resize(static_cast<std::size_t>(maxLines));
+        std::string &last = lines.back();
+        if (textLength(last) > maxChars - 3)
+            last = utf8Slice(last, 0, std::max(0, maxChars - 3));
+        while (!last.empty() && last.back() == ' ')
+            last.pop_back();
+        last += "...";
+    }
+    return lines;
+}
+
+std::string shortDate(const std::string &date)
+{
+    // RFC 822 (RSS): "Wed, 16 Dec 2026 18:05:00 +0100" -> "16 Dec 18:05"
+    const auto comma = date.find(", ");
+    if (comma != std::string::npos && comma <= 4) {
+        const std::string rest = date.substr(comma + 2); // "16 Dec 2026 18:05:00 +0100"
+        const auto s1 = rest.find(' '), s2 = rest.find(' ', s1 + 1), s3 = rest.find(' ', s2 + 1);
+        if (s1 != std::string::npos && s2 != std::string::npos && s3 != std::string::npos &&
+            rest.size() >= s3 + 6 && rest[s3 + 3] == ':')
+            return rest.substr(0, s2) + " " + rest.substr(s3 + 1, 5);
+    }
+    // ISO 8601 (Atom): "2026-12-16T18:05:00+01:00" -> "16.12 18:05"
+    if (date.size() >= 16 && date[4] == '-' && date[7] == '-' && (date[10] == 'T' || date[10] == ' ') &&
+        date[13] == ':')
+        return date.substr(8, 2) + "." + date.substr(5, 2) + " " + date.substr(11, 5);
+    return date;
+}
+
+std::string utf8Slice(const std::string &text, int first, int count)
+{
+    if (count <= 0)
+        return {};
+    const std::size_t from = byteOfCodePoint(text, first);
+    const std::size_t to = byteOfCodePoint(text, first + count);
+    return from >= text.size() ? std::string() : text.substr(from, to - from);
+}
+
+} // namespace ww::ui

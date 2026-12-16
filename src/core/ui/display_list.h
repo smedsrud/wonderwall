@@ -37,12 +37,15 @@ inline constexpr Color divider{120, 128, 140};
 
 struct DrawCommand
 {
-    enum class Kind { Fill, Frame, Text };
+    // Clip: later commands draw only inside rect, until a Clip with an empty
+    // rect (width or height 0) ends it. Clips do not nest.
+    enum class Kind { Fill, Frame, Text, Clip };
     Kind kind = Kind::Fill;
-    Rect rect;          // Fill/Frame: the rectangle. Text: top-left at rect.x/rect.y
+    Rect rect;          // Fill/Frame/Clip: the rectangle. Text: top-left at rect.x/rect.y
     Color color;
     int thickness = 1;  // Frame
     std::string text;   // UTF-8; platforms draw it with a fixed-width font
+    int size = 0;       // Text: 0 = the UI font; else a bigger font about this many pixels high
 };
 
 struct FontMetrics
@@ -51,18 +54,24 @@ struct FontMetrics
     int lineHeight = 16;
 };
 
+// The platform's answer to "how big is the font you draw for size N?" (see
+// DrawCommand::size). Lets the core lay out big text the platform can draw.
+using FontMeasure = FontMetrics (*)(int size);
+
 class DisplayList
 {
 public:
-    void fill(const Rect &r, Color c) { commands_.push_back({DrawCommand::Kind::Fill, r, c, 1, {}}); }
+    void fill(const Rect &r, Color c) { commands_.push_back({DrawCommand::Kind::Fill, r, c, 1, {}, 0}); }
     void frame(const Rect &r, Color c, int thickness = 1)
     {
-        commands_.push_back({DrawCommand::Kind::Frame, r, c, thickness, {}});
+        commands_.push_back({DrawCommand::Kind::Frame, r, c, thickness, {}, 0});
     }
-    void text(int x, int y, Color c, std::string s)
+    void text(int x, int y, Color c, std::string s, int size = 0)
     {
-        commands_.push_back({DrawCommand::Kind::Text, {x, y, 0, 0}, c, 1, std::move(s)});
+        commands_.push_back({DrawCommand::Kind::Text, {x, y, 0, 0}, c, 1, std::move(s), size});
     }
+    void clip(const Rect &r) { commands_.push_back({DrawCommand::Kind::Clip, r, {}, 1, {}, 0}); }
+    void endClip() { clip({0, 0, 0, 0}); }
     const std::vector<DrawCommand> &commands() const noexcept { return commands_; }
     void clear() { commands_.clear(); }
 

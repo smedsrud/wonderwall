@@ -150,11 +150,25 @@ bool wallFullScreen()
     return true;
 }
 
+// Height of the camera notch strip at the top of the screen (MacBooks since
+// 2021), 0 on other screens. Nothing can be shown there, so the wall starts
+// below it and the menu bar stays in it.
+CGFloat notchHeight()
+{
+    if (@available(macOS 12.0, *))
+        return [NSScreen mainScreen].safeAreaInsets.top;
+    return 0;
+}
+
 // The wall's frame in Cocoa coordinates.
 NSRect wallFrame()
 {
     NSScreen *screen = [NSScreen mainScreen];
-    return wallFullScreen() ? screen.frame : screen.visibleFrame;
+    if (!wallFullScreen())
+        return screen.visibleFrame;
+    NSRect frame = screen.frame;
+    frame.size.height -= notchHeight();
+    return frame;
 }
 
 // Cells use the wall's frame, in top-left-origin coordinates (the same
@@ -163,8 +177,10 @@ ww::Rect screenArea()
 {
     NSScreen *screen = [NSScreen mainScreen];
     const NSRect full = screen.frame;
-    if (wallFullScreen())
-        return {0, 0, static_cast<int>(full.size.width), static_cast<int>(full.size.height)};
+    if (wallFullScreen()) {
+        const int notch = static_cast<int>(std::ceil(notchHeight()));
+        return {0, notch, static_cast<int>(full.size.width), static_cast<int>(full.size.height) - notch};
+    }
     const NSRect visible = screen.visibleFrame;
     const int top = static_cast<int>(NSMaxY(full) - NSMaxY(visible));
     return {static_cast<int>(visible.origin.x), top, static_cast<int>(visible.size.width),
@@ -954,7 +970,7 @@ static std::unique_ptr<ww::AdminView> adminView;
 
 // Global hotkeys: work even when WonderWall is not the active app and the
 // screen is black (STOY). F10 is the recovery path on every platform.
-enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11 };
+enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11, kHotKeyStoy = 12 };
 
 static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 {
@@ -963,7 +979,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                       &hotKey);
     const UInt32 which = hotKey.id;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (which == kHotKeyF9) {
+        if (which == kHotKeyF9 || which == kHotKeyStoy) {
             [appDelegate setStoy:!stoyOn];
         } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
             // Inside Admin View F10 acts as Close, as on the other platforms.
@@ -988,10 +1004,12 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     const OSType signature = 'WWal';
     RegisterEventHotKey(kVK_F10, 0, EventHotKeyID{signature, kHotKeyF10}, GetApplicationEventTarget(), 0, &ref);
     RegisterEventHotKey(kVK_F9, 0, EventHotKeyID{signature, kHotKeyF9}, GetApplicationEventTarget(), 0, &ref);
-    // MacBook keyboards send F10 only with fn; Ctrl+Option+Cmd+0 needs no fn.
+    // MacBook keyboards send F9/F10 only with fn; Ctrl+Option+Cmd+0 and +9 need no fn.
     RegisterEventHotKey(kVK_ANSI_0, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyRecovery},
                         GetApplicationEventTarget(), 0, &ref);
-    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 toggles STOY");
+    RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyStoy},
+                        GetApplicationEventTarget(), 0, &ref);
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 toggles STOY");
 }
 
 - (void)buildMenu
@@ -1030,17 +1048,24 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     [self openAdmin:"menu"];
 }
 
-// Size the wall for the current profile; hide the menu bar and Dock while
-// WonderWall is active if every cell is a web cell.
+// Size the wall for the current profile. If every cell is drawn by
+// WonderWall (web pages, clock, news) it uses the whole screen and hides the
+// Dock while WonderWall is active; the menu bar is hidden too, except on a
+// screen with a notch, where it sits in the strip beside the camera that
+// cannot show anything else anyway.
 - (void)layoutWall
 {
     const NSRect wall = wallFrame();
     [self.wallWindow setFrame:wall display:YES];
     self.wallView.frame = NSMakeRect(0, 0, wall.size.width, wall.size.height);
-    if (!selfTest)
-        NSApp.presentationOptions = wallFullScreen()
-                                        ? NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar
-                                        : NSApplicationPresentationDefault;
+    if (!selfTest) {
+        NSApplicationPresentationOptions options = NSApplicationPresentationDefault;
+        if (wallFullScreen())
+            options = notchHeight() > 0
+                          ? NSApplicationPresentationHideDock
+                          : NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+        NSApp.presentationOptions = options;
+    }
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)note
@@ -1341,19 +1366,36 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
 - (void)readControl
 {
-    if (controlFd < 0)
-        return;
+    // The inbox: `wonderwall --profile P --send "stoy on"` (also over SSH)
+    // leaves lines in P.commands. Taking the file by renaming it means a line
+    // written meanwhile goes to a new file and is never lost.
+    const std::string inbox = profilePath + ".commands", taken = inbox + ".taken";
+    if (std::rename(inbox.c_str(), taken.c_str()) == 0) {
+        ww::NativeFileSystem fs;
+        std::string text, error;
+        fs.read(taken, &text, &error);
+        std::remove(taken.c_str());
+        controlBuffer += text;
+        if (!text.empty() && text.back() != '\n')
+            controlBuffer += '\n';
+        log("control: commands from %s", inbox.c_str());
+    }
     char chunk[512];
     ssize_t n;
-    while ((n = read(controlFd, chunk, sizeof chunk)) > 0) {
+    while (controlFd >= 0 && (n = read(controlFd, chunk, sizeof chunk)) > 0) {
         controlBuffer.append(chunk, static_cast<size_t>(n));
         if (controlBuffer.size() > 4096)
             controlBuffer.clear();
     }
     size_t newline;
     while ((newline = controlBuffer.find('\n')) != std::string::npos) {
-        const ww::Command command = ww::parseCommand(controlBuffer.substr(0, newline));
+        std::string line = controlBuffer.substr(0, newline);
         controlBuffer.erase(0, newline + 1);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        const ww::Command command = ww::parseCommand(line);
         switch (command.kind) {
         case ww::Command::Kind::Quit: [NSApp terminate:nil]; return;
         case ww::Command::Kind::Stoy:
@@ -1587,8 +1629,13 @@ int main(int argc, char **argv)
 {
     bool configCommand = false;
     std::vector<std::string> configArgs;
+    std::string sendLine; // --send "stoy on": for the WonderWall that runs with this profile
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--send" && i + 1 < argc) {
+            sendLine = argv[++i];
+            continue;
+        }
         if (arg == "config") { // the rest are config words: no GUI at all
             configCommand = true;
             configArgs.assign(argv + i + 1, argv + argc);
@@ -1606,6 +1653,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
+                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle, quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }
@@ -1630,6 +1678,25 @@ int main(int argc, char **argv)
         std::fputs(result.err.c_str(), stderr);
         return result.exitCode;
     }
+    if (!sendLine.empty()) {
+        // Queued in PROFILE.commands; the running WonderWall takes it within a
+        // second. Works from any terminal, also over SSH.
+        const ww::Command command = ww::parseCommand(sendLine);
+        if (command.kind == ww::Command::Kind::Invalid) {
+            std::fprintf(stderr, "%s\n", command.error.c_str());
+            return 2;
+        }
+        const std::string inbox = profilePath + ".commands";
+        FILE *file = std::fopen(inbox.c_str(), "a");
+        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
+            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+            return 1;
+        }
+        std::fclose(file);
+        std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
+        return 0;
+    }
+    std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     loadEverything();
     buildCells();
     signal(SIGPIPE, SIG_IGN);

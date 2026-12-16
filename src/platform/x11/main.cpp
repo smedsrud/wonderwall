@@ -605,6 +605,35 @@ void reapChildren()
 // Notices `wonderwall config ...` over SSH (or an editor) changing the files.
 ww::ChangeWatch fileWatch;
 
+bool handleCommand(const std::string &line);
+
+// The inbox: `wonderwall --profile P --send "stoy on"` (also over SSH, with
+// no access to the X server) leaves lines in P.commands. Taking the file by
+// renaming it means a line written meanwhile goes to a new file.
+void readInbox()
+{
+    const std::string inbox = profilePathForSave + ".commands", taken = inbox + ".taken";
+    if (std::rename(inbox.c_str(), taken.c_str()) != 0)
+        return; // nothing queued
+    ww::NativeFileSystem fs;
+    std::string text, error;
+    fs.read(taken, &text, &error);
+    std::remove(taken.c_str());
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        log("control (from %s): %s", inbox.c_str(), line.c_str());
+        if (!handleCommand(line)) {
+            keepRunning = false;
+            return;
+        }
+    }
+}
+
 void runTimers()
 {
     const auto now = Clock::now();
@@ -621,6 +650,7 @@ void runTimers()
     }
     if (now >= nextWatch) {
         nextWatch = now + std::chrono::seconds(1);
+        readInbox();
         ww::NativeFileSystem fs;
         if (fileWatch.changed(fs)) {
             if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
@@ -1275,6 +1305,7 @@ int main(int argc, char **argv)
 {
     originalArgv = argv;
     std::string profilePath, settingsPath;
+    std::string sendLine; // --send "stoy on"
     bool configCommand = false;
     std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
@@ -1294,10 +1325,34 @@ int main(int argc, char **argv)
             std::string error;
             if (!logFile.open(argv[++i], 1u << 20, &error))
                 std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+        } else if (arg == "--send" && i + 1 < argc) {
+            sendLine = argv[++i];
         } else {
             usage();
             return 2;
         }
+    }
+    if (!sendLine.empty()) {
+        // Queued in PROFILE.commands; the running WonderWall takes it within a
+        // second. Needs no X server: works over SSH.
+        if (profilePath.empty()) {
+            usage();
+            return 2;
+        }
+        const ww::Command command = ww::parseCommand(sendLine);
+        if (command.kind == ww::Command::Kind::Invalid) {
+            std::fprintf(stderr, "%s\n", command.error.c_str());
+            return 2;
+        }
+        const std::string inbox = profilePath + ".commands";
+        FILE *file = std::fopen(inbox.c_str(), "a");
+        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
+            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+            return 1;
+        }
+        std::fclose(file);
+        std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
+        return 0;
     }
     if (configCommand) {
         if (profilePath.empty()) {
@@ -1320,6 +1375,7 @@ int main(int argc, char **argv)
     // or to a safe default, and the status says so.
     profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
+    std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
     {
         ww::NativeFileSystem fs;
