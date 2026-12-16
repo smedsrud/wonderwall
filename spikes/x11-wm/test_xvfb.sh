@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# End-to-end test of the X11 spike in a virtual X server (Xvfb).
+# Needs: Xvfb, xterm, xwininfo, xdotool. No physical test machine required.
+set -euo pipefail
+
+SPIKE=${1:?usage: test_xvfb.sh path/to/wonderwall-x11-spike}
+SPIKE=$(readlink -f "$SPIKE")
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+DISPLAY_NUM=${DISPLAY_NUM:-97}
+export DISPLAY=":$DISPLAY_NUM"
+CONTROL="$WORK/control"
+STATUS="$CONTROL.status"
+FAILURES=0
+
+cleanup() {
+    [[ -p "$CONTROL" ]] && echo quit > "$CONTROL" 2>/dev/null || true
+    sleep 0.5
+    kill "${SPIKE_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
+
+# wait_for DESCRIPTION COMMAND...: poll for up to 10 s.
+wait_for() {
+    local what=$1; shift
+    for _ in $(seq 100); do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep 0.1
+    done
+    echo "timeout waiting for: $what"
+    return 1
+}
+
+geometry() { # prints "x y w h" of the window with the given title
+    xwininfo -name "$1" | awk '
+        /Absolute upper-left X/ {x=$NF} /Absolute upper-left Y/ {y=$NF}
+        /Width:/ {w=$NF} /Height:/ {h=$NF} END {print x, y, w, h}'
+}
+
+expect_geometry() { # title "x y w h" description
+    local actual
+    actual=$(geometry "$1")
+    if [[ "$actual" == "$2" ]]; then pass "$3"; else fail "$3 (expected '$2', got '$actual')"; fi
+}
+
+is_viewable() { xwininfo -name "$1" 2>/dev/null | grep -q "Map State: IsViewable"; }
+status_has() { grep -q "$1" "$STATUS"; }
+cell_pid() { sed -n "s/^cell $1 [a-z]* pid=\([0-9]*\).*/\1/p" "$STATUS"; }
+
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+XVFB_PID=$!
+wait_for "Xvfb" xwininfo -root
+
+cat > "$WORK/two-windows.sh" <<'EOF'
+#!/bin/sh
+# Launcher-style app: the window comes from a child process, plus a second window.
+xterm -T cell3 -e sleep 600 &
+setsid sleep 901 &   # escapes the process group, like a daemonizing helper
+sleep 1
+xterm -T cell3-extra -geometry 40x10 -e sleep 600 &
+wait
+EOF
+chmod +x "$WORK/two-windows.sh"
+
+"$SPIKE" --restart --control "$CONTROL" \
+    --cell "xterm -T cell1 -e sleep 600" --cell "xterm -T cell2 -e sleep 600" --cell "$WORK/two-windows.sh" \
+    2> "$WORK/spike.log" &
+SPIKE_PID=$!
+
+wait_for "three windows" bash -c "is_viewable() { xwininfo -name \"\$1\" 2>/dev/null | grep -q IsViewable; };
+    is_viewable cell1 && is_viewable cell2 && is_viewable cell3 && is_viewable cell3-extra"
+sleep 0.5
+
+echo "--- placement"
+expect_geometry cell1 "0 0 640 800" "cell 1 fills the left half"
+expect_geometry cell2 "640 0 640 400" "cell 2 fills the top right"
+expect_geometry cell3 "640 400 640 400" "cell 3 window from a child process lands in cell 3"
+read -r ex ey ew eh <<< "$(geometry cell3-extra)"
+if (( ex >= 640 && ey >= 400 && ex + ew <= 1280 && ey + eh <= 800 && ew < 640 )); then
+    pass "second window of cell 3 floats inside cell 3"
+else
+    fail "second window of cell 3 floats inside cell 3 (got $ex $ey $ew $eh)"
+fi
+
+echo "--- containment"
+xdotool search --name '^cell2$' windowmove 10 10 windowsize 1200 700
+sleep 0.5
+expect_geometry cell2 "640 0 640 400" "client move/resize request is overridden"
+cc -o "$WORK/send_fullscreen" "$HERE/send_fullscreen.c" -lX11
+"$WORK/send_fullscreen" "$(xdotool search --name '^cell1$')"
+sleep 0.5
+expect_geometry cell1 "0 0 640 800" "fullscreen request stays inside the cell"
+
+echo "--- STOY and F10"
+echo "stoy on" > "$CONTROL"
+wait_for "STOY mapped" is_viewable "WonderWall STOY" && pass "STOY mask is shown" || fail "STOY mask is shown"
+# xwininfo lists children top of the stack first.
+top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
+[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY is topmost" || fail "STOY is topmost (top: $top)"
+xdotool search --name '^cell2$' windowmap windowraise >/dev/null 2>&1 || true
+sleep 0.3
+top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
+[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays on top when a client raises itself" \
+    || fail "STOY stays on top when a client raises itself (top: $top)"
+xdotool key F10
+wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall STOY' | grep -q IsViewable" \
+    && pass "F10 removes STOY (recovery path)" || fail "F10 removes STOY (recovery path)"
+
+echo "--- stop / start"
+pid2=$(cell_pid 2)
+echo "stop 2" > "$CONTROL"
+wait_for "cell 2 stopped" status_has "^cell 2 stopped" && pass "stop marks cell 2 stopped" || fail "stop marks cell 2 stopped"
+wait_for "cell 2 window gone" bash -c "! xwininfo -name cell2" && pass "cell 2 window is gone" || fail "cell 2 window is gone"
+kill -0 "$pid2" 2>/dev/null && fail "cell 2 process is gone" || pass "cell 2 process is gone"
+echo "start 2" > "$CONTROL"
+wait_for "cell 2 back" is_viewable cell2 && sleep 0.3
+expect_geometry cell2 "640 0 640 400" "restarted cell 2 returns to its cell"
+
+echo "--- crash restart"
+pid1=$(cell_pid 1)
+kill -9 "$pid1"
+wait_for "cell 1 restarted" bash -c "grep -q '^cell 1 running.*restarts=1' '$STATUS'" \
+    && pass "crashed cell 1 restarts automatically" || fail "crashed cell 1 restarts automatically"
+wait_for "cell 1 window" is_viewable cell1 && sleep 0.3
+expect_geometry cell1 "0 0 640 800" "restarted cell 1 returns to its cell"
+
+echo "--- process tree stop"
+helper_children=$(pgrep -f -- '^(/bin/sh .*two-windows|xterm -T cell3|sleep 901)' | wc -l)
+echo "stop 3" > "$CONTROL"
+wait_for "cell 3 stopped" status_has "^cell 3 stopped"
+wait_for "cell 3 tree gone" bash -c "! pgrep -f -- '^(/bin/sh .*two-windows|xterm -T cell3|sleep 901)'" || pgrep -af -- '^(/bin/sh .*two-windows|xterm -T cell3|sleep 901)'
+left=$(pgrep -f -- '^(/bin/sh .*two-windows|xterm -T cell3|sleep 901)' | wc -l || true)
+if (( helper_children >= 2 && left == 0 )); then
+    pass "stopping cell 3 kills the whole process tree, including a setsid() escapee ($helper_children processes)"
+else
+    fail "stopping cell 3 kills the whole process tree, including a setsid() escapee (before $helper_children, after $left)"
+fi
+
+echo "--- shutdown"
+echo quit > "$CONTROL"
+wait_for "spike exit" bash -c "! kill -0 $SPIKE_PID"
+remaining=$(pgrep -c xterm || true)
+(( remaining == 0 )) && pass "shutdown stops all applications" || fail "shutdown stops all applications ($remaining left)"
+
+if (( FAILURES > 0 )); then
+    echo "=== $FAILURES check(s) failed. Spike log:"
+    cat "$WORK/spike.log"
+    exit 1
+fi
+echo "=== all checks passed"

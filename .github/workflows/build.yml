@@ -33,3 +33,23 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  x11-wm-spike:
+    # The X11 window-manager spike has no Qt dependency; it is tested end to
+    # end in a virtual X server, so no physical test machine is needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool
+      - name: Configure
+        run: cmake -S spikes/x11-wm -B build-spike -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-spike
+      - name: Test in Xvfb
+        run: ctest --test-dir build-spike --output-on-failure

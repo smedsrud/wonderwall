@@ -1,0 +1,71 @@
+# Spike: WonderWall as the X11 window manager
+
+**Question:** Can WonderWall own the Ubuntu session as the window manager and
+place real, interactive application windows in grid cells, with no dependency
+beyond libc and libX11?
+
+**Answer so far: yes, in a virtual X server (Xvfb).** It still has to be
+confirmed on the target machine with the real applications.
+
+## Why a window manager
+
+Under Wayland, and as a normal X11 client, an application may not move other
+applications' windows. A window manager may: with `SubstructureRedirect` on
+the root window, every new top-level window is handed to WonderWall before it
+appears. There is nothing to work around. WonderWall simply is the session.
+
+## What the spike does
+
+| Requirement | Mechanism |
+|---|---|
+| Window in its cell | `MapRequest` / `ConfigureRequest` are redirected to us; we set the geometry |
+| App opens window from a child process | `_NET_WM_PID`, then walk `/proc/<pid>/stat` up to the cell's process |
+| Extra windows and dialogs | Floating, centered and clamped inside the owning cell |
+| App asks for fullscreen or resizes itself | Request is ignored; cell geometry is re-applied |
+| Stop / start / crash restart | Own process group per cell, `/proc` tree tracking with start time (PID-reuse safe), `PR_SET_CHILD_SUBREAPER`, SIGTERM then SIGKILL after 3 s, exponential back-off |
+| Process escapes with `setsid()` | Still killed: ownership is tracked by ancestry, not by process group |
+| STOY | Opaque override-redirect window, kept on top of every newly mapped window |
+| F10 recovery | `XGrabKey` on the root window (works with NumLock/CapsLock) |
+| Admin/test control | Line-based FIFO (`start N`, `stop N`, `stoy on|off|toggle`, `quit`) and an atomically written status file |
+
+Layout is the fixed three-cell layout (left, top right, bottom right).
+F9 toggles STOY in the spike only.
+
+## Runtime dependencies
+
+`libc`, `libX11` (and its own `libxcb`, `libXau`, `libXdmcp`) and an X server
+(`xserver-xorg`). libstdc++ is linked statically.
+
+## Build and test
+
+```sh
+sudo apt-get install cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool
+cmake -S spikes/x11-wm -B build-spike -G Ninja
+cmake --build build-spike
+ctest --test-dir build-spike --output-on-failure
+```
+
+The test starts Xvfb, runs the spike with three xterm cells (one of them a
+launcher script that opens two windows from child processes and a `setsid`
+helper) and checks placement, containment, STOY stacking, F10, stop/start,
+crash restart, process-tree stop and clean shutdown.
+
+## Try it by hand
+
+In a Linux VM (on a Mac: UTM with Ubuntu Server for ARM), install `xinit
+xserver-xorg xterm`, then on a text console:
+
+```sh
+startx ./build-spike/wonderwall-x11-spike --control /tmp/ww \
+    --cell "xterm" --cell "firefox" --cell "xterm" --
+```
+
+## Known gaps before production
+
+- Per-cell **cgroup** (cgroup v2, `cgroup.kill`) would close the last race:
+  a process that both escapes and outlives its parent within 250 ms.
+- No EWMH beyond what is needed (`_NET_SUPPORTED`, `_NET_ACTIVE_WINDOW` etc.).
+  Some applications may want more.
+- Not yet tested with Chromium/Firefox, multi-monitor, HiDPI or input methods.
+- X11 risk: Ubuntu 26.04 dropped the GNOME Xorg session, but the X.Org server
+  is still in the archive. Keep the platform layer replaceable.
