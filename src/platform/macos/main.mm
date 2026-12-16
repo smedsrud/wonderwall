@@ -88,6 +88,7 @@ struct WallCell {
     WKWebView *web = nil;            // set for a web cell (browser --app=URL)
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
+    std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
 };
 
 // The wall's content view: web cells are its subviews.
@@ -251,6 +252,7 @@ public:
             return false;
         }
         cell.app = started;
+        cell.startedAt = std::chrono::steady_clock::now();
         cell.pid = started.processIdentifier;
         cell.placed = false;
         log("cell %d: started %s (pid %d)", cell.id, bundle.c_str(), cell.pid);
@@ -972,6 +974,25 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
     supervisor->startAll(Clock::now());
     showOnlyWall();
+    // A starting app may bring itself to the front (Chrome does, despite
+    // activates = NO). In its first seconds WonderWall takes focus back:
+    // WonderWall opens as WonderWall, not as the last app it started.
+    [[NSWorkspace sharedWorkspace].notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                    for (const auto &cell : cells) {
+                        if (cell.app && app && cell.app.processIdentifier == app.processIdentifier &&
+                            std::chrono::steady_clock::now() - cell.startedAt < std::chrono::seconds(8)) {
+                            [NSApp activateIgnoringOtherApps:YES];
+                            return;
+                        }
+                    }
+                }];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.wallWindow makeKeyWindow];
     // Admin View opens at start only when there is nothing to show yet or
     // the profile could not be used; otherwise the apps are the point.
     if (profileSource != ww::ProfileSource::Profile)
