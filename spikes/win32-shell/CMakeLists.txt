@@ -2,6 +2,9 @@
 cmake_minimum_required(VERSION 3.21)
 project(WonderWallWin32Spike LANGUAGES CXX)
 
+# Static CRT for everything, core included: the .exe runs on a clean Windows
+# with no redistributables, and mixing /MT and /MD fails to link (LNK2038).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../src/core ${CMAKE_CURRENT_BINARY_DIR}/core)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -22,8 +25,6 @@ foreach(target wonderwall-win32-spike ww-probe)
     endif()
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
-        # Static CRT: the .exe runs on a clean Windows with no redistributables.
-        set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -municode)
         target_link_options(${target} PRIVATE -municode -static)
