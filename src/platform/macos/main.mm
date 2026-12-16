@@ -1,0 +1,721 @@
+// WonderWall for macOS (development platform; product target later).
+//
+// What it does today:
+//  - Admin View in a normal window, painted from the core's DisplayList
+//    with a monospaced system font. This is where the Admin View UX is tried.
+//  - Starts the profile's apps with the shared supervisor (POSIX process
+//    groups) and, when WonderWall has the Accessibility permission, moves
+//    each app's main window into its cell (AXUIElement).
+//  - STOY as a black screen-saver-level window; F10 or the window's close
+//    button handling; control FIFO and status file like the other platforms.
+//
+// Only system frameworks (AppKit, ApplicationServices). No Qt, no libraries.
+
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+#include "core/admin/admin_view.h"
+#include "core/profile/profile.h"
+#include "core/settings/settings.h"
+#include "core/storage/profile_store.h"
+#include "core/supervisor/supervisor.h"
+#include "platform/fs/native_file_system.h"
+
+#include <mach-o/dyld.h>
+
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdarg>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+using Clock = ww::Clock;
+
+void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    std::fprintf(stderr, "[wonderwall] ");
+    std::vfprintf(stderr, fmt, args);
+    std::fprintf(stderr, "\n");
+    va_end(args);
+}
+
+std::string quoteFree(std::string text)
+{
+    for (char &c : text) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    return text;
+}
+
+// ---- state ---------------------------------------------------------------
+
+ww::Profile profile;
+ww::ProfileSource profileSource = ww::ProfileSource::Default;
+std::string profileProblem;
+std::string settingsLine = "settings missing";
+ww::Settings loadedSettings;
+std::string profilePath;
+std::string controlPath;
+int controlFd = -1;
+std::string controlBuffer;
+std::vector<std::string> originalArgs;
+bool stoyOn = false;
+bool selfTest = false;
+
+struct Cell {
+    int id = 0;
+    pid_t pid = 0;      // process-group leader while running
+    bool placed = false; // window moved into the cell at least once
+};
+std::vector<Cell> cells;
+
+Cell *findCell(int id)
+{
+    for (auto &cell : cells)
+        if (cell.id == id)
+            return &cell;
+    return nullptr;
+}
+
+// Cells use the main screen's visible frame, in top-left-origin coordinates
+// (the same convention as the Accessibility API).
+ww::Rect screenArea()
+{
+    NSScreen *screen = [NSScreen mainScreen];
+    const NSRect full = screen.frame;
+    const NSRect visible = screen.visibleFrame;
+    const int top = static_cast<int>(NSMaxY(full) - NSMaxY(visible));
+    return {static_cast<int>(visible.origin.x), top, static_cast<int>(visible.size.width),
+            static_cast<int>(visible.size.height)};
+}
+
+// ---- processes -------------------------------------------------------------
+
+class PosixBackend final : public ww::ProcessBackend
+{
+public:
+    bool start(int cellId, const std::vector<std::string> &command, std::string *error) override
+    {
+        Cell *cell = findCell(cellId);
+        if (!cell || command.empty())
+            return false;
+        int report[2];
+        if (pipe(report) != 0) {
+            *error = std::string("pipe: ") + std::strerror(errno);
+            return false;
+        }
+        fcntl(report[0], F_SETFD, FD_CLOEXEC);
+        fcntl(report[1], F_SETFD, FD_CLOEXEC);
+        const pid_t pid = fork();
+        if (pid < 0) {
+            *error = std::string("fork: ") + std::strerror(errno);
+            close(report[0]);
+            close(report[1]);
+            return false;
+        }
+        if (pid == 0) {
+            close(report[0]);
+            setsid(); // own process group: stop signals the whole tree
+            std::vector<char *> argv;
+            for (const auto &arg : command)
+                argv.push_back(const_cast<char *>(arg.c_str()));
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            const int code = errno;
+            [[maybe_unused]] ssize_t n = write(report[1], &code, sizeof code);
+            _exit(127);
+        }
+        close(report[1]);
+        int childErrno = 0;
+        ssize_t n;
+        do {
+            n = read(report[0], &childErrno, sizeof childErrno);
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n == static_cast<ssize_t>(sizeof childErrno)) {
+            waitpid(pid, nullptr, 0);
+            *error = command[0] + ": " + std::strerror(childErrno);
+            log("cell %d: cannot start %s", cellId, error->c_str());
+            return false;
+        }
+        cell->pid = pid;
+        cell->placed = false;
+        log("cell %d: started pid %d (%s)", cellId, pid, command[0].c_str());
+        return true;
+    }
+
+    void requestStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId); cell && cell->pid > 0)
+            kill(-cell->pid, SIGTERM);
+    }
+
+    void forceStop(int cellId) override
+    {
+        if (Cell *cell = findCell(cellId); cell && cell->pid > 0)
+            kill(-cell->pid, SIGKILL);
+    }
+};
+
+PosixBackend backend;
+std::unique_ptr<ww::Supervisor> supervisor;
+
+void reapChildren()
+{
+    int status = 0;
+    pid_t pid;
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for (auto &cell : cells) {
+            if (cell.pid != pid)
+                continue;
+            kill(-cell.pid, SIGKILL); // take the rest of the group with it
+            log("cell %d: process %d exited", cell.id, pid);
+            cell.pid = 0;
+            supervisor->onExited(cell.id, Clock::now());
+        }
+    }
+}
+
+// Move the first window of each running app into its cell. Needs the
+// Accessibility permission (System Settings > Privacy & Security).
+void placeWindows()
+{
+    if (!AXIsProcessTrusted())
+        return;
+    const ww::Rect area = screenArea();
+    for (auto &cell : cells) {
+        if (cell.pid <= 0)
+            continue;
+        AXUIElementRef app = AXUIElementCreateApplication(cell.pid);
+        CFArrayRef windows = nullptr;
+        if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, reinterpret_cast<CFTypeRef *>(&windows)) ==
+                kAXErrorSuccess &&
+            windows && CFArrayGetCount(windows) > 0) {
+            auto window = static_cast<AXUIElementRef>(const_cast<void *>(CFArrayGetValueAtIndex(windows, 0)));
+            const ww::Rect r = profile.layout.cellRect(cell.id, area);
+            CGPoint position = CGPointMake(r.x, r.y);
+            CGSize size = CGSizeMake(r.width, r.height);
+            AXValueRef positionValue = AXValueCreate(static_cast<AXValueType>(kAXValueCGPointType), &position);
+            AXValueRef sizeValue = AXValueCreate(static_cast<AXValueType>(kAXValueCGSizeType), &size);
+            AXUIElementSetAttributeValue(window, kAXPositionAttribute, positionValue);
+            AXUIElementSetAttributeValue(window, kAXSizeAttribute, sizeValue);
+            CFRelease(positionValue);
+            CFRelease(sizeValue);
+            if (!cell.placed)
+                log("cell %d: window placed at %d,%d %dx%d", cell.id, r.x, r.y, r.width, r.height);
+            cell.placed = true;
+        }
+        if (windows)
+            CFRelease(windows);
+        CFRelease(app);
+    }
+}
+
+// ---- profile and settings ------------------------------------------------
+
+void loadEverything(const std::string &settingsPath)
+{
+    ww::NativeFileSystem fs;
+    ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
+    profile = std::move(loaded.profile);
+    profileSource = loaded.source;
+    for (const auto &problem : loaded.problems)
+        log("profile: %s", problem.c_str());
+    if (loaded.needsAdmin())
+        profileProblem = loaded.problems.empty() ? std::string() : loaded.problems.front();
+
+    const ww::LoadedSettings settings = ww::loadSettings(fs, settingsPath);
+    if (!settings.problem.empty()) {
+        log("settings: %s (failing closed)", settings.problem.c_str());
+        settingsLine = "settings broken error=\"" + quoteFree(settings.problem) + "\"";
+    } else if (settings.found) {
+        settingsLine = "settings ok apps=" + std::to_string(settings.settings.apps.size()) +
+                       (settings.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
+    }
+    loadedSettings = settings.settings;
+    ww::resolveApps(&profile, settings.settings);
+    for (const auto &warning : ww::lintProfile(profile))
+        log("warning: %s", warning.c_str());
+}
+
+} // namespace
+
+// ---- Admin View window -----------------------------------------------------
+
+@interface AdminViewWidget : NSView
+@property(nonatomic) ww::AdminView *admin;
+@property(nonatomic, strong) NSFont *font;
+@property(nonatomic) CGFloat ascent;
+@end
+
+@interface WonderWallDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property(nonatomic, strong) NSWindow *adminWindow;
+@property(nonatomic, strong) AdminViewWidget *adminWidget;
+@property(nonatomic, strong) NSWindow *stoyWindow;
+@property(nonatomic, strong) NSTimer *timer;
+- (void)openAdmin:(const char *)why;
+- (void)closeAdmin;
+- (void)setStoy:(BOOL)on;
+- (void)apply:(const ww::AdminView::Action &)action;
+- (void)writeStatus;
+@end
+
+static WonderWallDelegate *appDelegate = nil;
+static std::unique_ptr<ww::AdminView> adminView;
+
+static NSColor *toNSColor(ww::ui::Color c)
+{
+    return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:1.0];
+}
+
+@implementation AdminViewWidget
+
+- (BOOL)isFlipped
+{
+    return YES; // top-left origin, like the core's coordinates
+}
+
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    if (!self.admin)
+        return;
+    ww::ui::DisplayList list;
+    self.admin->render(&list, [](int id) {
+        const ww::CellStatus *status = supervisor->find(id);
+        return status ? std::string(ww::stateName(status->state)) : std::string();
+    });
+    for (const auto &cmd : list.commands()) {
+        const NSRect r = NSMakeRect(cmd.rect.x, cmd.rect.y, cmd.rect.width, cmd.rect.height);
+        switch (cmd.kind) {
+        case ww::ui::DrawCommand::Kind::Fill:
+            [toNSColor(cmd.color) setFill];
+            NSRectFill(r);
+            break;
+        case ww::ui::DrawCommand::Kind::Frame:
+            [toNSColor(cmd.color) setFill];
+            NSFrameRectWithWidth(r, cmd.thickness);
+            break;
+        case ww::ui::DrawCommand::Kind::Text: {
+            NSString *text = [NSString stringWithUTF8String:cmd.text.c_str()];
+            if (!text)
+                break;
+            NSDictionary *attrs = @{NSFontAttributeName : self.font,
+                                    NSForegroundColorAttributeName : toNSColor(cmd.color)};
+            [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
+            break;
+        }
+        }
+    }
+}
+
+- (void)send:(const ww::ui::InputEvent &)event
+{
+    if (!self.admin)
+        return;
+    const auto action = self.admin->handle(event);
+    [appDelegate apply:action];
+    [self setNeedsDisplay:YES];
+    [appDelegate writeStatus];
+}
+
+- (ww::ui::InputEvent)mouse:(NSEvent *)event kind:(ww::ui::InputEvent::Kind)kind
+{
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    ww::ui::InputEvent input;
+    input.kind = kind;
+    input.x = static_cast<int>(p.x);
+    input.y = static_cast<int>(p.y);
+    return input;
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseDown]];
+}
+
+- (void)mouseDragged:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseMove]];
+}
+
+- (void)mouseUp:(NSEvent *)event
+{
+    [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseUp]];
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    ww::ui::InputEvent input;
+    input.kind = ww::ui::InputEvent::Kind::KeyDown;
+    switch (event.keyCode) {
+    case 123: input.key = ww::ui::Key::Left; break;
+    case 124: input.key = ww::ui::Key::Right; break;
+    case 125: input.key = ww::ui::Key::Down; break;
+    case 126: input.key = ww::ui::Key::Up; break;
+    case 36: case 76: input.key = ww::ui::Key::Enter; break;
+    case 53: input.key = ww::ui::Key::Escape; break;
+    case 109: input.key = ww::ui::Key::F10; break;
+    case 48: input.key = ww::ui::Key::Tab; break;
+    case 101: // F9: STOY, as on the other platforms
+        [appDelegate setStoy:!stoyOn];
+        return;
+    default: return;
+    }
+    [self send:input];
+}
+
+@end
+
+@implementation WonderWallDelegate
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+    (void)note;
+    const ww::Rect area = screenArea();
+    // The Admin View window covers the usable screen, like on the kiosk.
+    NSRect frame = [NSScreen mainScreen].visibleFrame;
+    self.adminWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                             NSWindowStyleMaskMiniaturizable
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    self.adminWindow.title = @"WonderWall - Admin View";
+    self.adminWindow.delegate = self;
+    self.adminWindow.releasedWhenClosed = NO;
+    self.adminWidget = [[AdminViewWidget alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    self.adminWidget.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
+    self.adminWindow.contentView = self.adminWidget;
+    (void)area;
+
+    self.stoyWindow = [[NSWindow alloc] initWithContentRect:[NSScreen mainScreen].frame
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    self.stoyWindow.backgroundColor = NSColor.blackColor;
+    self.stoyWindow.level = NSScreenSaverWindowLevel;
+    self.stoyWindow.releasedWhenClosed = NO;
+    self.stoyWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                         NSWindowCollectionBehaviorStationary;
+
+    if (!AXIsProcessTrusted())
+        log("Accessibility permission is missing: apps start, but their windows are not moved into "
+            "cells. Allow WonderWall (or your terminal) under System Settings > Privacy & Security > "
+            "Accessibility.");
+
+    supervisor->startAll(Clock::now());
+    // On the Mac, Admin View opens at start: it is where the UX is tried out.
+    [self openAdmin:profileSource == ww::ProfileSource::Profile ? "start" : "the profile could not be used"];
+
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                  target:self
+                                                selector:@selector(tick:)
+                                                userInfo:nil
+                                                 repeats:YES];
+    if (selfTest)
+        [self runSelfTest];
+}
+
+- (void)tick:(NSTimer *)timer
+{
+    (void)timer;
+    reapChildren();
+    supervisor->tick(Clock::now());
+    placeWindows();
+    [self readControl];
+    [self writeStatus];
+    [self.adminWidget setNeedsDisplay:YES];
+}
+
+- (void)openAdmin:(const char *)why
+{
+    [self setStoy:NO];
+    const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
+                          static_cast<int>(self.adminWidget.bounds.size.height)};
+    NSDictionary *attrs = @{NSFontAttributeName : self.adminWidget.font};
+    const NSSize m = [@"M" sizeWithAttributes:attrs];
+    ww::ui::FontMetrics metrics;
+    metrics.charWidth = static_cast<int>(std::ceil(m.width));
+    metrics.lineHeight = static_cast<int>(std::ceil(m.height)) + 2;
+    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, metrics);
+    self.adminWidget.admin = adminView.get();
+    [self.adminWindow makeKeyAndOrderFront:nil];
+    [self.adminWindow makeFirstResponder:self.adminWidget];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.adminWidget setNeedsDisplay:YES];
+    log("Admin View opened (%s)", why);
+}
+
+- (void)closeAdmin
+{
+    [self.adminWindow orderOut:nil];
+    log("Admin View closed (F10 or the Dock icon opens it again)");
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)window
+{
+    (void)window;
+    // The close button behaves like Admin View's own Close (asks once if unsaved).
+    ww::ui::InputEvent input;
+    input.kind = ww::ui::InputEvent::Kind::KeyDown;
+    input.key = ww::ui::Key::Escape;
+    [self.adminWidget send:input];
+    return NO;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible
+{
+    (void)app;
+    if (!visible)
+        [self openAdmin:"Dock"];
+    return YES;
+}
+
+- (void)setStoy:(BOOL)on
+{
+    stoyOn = on;
+    if (on)
+        [self.stoyWindow orderFrontRegardless];
+    else
+        [self.stoyWindow orderOut:nil];
+    log("STOY %s", on ? "on" : "off");
+}
+
+- (void)apply:(const ww::AdminView::Action &)action
+{
+    using Kind = ww::AdminView::Action::Kind;
+    switch (action.kind) {
+    case Kind::Save: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveProfile(fs, profilePath, action.profile, &error);
+        adminView->onSaved(ok, error);
+        if (ok)
+            [self restartWithSavedProfile];
+        else
+            log("profile save failed: %s", error.c_str());
+        break;
+    }
+    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
+    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::Close: [self closeAdmin]; break;
+    case Kind::Nothing: break;
+    }
+}
+
+- (void)stopAllCells
+{
+    supervisor->stopAll(Clock::now());
+    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    while (Clock::now() < deadline && !supervisor->allDown()) {
+        reapChildren();
+        supervisor->tick(Clock::now());
+        usleep(50000);
+    }
+    for (auto &cell : cells)
+        if (cell.pid > 0)
+            kill(-cell.pid, SIGKILL);
+}
+
+- (void)restartWithSavedProfile
+{
+    log("profile saved; restarting with the new layout");
+    [self stopAllCells];
+    if (!controlPath.empty())
+        unlink(controlPath.c_str());
+    char path[4096];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size) != 0)
+        return;
+    std::vector<char *> argv;
+    for (auto &arg : originalArgs)
+        argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    execv(path, argv.data());
+    log("restart failed: %s", std::strerror(errno));
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note
+{
+    (void)note;
+    [self stopAllCells];
+    if (!controlPath.empty())
+        unlink(controlPath.c_str());
+}
+
+- (void)readControl
+{
+    if (controlFd < 0)
+        return;
+    char chunk[512];
+    ssize_t n;
+    while ((n = read(controlFd, chunk, sizeof chunk)) > 0) {
+        controlBuffer.append(chunk, static_cast<size_t>(n));
+        if (controlBuffer.size() > 4096)
+            controlBuffer.clear();
+    }
+    size_t newline;
+    while ((newline = controlBuffer.find('\n')) != std::string::npos) {
+        const ww::Command command = ww::parseCommand(controlBuffer.substr(0, newline));
+        controlBuffer.erase(0, newline + 1);
+        switch (command.kind) {
+        case ww::Command::Kind::Quit: [NSApp terminate:nil]; return;
+        case ww::Command::Kind::Stoy:
+            [self setStoy:command.toggle == ww::Command::Toggle::On ||
+                          (command.toggle == ww::Command::Toggle::Flip && !stoyOn)];
+            break;
+        case ww::Command::Kind::Invalid: log("control: %s", command.error.c_str()); break;
+        case ww::Command::Kind::Report: break;
+        default: supervisor->apply(command, Clock::now()); break;
+        }
+    }
+}
+
+- (void)writeStatus
+{
+    if (controlPath.empty())
+        return;
+    const std::string path = controlPath + ".status";
+    const std::string tmp = path + ".tmp";
+    FILE *file = std::fopen(tmp.c_str(), "w");
+    if (!file)
+        return;
+    const std::string problem = quoteFree(profileProblem);
+    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource), problem.empty() ? "" : " error=\"",
+                 problem.c_str(), problem.empty() ? "" : "\"");
+    std::fprintf(file, "%s\n", settingsLine.c_str());
+    std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
+    std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
+    std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
+    for (const auto &cell : cells) {
+        const std::string extra = " pid=" + std::to_string(cell.pid) + (cell.placed ? " placed=1" : " placed=0");
+        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+    }
+    std::fclose(file);
+    std::rename(tmp.c_str(), path.c_str());
+}
+
+// --self-test: used by CI on the macOS runner. Drives Admin View through its
+// own API, renders it into an image, and exits with 0 or 1.
+- (void)runSelfTest
+{
+    int failures = 0;
+    const auto check = [&](bool ok, const char *what) {
+        std::printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    check(self.adminWindow.visible, "Admin View window is shown");
+    check(adminView != nullptr && adminView->profile().layout.cells().size() == 3, "profile has three cells");
+    const ww::Rect r2 = adminView->previewCellRect(2);
+    ww::ui::InputEvent click;
+    click.kind = ww::ui::InputEvent::Kind::MouseDown;
+    click.x = r2.x + r2.width / 2;
+    click.y = r2.y + r2.height / 2;
+    [self.adminWidget send:click];
+    check(adminView->selectedCell() == 2, "clicking cell 2 selects it");
+    for (const auto &b : adminView->buttons()) {
+        if (b.id == "split-h") {
+            ww::ui::InputEvent press;
+            press.kind = ww::ui::InputEvent::Kind::MouseDown;
+            press.x = b.rect.x + 4;
+            press.y = b.rect.y + 4;
+            [self.adminWidget send:press];
+        }
+    }
+    check(adminView->profile().layout.cells().size() == 4, "Split adds a cell");
+
+    // Render the view into a bitmap: proves the drawing code runs on macOS.
+    NSBitmapImageRep *bitmap = [self.adminWidget bitmapImageRepForCachingDisplayInRect:self.adminWidget.bounds];
+    [self.adminWidget cacheDisplayInRect:self.adminWidget.bounds toBitmapImageRep:bitmap];
+    NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    const char *out = std::getenv("WW_SELFTEST_PNG");
+    if (out && png)
+        [png writeToFile:[NSString stringWithUTF8String:out] atomically:YES];
+    check(png.length > 1000, "Admin View renders to an image");
+    NSColor *centre = [bitmap colorAtX:static_cast<NSInteger>(r2.x + 4) y:static_cast<NSInteger>(r2.y + 40)];
+    check(centre != nil, "rendered pixels can be read back");
+    std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
+    std::fflush(stdout);
+    [self stopAllCells];
+    std::exit(failures ? 1 : 0);
+}
+
+@end
+
+int main(int argc, char **argv)
+{
+    std::string settingsPath;
+    for (int i = 0; i < argc; ++i)
+        originalArgs.emplace_back(argv[i]);
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--profile" && i + 1 < argc) {
+            profilePath = argv[++i];
+        } else if (arg == "--settings" && i + 1 < argc) {
+            settingsPath = argv[++i];
+        } else if (arg == "--control" && i + 1 < argc) {
+            controlPath = argv[++i];
+        } else if (arg == "--self-test") {
+            selfTest = true;
+        } else {
+            std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n");
+            return 2;
+        }
+    }
+    if (profilePath.empty()) {
+        std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n");
+        return 2;
+    }
+    if (settingsPath.empty()) {
+        const auto slash = profilePath.find_last_of('/');
+        settingsPath = (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
+                       "settings.json";
+    }
+    loadEverything(settingsPath);
+    for (const auto &layoutCell : profile.layout.cells()) {
+        Cell cell;
+        cell.id = layoutCell.id;
+        cells.push_back(cell);
+    }
+    supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (!controlPath.empty()) {
+        unlink(controlPath.c_str());
+        if (mkfifo(controlPath.c_str(), 0600) == 0)
+            controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        else
+            log("cannot create control FIFO %s: %s", controlPath.c_str(), std::strerror(errno));
+    }
+
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        appDelegate = [[WonderWallDelegate alloc] init];
+        app.delegate = appDelegate;
+        [app run];
+    }
+    return 0;
+}

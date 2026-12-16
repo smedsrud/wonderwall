@@ -37,6 +37,19 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: macOS app self-test (Admin View window, drawing, input)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ww"
+          cat > "$RUNNER_TEMP/ww/profile.json" <<'JSON'
+          {"version": 1, "restart": true,
+           "layout": {"version": 1, "rowWeights": [1, 1], "columnWeights": [1, 1],
+             "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
+                       {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
+                       {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
+           "apps": []}
+          JSON
+          WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" timeout 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
 
   core-sanitizers:
     runs-on: ubuntu-24.04
