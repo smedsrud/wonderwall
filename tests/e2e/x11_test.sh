@@ -141,30 +141,30 @@ expect_geometry cell1 "0 0 640 800" "fullscreen request stays inside the cell"
 echo "--- STOY and F10"
 cc -o "$WORK/x11_stoy_probe" "$HERE/x11_stoy_probe.c" -lX11
 echo "stoy on" > "$CONTROL"
-wait_for "STOY mapped" is_viewable "WonderWall STOY" && pass "STOY mask is shown" || fail "STOY mask is shown"
+wait_for "STOY mapped" is_viewable "WonderWall scramble" && pass "STOY mask is shown" || fail "STOY mask is shown"
 sleep 0.3
 "$WORK/x11_stoy_probe" noise 0 0 1280 800 && pass "STOY shows moving TV static, not a black screen" \
     || fail "STOY shows moving TV static, not a black screen"
 # xwininfo lists children top of the stack first.
 top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
-[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY is topmost" || fail "STOY is topmost (top: $top)"
+[[ "$top" == *"WonderWall scramble"* ]] && pass "STOY is topmost" || fail "STOY is topmost (top: $top)"
 xdotool search --name '^cell2$' windowmap windowraise >/dev/null 2>&1 || true
 sleep 0.3
 top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
-[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays on top when a client raises itself" \
+[[ "$top" == *"WonderWall scramble"* ]] && pass "STOY stays on top when a client raises itself" \
     || fail "STOY stays on top when a client raises itself (top: $top)"
 echo "--- STOY hardening"
 "$WORK/x11_stoy_probe" popup 3 &
 POPUP_PID=$!
 sleep 1.5
 top=$(xwininfo -root -children | grep -E '^\s+0x' | head -1)
-[[ "$top" == *"WonderWall STOY"* ]] && pass "STOY stays above a popup that keeps raising itself" \
+[[ "$top" == *"WonderWall scramble"* ]] && pass "STOY stays above a popup that keeps raising itself" \
     || fail "STOY stays above a popup that keeps raising itself (top: $top)"
 wait "$POPUP_PID" 2>/dev/null || true
 "$WORK/x11_stoy_probe" grabbed && pass "keyboard is held by WonderWall while STOY is on (keys never reach hidden apps)" \
     || fail "keyboard is held by WonderWall while STOY is on"
 xdotool key F10
-wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall STOY' | grep -q IsViewable" \
+wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall scramble' | grep -q IsViewable" \
     && pass "F10 removes STOY (recovery path)" || fail "F10 removes STOY (recovery path)"
 wait_for "admin open" grep -q '^admin open' "$STATUS" && pass "F10 opens Admin View" || fail "F10 opens Admin View"
 xdotool key Escape

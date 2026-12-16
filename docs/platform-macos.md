@@ -56,8 +56,8 @@ Admin View saves over the profile.
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
-| STOY (privacy mask, TV static) | **F9** or **Ctrl+Option+Cmd+9**; the menu *WonderWall > STOY on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "stoy on"` |
-| **Get out of STOY / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also during STOY |
+| Scramble (privacy mask) | **F9** or **Ctrl+Option+Cmd+9** (whole screen); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on"` or `"scramble on cells"` |
+| **Get out of scramble / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also during scramble |
 
 F9/F10 are global hotkeys; on a MacBook they need the fn key unless *Use F1,
 F2, etc. keys as standard function keys* is on, which is why Ctrl+Option+Cmd+9
@@ -108,7 +108,7 @@ minute). The terminal that started WonderWall logs every start and exit.
 ## Status and control
 
 ```sh
-cat /tmp/ww.status            # profile, settings, STOY, Admin View, every cell
-wonderwall --profile P --send "stop 2"   # start N, stop N, restart N, stoy on|off|toggle, quit
+cat /tmp/ww.status            # profile, settings, scramble, Admin View, every cell
+wonderwall --profile P --send "stop 2"   # start N, stop N, restart N, scramble on|off|toggle [LOOK] [cells], quit
 echo "stop 2" > /tmp/ww       # the same, when started with --control /tmp/ww
 ```

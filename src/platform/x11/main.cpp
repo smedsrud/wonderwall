@@ -369,53 +369,32 @@ ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" c
 std::string logoPathFor(const std::string &profilePath);
 bool stoyReload = true; // set when STOY turns on: a replaced scramble-vN.png shows
 
-// STOY looks per cell: the pictures (v1 .., from scramble-vN.png next to the
-// profile, or a built-in broken screen) are made into one still picture of the
-// whole screen when STOY turns on; static moves where the look is static.
-struct StoyPlan {
-    Pixmap picture = None;           // None: static everywhere
-    bool staticEverywhere = true;    // the global look is static: static first, pictures over it
-    std::vector<ww::Rect> overlays;  // cells drawn over the base: pictures or static
-    bool animated = true;            // static somewhere: redraw about 15 times a second
-};
-StoyPlan stoyPlan;
+// Scramble looks v1 ..: one still picture of the whole screen from scramble-vN.png
+// next to the profile (or a built-in broken screen), made when scramble turns
+// on. "scramble on cells" covers only the marked cells, each with its own
+// window showing its part of the same picture (or static).
+unsigned long pixelFor(ww::ui::Color c);
+Pixmap stoyPicture = None;
+bool stoyCells = false;
+std::vector<std::pair<Window, ww::Rect>> cellMasks;
 
 void planStoy()
 {
     stoyReload = false;
-    if (stoyPlan.picture != None)
-        XFreePixmap(dpy, stoyPlan.picture);
-    stoyPlan = {};
-    stoyPlan.staticEverywhere = stoyStyle == ww::image::StoyStyle::Static;
-    const auto rects = profile.layout.cellRects({0, 0, screenW, screenH});
-    std::vector<ww::image::StoyStyle> looks;
-    bool anyPicture = !stoyPlan.staticEverywhere, anyStatic = stoyPlan.staticEverywhere;
-    for (std::size_t i = 0; i < rects.size(); ++i) {
-        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
-        looks.push_back(look);
-        const bool isStatic = look == ww::image::StoyStyle::Static;
-        if (isStatic != stoyPlan.staticEverywhere)
-            stoyPlan.overlays.push_back(rects[i]);
-        anyPicture = anyPicture || !isStatic;
-        anyStatic = anyStatic || isStatic;
-    }
-    stoyPlan.animated = anyStatic;
-    if (!anyPicture)
+    if (stoyPicture != None)
+        XFreePixmap(dpy, stoyPicture);
+    stoyPicture = None;
+    if (stoyStyle == ww::image::StoyStyle::Static)
         return;
     const std::string logo = logoPathFor(profilePathForSave);
-    const std::string dir = logo.substr(0, logo.size() - 8); // 8: "logo.png"
-    const auto png = [&](ww::image::StoyStyle look) {
-        std::string bytes, error;
-        ww::NativeFileSystem fs;
-        if (!fs.read(dir + ww::image::stoyFileName(look), &bytes, &error))
-            log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(look), dir.c_str(),
-                ww::image::stoyFileName(look).c_str());
-        return bytes;
-    };
+    const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(stoyStyle); // 8: "logo.png"
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(file, &png, &error))
+        log("scramble %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
     GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
-    stoyPlan.picture = pixmapFromBgra(ww::image::stoyScreen(screenW, screenH, stoyStyle, rects, looks,
-                                                            static_cast<std::uint32_t>(std::rand()), png),
-                                      screenW, screenH, gc);
+    stoyPicture = pixmapFromBgra(ww::image::stoyPicture(stoyStyle, screenW, screenH, static_cast<std::uint32_t>(std::rand()), png),
+                                 screenW, screenH, gc);
     XFreeGC(dpy, gc);
 }
 
@@ -425,44 +404,66 @@ void drawStoy()
         return;
     if (stoyReload)
         planStoy();
-    const auto noise = [](int x, int y, int w, int h) {
-        if (stoyTiles.empty() || !stoyGc)
-            return;
-        XFillRectangle(dpy, stoyMask, stoyGc, x, y, static_cast<unsigned>(std::max(0, w)), static_cast<unsigned>(std::max(0, h)));
-    };
-    const auto picture = [](int x, int y, int w, int h) {
-        GC gc = XCreateGC(dpy, stoyMask, 0, nullptr);
-        XCopyArea(dpy, stoyPlan.picture, stoyMask, gc, x, y, static_cast<unsigned>(std::max(0, w)),
-                  static_cast<unsigned>(std::max(0, h)), x, y);
-        XFreeGC(dpy, gc);
-    };
-    if (!stoyTiles.empty() && stoyGc) {
+    std::vector<std::pair<Window, ww::Rect>> targets = cellMasks;
+    if (!stoyCells)
+        targets = {{stoyMask, {0, 0, screenW, screenH}}};
+    if (stoyPicture == None && !stoyTiles.empty() && stoyGc) {
         XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
         XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
     }
-    if (stoyPlan.staticEverywhere)
-        noise(0, 0, screenW, screenH);
-    else if (stoyPlan.picture != None)
-        picture(0, 0, screenW, screenH);
-    for (const ww::Rect &r : stoyPlan.overlays) {
-        if (stoyPlan.staticEverywhere && stoyPlan.picture != None)
-            picture(r.x, r.y, r.width, r.height);
-        else if (!stoyPlan.staticEverywhere)
-            noise(r.x, r.y, r.width, r.height);
+    for (const auto &[window, r] : targets) {
+        const auto w = static_cast<unsigned>(std::max(0, r.width)), h = static_cast<unsigned>(std::max(0, r.height));
+        if (stoyPicture != None) {
+            GC gc = XCreateGC(dpy, window, 0, nullptr);
+            XCopyArea(dpy, stoyPicture, window, gc, r.x, r.y, w, h, 0, 0); // this window's part of the screen
+            XFreeGC(dpy, gc);
+        } else if (!stoyTiles.empty() && stoyGc) {
+            XFillRectangle(dpy, window, stoyGc, 0, 0, w, h);
+        }
     }
 }
 
 void raiseStoy()
 {
-    if (stoyOn)
+    if (stoyOn && !stoyCells)
         XRaiseWindow(dpy, stoyMask);
+    for (const auto &mask : cellMasks)
+        XRaiseWindow(dpy, mask.first);
 }
 
 void setStoy(bool on)
 {
+    for (const auto &mask : cellMasks)
+        XDestroyWindow(dpy, mask.first);
+    cellMasks.clear();
     stoyOn = on;
     stoyReload = stoyReload || on;
-    if (on) {
+    if (on && stoyCells) { // only the marked cells; no grabs: the rest of the screen stays usable
+        XUngrabKeyboard(dpy, CurrentTime);
+        XUngrabPointer(dpy, CurrentTime);
+        XUnmapWindow(dpy, stoyMask);
+        const auto rects = profile.layout.cellRects({0, 0, screenW, screenH});
+        for (std::size_t i = 0; i < rects.size(); ++i) {
+            if (!profile.layout.cells()[i].scramble)
+                continue;
+            const ww::Rect &r = rects[i];
+            XSetWindowAttributes attrs{};
+            attrs.override_redirect = True;
+            attrs.background_pixel = pixelFor({128, 128, 128});
+            attrs.event_mask = ExposureMask | ButtonPressMask; // clicks stop here, never reach the app
+            const Window mask = XCreateWindow(dpy, root, r.x, r.y, static_cast<unsigned>(std::max(1, r.width)),
+                                              static_cast<unsigned>(std::max(1, r.height)), 0, CopyFromParent, InputOutput,
+                                              CopyFromParent, CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+            XStoreName(dpy, mask, "WonderWall scramble cell");
+            XMapRaised(dpy, mask);
+            cellMasks.push_back({mask, r});
+        }
+        if (cellMasks.empty()) {
+            log("scramble on cells: no cell is marked (Admin View: Scramble this cell)");
+            stoyOn = false;
+        }
+        drawStoy();
+    } else if (on) {
         XMapRaised(dpy, stoyMask);
         // While STOY is on, no key or click may reach the hidden apps. The
         // active grabs route everything to WonderWall; F9/F10 still work
@@ -483,7 +484,7 @@ void setStoy(bool on)
         XUnmapWindow(dpy, stoyMask);
     }
     XFlush(dpy);
-    log("STOY %s", on ? "on" : "off");
+    log("scramble %s", !stoyOn ? "off" : stoyCells ? "on (marked cells)" : "on");
 }
 
 void focus(Window window)
@@ -882,7 +883,7 @@ void runTimers()
 {
     const auto now = Clock::now();
     static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
-    if (stoyOn && stoyPlan.animated && now >= nextStoy) { // about 15 frames a second
+    if (stoyOn && stoyStyle == ww::image::StoyStyle::Static && now >= nextStoy) { // about 15 frames a second
         drawStoy();
         nextStoy = now + std::chrono::milliseconds(66);
     }
@@ -931,7 +932,8 @@ void writeStatus()
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "stoy %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::fprintf(file, "scramble %s%s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "",
+                 stoyOn && stoyCells ? " cells" : "");
     std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
     if (admin.open && admin.view) {
         // Geometry of the Admin View controls, for automated tests and support.
@@ -968,8 +970,10 @@ bool handleCommand(const std::string &line)
     case ww::Command::Kind::Quit:
         return false;
     case ww::Command::Kind::Stoy:
-        if (!command.style.empty() && ww::image::parseStoyStyle(command.style, &stoyStyle) && stoyOn)
-            drawStoy(); // already on: show the new look now
+        if (!command.style.empty())
+            ww::image::parseStoyStyle(command.style, &stoyStyle);
+        if (command.toggle != ww::Command::Toggle::Off)
+            stoyCells = command.cells;
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         return true;
@@ -1430,7 +1434,7 @@ void initStoy()
     stoyMask = XCreateWindow(dpy, root, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
                              CopyFromParent, InputOutput, CopyFromParent,
                              CWOverrideRedirect | CWBackPixel | CWEventMask, &maskAttrs);
-    XStoreName(dpy, stoyMask, "WonderWall STOY");
+    XStoreName(dpy, stoyMask, "WonderWall scramble");
     stoyGc = XCreateGC(dpy, stoyMask, 0, nullptr);
     for (std::uint32_t seed = 1; seed <= 6; ++seed)
         stoyTiles.push_back(pixmapFromBgra(ww::image::noiseTile(256, seed * 2654435761u, 2), 256, 256, stoyGc));
@@ -1598,7 +1602,8 @@ void handleEvent(XEvent &event)
     case Expose:
         if (event.xexpose.count == 0 && event.xexpose.window == wall.window)
             drawWall();
-        else if (event.xexpose.count == 0 && event.xexpose.window == stoyMask)
+        else if (event.xexpose.count == 0 && (event.xexpose.window == stoyMask ||
+                                                std::any_of(cellMasks.begin(), cellMasks.end(), [&](const auto &m) { return m.first == event.xexpose.window; })))
             drawStoy();
         break;
     case MapNotify:
@@ -1635,6 +1640,7 @@ void handleEvent(XEvent &event)
             // Recovery path: always reachable, even with STOY on.
             openAdmin("F10");
         } else if (sym == XK_F9) {
+            stoyCells = false; // F9 scrambles the whole screen
             setStoy(!stoyOn);
         }
         break;
@@ -1647,7 +1653,7 @@ void handleEvent(XEvent &event)
 void usage()
 {
     std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|v1|v2|v3], quit)\n"
+                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v9] [cells], quit)\n"
                          "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
                          "Settings default to settings.json next to the profile.\n");
 }

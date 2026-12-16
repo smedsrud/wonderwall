@@ -13,7 +13,7 @@ computer, for example over SSH. There are two parts:
   after *Save* in Admin View. A file that cannot be used is ignored and
   logged; the wall keeps running as it was.
 
-Live actions (start, stop, STOY, quit) go to the running WonderWall through
+Live actions (start, stop, scramble, quit) go to the running WonderWall through
 its control channel. See the platform sections below.
 
 ## Configuration commands
@@ -34,7 +34,7 @@ wonderwall --profile $P config add-column 2             # new empty cells right 
 wonderwall --profile $P config delete 3                 # delete cell 3 and its app; a neighbour takes its place
 wonderwall --profile $P config sizes columns 2,1        # relative sizes of all columns (or rows)
 wonderwall --profile $P config borders on               # lines between the cells (off to remove)
-wonderwall --profile $P config scramble 2 v1            # STOY look of cell 2: default, static, v1 .. v9
+wonderwall --profile $P config scramble 2 on            # mark cell 2 for "scramble on cells" (off to unmark)
 wonderwall --profile $P config check                    # is the profile valid, as Save would see it?
 wonderwall --profile $P config logo /path/to/our-logo.png  # the picture in empty cells (logo none: no picture)
 wonderwall config help
@@ -73,4 +73,4 @@ Rules are the same as in Admin View:
 | Ubuntu and macOS | `wonderwall --profile P --send "stop 2"` works from any terminal, also over SSH: the line is left in `P.commands` and WonderWall runs it within a second. Tests also use `echo "stop 2" > /tmp/ww` (the `--control` FIFO). Status: `cat /tmp/ww.status` |
 | Windows | `wonderwall --profile P --send "stop 2"`. In an SSH session the wall's desktop cannot be reached directly, so the command is left in `P.commands` and WonderWall runs it within a second. Status: the `--status` file |
 
-Commands: `start N`, `stop N`, `restart N`, `stoy on|off|toggle [static|v1|v2|v3]` (the look: TV static, or your own pictures `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` next to the profile; the last one chosen stays until WonderWall restarts), `status` (writes the status file now), `quit`. Start and stop act on what runs now and are not saved: the next start of WonderWall, or Save, starts every cell again.
+Commands: `start N`, `stop N`, `restart N`, `scramble on|off|toggle [static|v1 .. v9] [cells]` (the look: TV static, or your own pictures `scramble-v1.png` .. `scramble-v9.png` next to the profile, one look over the whole screen; the last one chosen stays until WonderWall restarts; with `cells`, only the cells marked with `config scramble CELL on` or "Scramble this cell" in Admin View are covered; `stoy` is an old name), `status` (writes the status file now), `quit`. Start and stop act on what runs now and are not saved: the next start of WonderWall, or Save, starts every cell again.

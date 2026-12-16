@@ -7,7 +7,6 @@
 #include "core/ui/display_list.h"
 
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,16 +54,6 @@ std::string stoyFileName(StoyStyle style);
 // usable file a built-in broken screen is shown instead (v2: cracked glass,
 // v1 and v3: a dead LCD), so STOY never shows the apps.
 std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png);
-// STOY with a look per cell: the whole screen in the global look, and every
-// cell whose look differs drawn in its own (its picture fitted to the cell).
-// `looks` are the cells' looks, already resolved (a cell on "default" has the
-// global one), in the order of `rects`. `png` gives a look's file bytes.
-// Static areas are left black: the platform animates static there.
-std::vector<std::uint8_t> stoyScreen(int w, int h, StoyStyle global, const std::vector<Rect> &rects,
-                                     const std::vector<StoyStyle> &looks, std::uint32_t seed,
-                                     const std::function<std::string(StoyStyle)> &png);
-// A cell's scramble setting ("" or "default", "static", "v1" ..) as a look.
-StoyStyle cellStoyLook(const std::string &setting, StoyStyle global);
 // A dead LCD panel: an ink blot bleeding in from one side with a rainbow edge,
 // and coloured lines running across the whole screen.
 std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed);

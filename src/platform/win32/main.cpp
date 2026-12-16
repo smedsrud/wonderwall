@@ -243,9 +243,15 @@ BOOL CALLBACK demoteAboveStoy(HWND hwnd, LPARAM)
     return TRUE;
 }
 
+bool stoyCells = false;        // "scramble on cells": only the cells marked in Admin View
+std::vector<HWND> cellMasks;   // one window per marked cell
+
 void raiseStoy()
 {
-    if (stoyOn) {
+    if (stoyOn && stoyCells) {
+        for (HWND mask : cellMasks)
+            SetWindowPos(mask, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (stoyOn) {
         EnumWindows(demoteAboveStoy, 0); // top to bottom, stops at STOY
         SetWindowPos(stoyWindow, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -271,22 +277,33 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
 
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
 
+// Scramble looks v1 ..: one still picture of the whole screen, made when
+// scramble turns on. "scramble on cells" covers only the marked cells, each
+// with its own window showing its part of the same picture (or static).
 struct StoyPlan {
-    std::vector<std::uint8_t> picture; // empty: static everywhere
+    std::vector<std::uint8_t> picture; // empty: static
     int w = 0, h = 0;
-    bool staticEverywhere = true;      // the global look is static: static first, pictures over it
-    std::vector<ww::Rect> overlays;    // cells drawn over the base: pictures or static
-    bool animated = true;              // static somewhere: redraw about 15 times a second
+    POINT origin{};                    // the monitor's top left on the desktop
 };
 StoyPlan stoyPlan;
-void planStoy(int w, int h, int ox, int oy);
+void planStoy(int w, int h, POINT origin);
+
+void invalidateStoy()
+{
+    InvalidateRect(stoyWindow, nullptr, FALSE);
+    for (HWND mask : cellMasks)
+        InvalidateRect(mask, nullptr, FALSE);
+}
 
 void setStoy(bool on)
 {
+    for (HWND mask : cellMasks)
+        DestroyWindow(mask);
+    cellMasks.clear();
     stoyOn = on;
-    if (on && !stoyKeyboardHook)
+    if (on && !stoyCells && !stoyKeyboardHook)
         stoyKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, stoyKeyboardProc, GetModuleHandleW(nullptr), 0);
-    if (!on && stoyKeyboardHook) {
+    if ((!on || stoyCells) && stoyKeyboardHook) { // only the cells: the keyboard stays with the apps
         UnhookWindowsHookEx(stoyKeyboardHook);
         stoyKeyboardHook = nullptr;
     }
@@ -296,19 +313,39 @@ void setStoy(bool on)
         info.cbSize = sizeof info;
         GetMonitorInfoW(monitor, &info);
         const RECT m = info.rcMonitor;
-        SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        planStoy(m.right - m.left, m.bottom - m.top, area.left - m.left, area.top - m.top);
-        if (stoyPlan.animated)
+        planStoy(m.right - m.left, m.bottom - m.top, {m.left, m.top});
+        if (stoyCells) {
+            ShowWindow(stoyWindow, SW_HIDE);
+            const auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top});
+            for (std::size_t i = 0; i < rects.size(); ++i) {
+                if (!profile.layout.cells()[i].scramble)
+                    continue;
+                const ww::Rect &r = rects[i];
+                if (HWND mask = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStoyClass,
+                                                L"WonderWall scramble cell", WS_POPUP | WS_VISIBLE, area.left + r.x,
+                                                area.top + r.y, r.width, r.height, nullptr, nullptr,
+                                                GetModuleHandleW(nullptr), nullptr))
+                    cellMasks.push_back(mask);
+            }
+            if (cellMasks.empty()) {
+                log(L"scramble on cells: no cell is marked (Admin View: Scramble this cell)");
+                stoyOn = false;
+                return;
+            }
+        } else {
+            SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        if (stoyPlan.picture.empty())
             SetTimer(controlWindow, kTimerStoy, 66, nullptr); // about 15 frames of static a second
         else
             KillTimer(controlWindow, kTimerStoy); // a still picture
-        InvalidateRect(stoyWindow, nullptr, FALSE);
+        invalidateStoy();
     } else {
         KillTimer(controlWindow, kTimerStoy);
         ShowWindow(stoyWindow, SW_HIDE);
     }
-    log(L"STOY %ls", on ? L"on" : L"off");
+    log(L"scramble %ls", !stoyOn ? L"off" : stoyCells ? L"on (marked cells)" : L"on");
 }
 
 // Decide what a newly shown or moved top-level window is.
@@ -737,7 +774,8 @@ void writeStatus()
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "stoy %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::fprintf(file, "scramble %s%s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "",
+                 stoyOn && stoyCells ? " cells" : "");
     std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
     if (admin.open && admin.view) {
         // Admin View geometry in screen pixels, for automated tests and support.
@@ -891,6 +929,8 @@ bool handleCommand(const std::wstring &line)
     case ww::Command::Kind::Stoy:
         if (!command.style.empty())
             ww::image::parseStoyStyle(command.style, &stoyStyle);
+        if (command.toggle != ww::Command::Toggle::Off)
+            stoyCells = command.cells;
         setStoy(command.toggle == ww::Command::Toggle::On ||
                 (command.toggle == ww::Command::Toggle::Flip && !stoyOn));
         break;
@@ -1204,13 +1244,14 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 openAdmin(L"F10");
             }
         } else if (wparam == kHotkeyF9) {
+            stoyCells = false; // F9 scrambles the whole screen
             setStoy(!stoyOn);
         }
         return 0;
     case WM_TIMER:
         if (wparam == kTimerStoy) {
             if (stoyOn)
-                InvalidateRect(stoyWindow, nullptr, FALSE); // next frame of static
+                invalidateStoy(); // next frame of static
         } else if (wparam == kTimerFrame) {
             animateTickers();
         } else {
@@ -1243,84 +1284,44 @@ BITMAPINFO dibInfo(int w, int h)
 
 std::wstring logoPathFor(const std::wstring &profilePath);
 
-// STOY looks per cell: the pictures (v1 .., from scramble-vN.png next to the
-// profile, or a built-in broken screen) are made into one still picture of the
-// whole screen when STOY turns on; static moves where the look is static.
-void planStoy(int w, int h, int ox, int oy) // ox, oy: the work area inside the STOY window
+void planStoy(int w, int h, POINT origin)
 {
     stoyPlan = {};
-    stoyPlan.staticEverywhere = stoyStyle == ww::image::StoyStyle::Static;
-    auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top});
-    std::vector<ww::image::StoyStyle> looks;
-    bool anyPicture = !stoyPlan.staticEverywhere, anyStatic = stoyPlan.staticEverywhere;
-    for (std::size_t i = 0; i < rects.size(); ++i) {
-        rects[i].x += ox;
-        rects[i].y += oy;
-        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
-        looks.push_back(look);
-        const bool isStatic = look == ww::image::StoyStyle::Static;
-        if (isStatic != stoyPlan.staticEverywhere)
-            stoyPlan.overlays.push_back(rects[i]);
-        anyPicture = anyPicture || !isStatic;
-        anyStatic = anyStatic || isStatic;
-    }
-    stoyPlan.animated = anyStatic;
-    if (!anyPicture)
+    stoyPlan.origin = origin;
+    if (stoyStyle == ww::image::StoyStyle::Static)
         return;
     const std::wstring logo = logoPathFor(profilePathForSave);
-    const std::wstring dir = logo.substr(0, logo.size() - 8); // 8: "logo.png"
-    const auto png = [&](ww::image::StoyStyle look) {
-        const std::wstring file = dir + widen(ww::image::stoyFileName(look));
-        std::string bytes, error;
-        ww::NativeFileSystem fs;
-        if (!fs.read(narrow(file), &bytes, &error))
-            log(L"STOY %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(look)).c_str(),
-                file.c_str());
-        return bytes;
-    };
-    stoyPlan.picture = ww::image::stoyScreen(w, h, stoyStyle, rects, looks, static_cast<std::uint32_t>(GetTickCount64()), png);
+    const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(stoyStyle)); // 8: "logo.png"
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(narrow(file), &png, &error))
+        log(L"scramble %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(stoyStyle)).c_str(),
+            file.c_str());
+    stoyPlan.picture = ww::image::stoyPicture(stoyStyle, w, h, static_cast<std::uint32_t>(GetTickCount64()), png);
     stoyPlan.w = w;
     stoyPlan.h = h;
 }
 
-void paintStoy(HDC target, int w, int h)
+// Paints the full-screen mask or one cell's mask: its part of the picture, or static.
+void paintStoy(HDC target, HWND hwnd, int w, int h)
 {
-    const auto noise = [&](const RECT &clip) {
-        if (stoyTiles.empty())
-            return;
-        const auto &tile = stoyTiles[stoyFrame % stoyTiles.size()];
-        const BITMAPINFO info = dibInfo(256, 256);
-        const int dx = -static_cast<int>(GetTickCount64() * 7919 % 256), dy = -static_cast<int>(GetTickCount64() * 104729 % 256);
-        const int saved = SaveDC(target);
-        IntersectClipRect(target, clip.left, clip.top, clip.right, clip.bottom);
-        for (int y = dy; y < h; y += 256)
-            for (int x = dx; x < w; x += 256)
-                SetDIBitsToDevice(target, x, y, 256, 256, 0, 0, 0, 256, tile.data(), &info, DIB_RGB_COLORS);
-        RestoreDC(target, saved);
-    };
-    const auto picture = [&](const RECT &clip) {
-        if (stoyPlan.picture.empty())
-            return;
+    if (!stoyPlan.picture.empty()) {
+        RECT where{};
+        GetWindowRect(hwnd, &where);
         const BITMAPINFO info = dibInfo(stoyPlan.w, stoyPlan.h);
-        const int saved = SaveDC(target);
-        IntersectClipRect(target, clip.left, clip.top, clip.right, clip.bottom);
-        SetDIBitsToDevice(target, 0, 0, static_cast<DWORD>(stoyPlan.w), static_cast<DWORD>(stoyPlan.h), 0, 0, 0,
+        SetDIBitsToDevice(target, stoyPlan.origin.x - where.left, stoyPlan.origin.y - where.top,
+                          static_cast<DWORD>(stoyPlan.w), static_cast<DWORD>(stoyPlan.h), 0, 0, 0,
                           static_cast<UINT>(stoyPlan.h), stoyPlan.picture.data(), &info, DIB_RGB_COLORS);
-        RestoreDC(target, saved);
-    };
-    ++stoyFrame;
-    const RECT all{0, 0, w, h};
-    if (stoyPlan.staticEverywhere)
-        noise(all);
-    else
-        picture(all);
-    for (const ww::Rect &r : stoyPlan.overlays) {
-        const RECT cell{r.x, r.y, r.x + r.width, r.y + r.height};
-        if (stoyPlan.staticEverywhere)
-            picture(cell);
-        else
-            noise(cell);
+        return;
     }
+    if (stoyTiles.empty())
+        return;
+    const auto &tile = stoyTiles[stoyFrame++ % stoyTiles.size()];
+    const BITMAPINFO info = dibInfo(256, 256);
+    const int dx = -static_cast<int>(GetTickCount64() * 7919 % 256), dy = -static_cast<int>(GetTickCount64() * 104729 % 256);
+    for (int y = dy; y < h; y += 256)
+        for (int x = dx; x < w; x += 256)
+            SetDIBitsToDevice(target, x, y, 256, 256, 0, 0, 0, 256, tile.data(), &info, DIB_RGB_COLORS);
 }
 
 LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -1335,7 +1336,7 @@ LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         HDC dc = BeginPaint(hwnd, &ps);
         RECT r{};
         GetClientRect(hwnd, &r);
-        paintStoy(dc, r.right, r.bottom);
+        paintStoy(dc, hwnd, r.right, r.bottom);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1613,7 +1614,7 @@ int wmain(int argc, wchar_t **argv)
     stoyClass.lpszClassName = kStoyClass;
     RegisterClassW(&stoyClass);
     stoyWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStoyClass,
-                                 L"WonderWall STOY", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                                 L"WonderWall scramble", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                                  instance, nullptr);
 
     for (std::uint32_t seed = 1; seed <= 6; ++seed)

@@ -581,14 +581,6 @@ const char *stoyStyleName(StoyStyle style)
     return n >= 0 && n <= kMaxStoyLook ? names[n] : "static";
 }
 
-StoyStyle cellStoyLook(const std::string &setting, StoyStyle global)
-{
-    StoyStyle look = global;
-    if (setting.empty() || setting == "default" || !parseStoyStyle(setting, &look))
-        return global;
-    return look;
-}
-
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
@@ -860,35 +852,6 @@ std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32
         }
     }
     return style == StoyStyle::V2 ? crackedGlass(w, h, seed) : brokenLcd(w, h, seed);
-}
-
-std::vector<std::uint8_t> stoyScreen(int w, int h, StoyStyle global, const std::vector<Rect> &rects,
-                                     const std::vector<StoyStyle> &looks, std::uint32_t seed,
-                                     const std::function<std::string(StoyStyle)> &png)
-{
-    w = std::max(1, w);
-    h = std::max(1, h);
-    std::vector<std::uint8_t> out = global == StoyStyle::Static ? std::vector<std::uint8_t>(sz(w) * sz(h) * 4, 0)
-                                                                 : stoyPicture(global, w, h, seed, png(global));
-    for (std::size_t i = 0; i < rects.size() && i < looks.size(); ++i) {
-        // Clipped to the screen; a look like the global one is already there.
-        const Rect &c = rects[i];
-        const int x0 = std::max(0, c.x), y0 = std::max(0, c.y);
-        const int x1 = std::min(w, c.x + c.width), y1 = std::min(h, c.y + c.height);
-        if (looks[i] == global || x1 <= x0 || y1 <= y0)
-            continue;
-        std::vector<std::uint8_t> cell;
-        if (looks[i] != StoyStyle::Static)
-            cell = stoyPicture(looks[i], c.width, c.height, seed + static_cast<std::uint32_t>(i) + 1, png(looks[i]));
-        for (int y = y0; y < y1; ++y) {
-            std::uint8_t *row = out.data() + (sz(y) * sz(w) + sz(x0)) * 4;
-            if (cell.empty())
-                std::fill_n(row, sz(x1 - x0) * 4, std::uint8_t{0}); // static: animated by the platform
-            else
-                std::copy_n(cell.data() + (sz(y - c.y) * sz(c.width) + sz(x0 - c.x)) * 4, sz(x1 - x0) * 4, row);
-        }
-    }
-    return out;
 }
 
 } // namespace ww::image

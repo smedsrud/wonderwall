@@ -28,11 +28,8 @@ struct LayoutCell
     int column = 0;
     int rowSpan = 1;
     int columnSpan = 1;
-    std::string scramble; // STOY look of this cell: "" (default: the global one), "static", "v1" .. "v9"
+    bool scramble = false; // scrambled by "scramble on cells" (the rest of the screen stays visible)
 };
-
-// "", "default", "static" or "v1" .. "v9".
-bool validScramble(const std::string &look);
 
 class LayoutModel
 {
@@ -99,8 +96,8 @@ public:
     std::vector<int> rowEdges(const Rect &area) const;
 
     bool borders() const noexcept { return borders_; }
-    // The STOY look of one cell: "default", "static", "v1" .. "v9".
-    bool setScramble(int cellId, const std::string &look, std::string *error = nullptr);
+    // Mark a cell to be scrambled on its own ("scramble on cells").
+    bool setScramble(int cellId, bool on, std::string *error = nullptr);
     void setBorders(bool on) noexcept { borders_ = on; }
     static constexpr int borderWidth() noexcept { return 4; }
 

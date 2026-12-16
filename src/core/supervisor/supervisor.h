@@ -70,11 +70,12 @@ struct Command
     Kind kind = Kind::Invalid;
     int cell = 0;
     Toggle toggle = Toggle::Flip;
-    std::string style; // Stoy: "static", "v1", "v2" or "v3"; empty = as before
+    std::string style; // scramble: "static", "v1" .. "v9"; empty = as before
+    bool cells = false; // scramble: only the cells marked to be scrambled
     std::string error;
 };
 
-// Parses one control line: "start 2", "stop 2", "restart 2", "stoy on|off|toggle [static|v1|v2|v3]",
+// Parses one control line: "start 2", "stop 2", "restart 2", "scramble on|off|toggle [LOOK] [cells]",
 // "status", "quit". Strict: unknown words and extra tokens are errors.
 Command parseCommand(const std::string &line);
 

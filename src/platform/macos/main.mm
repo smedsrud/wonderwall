@@ -81,7 +81,8 @@ std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
-ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "stoy on v1" changes it
+ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "scramble on v1" changes it
+bool stoyCells = false; // "scramble on cells": only the cells marked in Admin View
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
@@ -887,6 +888,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 @property(nonatomic, strong) NSWindow *adminWindow;
 @property(nonatomic, strong) AdminViewWidget *adminWidget;
 @property(nonatomic, strong) NSWindow *stoyWindow;
+@property(nonatomic, strong) NSMutableArray<NSWindow *> *cellMasks; // "scramble on cells": one per marked cell
 @property(nonatomic, strong) NSWindow *wallWindow;
 @property(nonatomic, strong) WallView *wallView;
 @property(nonatomic, strong) NSTimer *timer;
@@ -935,17 +937,18 @@ static std::unique_ptr<ww::AdminView> adminView;
 // shown in turn at random offsets, about 15 times a second.
 @interface StoyView : NSView
 @property(nonatomic, strong) NSTimer *timer;
++ (void)makePicture;
 - (void)setRunning:(BOOL)running;
 - (void)nextFrame:(NSTimer *)timer;
 @end
 
+// The scramble picture for looks v1 ..: the whole screen, made when scramble
+// turns on and shared by the full-screen mask and the masks over single cells.
+static CGImageRef scramblePicture = nil;
+
 @implementation StoyView {
     std::vector<CGImageRef> tiles_;
     std::size_t frame_;
-    CGImageRef picture_;              // the pictures (looks v1 ..), whole screen; nil if all static
-    std::vector<CGRect> staticRects_; // where static moves over the picture (view points)
-    bool staticEverywhere_;           // the global look is static: static first, the picture over it
-    std::vector<CGRect> pictureRects_;
 }
 
 // B,G,R,255 per pixel = a little-endian 32-bit pixel with an unused top byte.
@@ -972,51 +975,24 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     }
 }
 
-- (void)makePicture // each time STOY turns on, so a replaced scramble-vN.png shows
+// Each time scramble turns on, so a replaced scramble-vN.png shows.
++ (void)makePicture
 {
-    if (picture_)
-        CGImageRelease(picture_);
-    picture_ = nil;
-    staticRects_.clear();
-    pictureRects_.clear();
-    staticEverywhere_ = stoyStyle == ww::image::StoyStyle::Static;
-    // The cells in view points (bottom-left origin) and in picture pixels (top-left).
-    const NSRect screen = self.window ? self.window.frame : [NSScreen mainScreen].frame;
-    const NSRect wall = wallFrame();
-    const CGFloat scale = self.window ? self.window.backingScaleFactor : 2; // sharp on Retina
-    const CGFloat viewH = self.bounds.size.height;
-    const auto rects = profile.layout.cellRects({0, 0, static_cast<int>(wall.size.width), static_cast<int>(wall.size.height)});
-    std::vector<ww::Rect> pixels;
-    std::vector<ww::image::StoyStyle> looks;
-    bool anyPicture = !staticEverywhere_;
-    for (std::size_t i = 0; i < rects.size(); ++i) {
-        const ww::Rect &r = rects[i];
-        const CGRect view = CGRectMake(wall.origin.x - screen.origin.x + r.x,
-                                       wall.origin.y - screen.origin.y + wall.size.height - r.y - r.height, r.width, r.height);
-        const auto look = ww::image::cellStoyLook(profile.layout.cells()[i].scramble, stoyStyle);
-        looks.push_back(look);
-        pixels.push_back({static_cast<int>(view.origin.x * scale),
-                          static_cast<int>((viewH - view.origin.y - view.size.height) * scale),
-                          static_cast<int>(view.size.width * scale), static_cast<int>(view.size.height * scale)});
-        if (look == ww::image::StoyStyle::Static && !staticEverywhere_)
-            staticRects_.push_back(view);
-        if (look != ww::image::StoyStyle::Static && staticEverywhere_)
-            pictureRects_.push_back(view);
-        anyPicture = anyPicture || look != ww::image::StoyStyle::Static;
-    }
-    if (!anyPicture)
-        return; // static everywhere, as before
-    const int w = static_cast<int>(self.bounds.size.width * scale), h = static_cast<int>(viewH * scale);
+    if (scramblePicture)
+        CGImageRelease(scramblePicture);
+    scramblePicture = nil;
+    if (stoyStyle == ww::image::StoyStyle::Static)
+        return;
+    NSScreen *screen = [NSScreen mainScreen];
+    const CGFloat scale = screen.backingScaleFactor; // sharp on Retina
+    const int w = static_cast<int>(screen.frame.size.width * scale), h = static_cast<int>(screen.frame.size.height * scale);
     const std::string dir = logoPath().substr(0, logoPath().size() - std::strlen("logo.png"));
-    const auto png = [&](ww::image::StoyStyle look) {
-        std::string bytes, error;
-        ww::NativeFileSystem fs;
-        if (!fs.read(dir + ww::image::stoyFileName(look), &bytes, &error))
-            log("STOY %s: no %s%s, showing a built-in broken screen", ww::image::stoyStyleName(look), dir.c_str(),
-                ww::image::stoyFileName(look).c_str());
-        return bytes;
-    };
-    picture_ = imageFromBgra(ww::image::stoyScreen(w, h, stoyStyle, pixels, looks, arc4random(), png), w, h);
+    const std::string file = dir + ww::image::stoyFileName(stoyStyle);
+    std::string png, error;
+    ww::NativeFileSystem fs;
+    if (!fs.read(file, &png, &error))
+        log("scramble %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
+    scramblePicture = imageFromBgra(ww::image::stoyPicture(stoyStyle, w, h, arc4random(), png), w, h);
 }
 
 - (void)setRunning:(BOOL)running
@@ -1025,8 +1001,7 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     self.timer = nil;
     if (!running)
         return;
-    [self makePicture];
-    if (picture_ && !staticEverywhere_ && staticRects_.empty()) { // only pictures: still, no timer
+    if (stoyStyle != ww::image::StoyStyle::Static) { // a still picture: no timer
         [self setNeedsDisplay:YES];
         return;
     }
@@ -1051,10 +1026,14 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 {
     (void)dirty;
     CGContextRef context = [NSGraphicsContext currentContext].CGContext;
-    if (picture_ && !staticEverywhere_) {
-        CGContextDrawImage(context, self.bounds, picture_);
-        if (staticRects_.empty())
-            return;
+    if (stoyStyle != ww::image::StoyStyle::Static && scramblePicture) {
+        // The screen's picture, placed so this window shows its own part of it.
+        const NSRect screen = [NSScreen mainScreen].frame;
+        const NSRect mine = self.window ? self.window.frame : screen;
+        CGContextDrawImage(context, CGRectMake(screen.origin.x - mine.origin.x, screen.origin.y - mine.origin.y,
+                                               screen.size.width, screen.size.height),
+                           scramblePicture);
+        return;
     }
     if (tiles_.empty()) {
         [NSColor.grayColor setFill];
@@ -1066,18 +1045,9 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     const CGFloat dx = -static_cast<CGFloat>(arc4random_uniform(256)), dy = -static_cast<CGFloat>(arc4random_uniform(256));
     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
     CGContextSaveGState(context);
-    if (staticEverywhere_)
-        CGContextClipToRect(context, self.bounds);
-    else // static only in its cells, over the picture
-        CGContextClipToRects(context, staticRects_.data(), staticRects_.size());
+    CGContextClipToRect(context, self.bounds);
     CGContextDrawTiledImage(context, CGRectMake(dx, dy, size, size), tile);
     CGContextRestoreGState(context);
-    if (picture_ && staticEverywhere_ && !pictureRects_.empty()) { // pictures in their cells, over the static
-        CGContextSaveGState(context);
-        CGContextClipToRects(context, pictureRects_.data(), pictureRects_.size());
-        CGContextDrawImage(context, self.bounds, picture_);
-        CGContextRestoreGState(context);
-    }
 }
 
 @end
@@ -1184,6 +1154,7 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     case 109: input.key = ww::ui::Key::F10; break;
     case 48: input.key = ww::ui::Key::Tab; break;
     case 101: // F9: STOY, as on the other platforms
+        stoyCells = false; // the keys and the menu scramble the whole screen
         [appDelegate setStoy:!stoyOn];
         return;
     default: return;
@@ -1205,6 +1176,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     const UInt32 which = hotKey.id;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (which == kHotKeyF9 || which == kHotKeyStoy) {
+            stoyCells = false; // the keys and the menu scramble the whole screen
             [appDelegate setStoy:!stoyOn];
         } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
             // Inside Admin View F10 acts as Close, as on the other platforms.
@@ -1249,7 +1221,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                                             keyEquivalent:@","];
     admin.target = self;
     [appMenu addItem:admin];
-    NSMenuItem *stoy = [[NSMenuItem alloc] initWithTitle:@"STOY on/off"
+    NSMenuItem *stoy = [[NSMenuItem alloc] initWithTitle:@"Scramble on/off"
                                                   action:@selector(toggleStoy:)
                                            keyEquivalent:@"s"];
     stoy.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
@@ -1308,6 +1280,7 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 - (void)toggleStoy:(id)sender
 {
     (void)sender;
+    stoyCells = false; // the keys and the menu scramble the whole screen
     [self setStoy:!stoyOn];
 }
 
@@ -1527,16 +1500,54 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
 - (void)setStoy:(BOOL)on
 {
+    for (NSWindow *mask in self.cellMasks) {
+        [static_cast<StoyView *>(mask.contentView) setRunning:NO];
+        [mask orderOut:nil];
+    }
+    [self.cellMasks removeAllObjects];
     stoyOn = on;
-    if (on) {
+    if (on)
+        [StoyView makePicture];
+    if (on && stoyCells) { // only the marked cells; the rest of the screen stays usable
+        [self.stoyWindow orderOut:nil];
+        [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:NO];
+        if (!self.cellMasks)
+            self.cellMasks = [NSMutableArray array];
+        const NSRect wall = wallFrame();
+        const auto rects = profile.layout.cellRects({0, 0, static_cast<int>(wall.size.width), static_cast<int>(wall.size.height)});
+        for (std::size_t i = 0; i < rects.size(); ++i) {
+            if (!profile.layout.cells()[i].scramble)
+                continue;
+            const ww::Rect &r = rects[i];
+            const NSRect frame = NSMakeRect(wall.origin.x + r.x, wall.origin.y + wall.size.height - r.y - r.height, r.width, r.height);
+            NSWindow *mask = [[NSWindow alloc] initWithContentRect:frame
+                                                         styleMask:NSWindowStyleMaskBorderless
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+            mask.releasedWhenClosed = NO;
+            mask.level = NSScreenSaverWindowLevel;
+            mask.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary;
+            mask.contentView = [[StoyView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+            [mask orderFrontRegardless];
+            [static_cast<StoyView *>(mask.contentView) setRunning:YES];
+            [self.cellMasks addObject:mask];
+        }
+        if (self.cellMasks.count == 0) {
+            log("scramble on cells: no cell is marked (Admin View: Scramble this cell)");
+            stoyOn = false;
+            return;
+        }
+    } else if (on) {
         // Take the keyboard as well, so F10/Esc reach the mask directly.
         [NSApp activateIgnoringOtherApps:YES];
         [self.stoyWindow makeKeyAndOrderFront:nil];
         [self.stoyWindow orderFrontRegardless];
-    } else
+        [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:YES];
+    } else {
         [self.stoyWindow orderOut:nil];
-    [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:on];
-    log("STOY %s", on ? "on" : "off");
+        [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:NO];
+    }
+    log("scramble %s", !on ? "off" : stoyCells ? "on (marked cells)" : "on");
 }
 
 - (void)apply:(const ww::AdminView::Action &)action
@@ -1652,11 +1663,10 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         switch (command.kind) {
         case ww::Command::Kind::Quit: [NSApp terminate:nil]; return;
         case ww::Command::Kind::Stoy:
-            if (!command.style.empty()) {
+            if (!command.style.empty())
                 ww::image::parseStoyStyle(command.style, &stoyStyle);
-                if (stoyOn) // already on: show the new look now
-                    [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:YES];
-            }
+            if (command.toggle != ww::Command::Toggle::Off)
+                stoyCells = command.cells;
             [self setStoy:command.toggle == ww::Command::Toggle::On ||
                           (command.toggle == ww::Command::Toggle::Flip && !stoyOn)];
             break;
@@ -1680,7 +1690,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource), problem.empty() ? "" : " error=\"",
                  problem.c_str(), problem.empty() ? "" : "\"");
     std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "stoy %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::fprintf(file, "scramble %s%s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "",
+                 stoyOn && stoyCells ? " cells" : "");
     std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
     std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
     for (const auto &cell : cells) {
@@ -1935,21 +1946,16 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             [self setStoy:NO];
         }
         stoyStyle = ww::image::StoyStyle::Static;
-        // A look per cell: static on the screen, cell 2 with its own picture.
+        // "scramble on cells": only the marked cell is covered, the rest stays visible.
         const ww::LayoutModel before = profile.layout;
-        profile.layout.setScramble(profile.layout.cells().size() > 1 ? profile.layout.cells()[1].id : 1, "v2");
+        profile.layout.setScramble(profile.layout.cells().size() > 1 ? profile.layout.cells()[1].id : 1, true);
+        stoyCells = true;
         [self setStoy:YES];
-        NSBitmapImageRep *mixed = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
-        [view cacheDisplayInRect:view.bounds toBitmapImageRep:mixed];
-        int bright = 0;
-        for (NSInteger y = 0; y < mixed.pixelsHigh; y += 3)
-            for (NSInteger x = 0; x < mixed.pixelsWide; x += 7) {
-                NSUInteger p[4] = {};
-                [mixed getPixel:p atX:x y:y];
-                bright += p[0] > 200 && p[1] > 200 && p[2] > 200 ? 1 : 0;
-            }
-        check(view.timer != nil && bright > 20, "STOY per cell: static moves, the scrambled cell shows its picture");
+        check(stoyOn && self.cellMasks.count == 1 && !self.stoyWindow.visible,
+              "scramble on cells covers only the marked cell");
         [self setStoy:NO];
+        check(!stoyOn && self.cellMasks.count == 0, "scramble off removes the cell masks");
+        stoyCells = false;
         profile.layout = before;
     }
     std::printf("%s\n", failures ? "SELF-TEST FAILED" : "SELF-TEST PASSED");
@@ -1988,7 +1994,7 @@ int main(int argc, char **argv)
             keepOtherApps = true;
         } else {
             std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--keep-other-apps]\n"
-                                 "       wonderwall --profile FILE.json --send \"stoy on\"   (start N, stop N, restart N, stoy on|off|toggle [static|v1|v2|v3], quit)\n"
+                                 "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v9] [cells], quit)\n"
                                  "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
             return 2;
         }

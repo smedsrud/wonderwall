@@ -24,18 +24,18 @@ appears. There is nothing to work around. WonderWall simply is the session.
 | App asks for fullscreen or resizes itself | Request is ignored; cell geometry is re-applied |
 | Stop / start / crash restart | Shared `ww::Supervisor` (states, back-off, crash-loop guard); own process group per cell, `/proc` tree tracking with start time (PID-reuse safe), `PR_SET_CHILD_SUBREAPER`, SIGTERM then SIGKILL after 3 s, exponential back-off |
 | Process escapes with `setsid()` | Still killed: ownership is tracked by ancestry, not by process group |
-| STOY | Opaque override-redirect window, kept on top of every newly mapped window |
+| Scramble | Opaque override-redirect window, kept on top of every newly mapped window |
 | F10 recovery | `XGrabKey` on the root window (works with NumLock/CapsLock) |
-| Admin/test control | Line-based FIFO (`start N`, `stop N`, `stoy on|off|toggle [static|v1|v2|v3]`, `quit`) and an atomically written status file |
+| Admin/test control | Line-based FIFO (`start N`, `stop N`, `scramble on|off|toggle [static|v1 .. v9] [cells]`, `quit`) and an atomically written status file |
 | Broken profile | Never a black screen: falls back to the last profile that loaded (`<profile>.last-good`), else a safe default (one empty cell); the status file's first line says `profile last-good` / `profile default` and why |
 
 Layout and applications come from a WonderWall profile (`--profile`), parsed
 by the shared core in `src/core`. Each app is an argv list, so nothing is
-split or expanded by a shell. F9 toggles STOY in WonderWall only.
+split or expanded by a shell. F9 toggles scramble in WonderWall only.
 
 ## Admin View
 
-F10 opens Admin View (and turns STOY off); it also opens by itself when the
+F10 opens Admin View (and turns scramble off); it also opens by itself when the
 profile could not be used. It is an override-redirect window above all cells,
 painted from the core's `ww::AdminView` display list with core X fonts
 (`xfonts-base`; the Unicode fixed font if present, else Latin-1). Save writes
@@ -61,7 +61,7 @@ ctest --test-dir build --output-on-failure
 The test starts Xvfb, checks that an invalid profile is rejected before
 anything starts, then runs WonderWall with a three-cell profile (one of them a
 launcher script that opens two windows from child processes and a `setsid`
-helper) and checks placement, containment, STOY stacking, F10, stop/start,
+helper) and checks placement, containment, scramble stacking, F10, stop/start,
 crash restart, process-tree stop and clean shutdown.
 
 ## Try it by hand

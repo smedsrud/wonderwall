@@ -15,7 +15,7 @@ Browsers, DPI scaling and multiple monitors are still to be tested.
 | WonderWall crashes | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: Windows kills all cell processes |
 | Stop / restart / crash loop | Shared `ww::Supervisor`; `WM_CLOSE` to the job's windows, `TerminateJobObject` after 3 s |
 | Extra windows and dialogs | Centered and clamped inside the owning cell |
-| STOY / F10 | Topmost no-activate window re-raised on every foreground change; `RegisterHotKey` |
+| Scramble / F10 | Topmost no-activate window re-raised on every foreground change; `RegisterHotKey` |
 | Control | `wonderwall --send "stop 2"` (WM_COPYDATA); atomically written status file |
 | Broken profile | Never a black screen: falls back to the last profile that loaded (`<profile>.last-good`), else a safe default (one empty cell); the status file's first line says `profile last-good` / `profile default` and why |
 

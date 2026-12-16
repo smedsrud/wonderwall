@@ -60,18 +60,26 @@ Command parseCommand(const std::string &line)
                                         : Command::Kind::Restart;
         return command;
     }
-    if (verb == "stoy") {
-        // An optional look: stoy on v1, stoy toggle v2.
-        const char *usage = "usage: stoy on|off|toggle [static|v1|v2|v3]";
-        if (words.size() == 3 && words[1] != "off" &&
-            (words[2] == "static" || words[2] == "v1" || words[2] == "v2" || words[2] == "v3"))
-            command.style = words[2];
-        else if (words.size() != 2)
+    if (verb == "scramble" || verb == "stoy") { // "stoy" is the old name
+        // scramble on [LOOK] [cells]: LOOK static or v1 .. v9; cells: only the
+        // cells marked to be scrambled, the rest of the screen stays visible.
+        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v9] [cells]";
+        if (words.size() < 2 || words.size() > 4)
             return error(usage);
         if (words[1] == "on") command.toggle = Command::Toggle::On;
         else if (words[1] == "off") command.toggle = Command::Toggle::Off;
         else if (words[1] == "toggle") command.toggle = Command::Toggle::Flip;
         else return error(usage);
+        for (std::size_t i = 2; i < words.size(); ++i) {
+            const std::string &w = words[i];
+            const bool look = w == "static" || (w.size() == 2 && w[0] == 'v' && w[1] >= '1' && w[1] <= '9');
+            if (words[1] == "off" || (look && !command.style.empty()) || (w == "cells" && command.cells) || (!look && w != "cells"))
+                return error(usage);
+            if (look)
+                command.style = w;
+            else
+                command.cells = true;
+        }
         command.kind = Command::Kind::Stoy;
         return command;
     }

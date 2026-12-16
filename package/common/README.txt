@@ -8,7 +8,7 @@ This folder is complete: the program and everything it reads.
   profile.json                  the layout and the app in every cell
   settings.json                 the app catalog (what Admin View offers)
   logo.png                      shown in cells without an app
-  scramble-v1.png .. scramble-v3.png    STOY pictures (optional; "stoy on v1")
+  scramble-v1.png .. scramble-v3.png    scramble pictures (optional; "scramble on v1")
   wonderwall.log                written while it runs
 
 Copy the whole folder to the machine (for example /opt/wonderwall or
@@ -17,4 +17,4 @@ profile and its log next to itself.
 
 Change it from a terminal, also over SSH:
   wonderwall --profile profile.json config help
-  wonderwall --profile profile.json --send "stoy on v1"
+  wonderwall --profile profile.json --send "scramble on v1"
