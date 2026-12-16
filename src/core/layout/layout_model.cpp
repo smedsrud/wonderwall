@@ -3,22 +3,45 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QSet>
 #include <QStringList>
 #include <QtGlobal>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace {
-constexpr int kMaxTracks = 64;
-constexpr int kMaxCells = 4096;
-constexpr double kMinWeight = 0.0001;
+constexpr int kMaxTracks = LayoutModel::maxTracks();
+constexpr int kMaxCells = LayoutModel::maxCells();
+constexpr double kMinWeight = LayoutModel::minWeight();
 
 bool positiveFinite(double value)
 {
     return std::isfinite(value) && value > 0.0;
+}
+
+bool validWeight(double value)
+{
+    return std::isfinite(value) && value >= kMinWeight;
+}
+
+// Reads a JSON value as an exact int. Rejects fractions, non-numbers and
+// values outside the int range instead of silently converting them.
+bool readExactInt(const QJsonValue &value, int *out)
+{
+    if (!value.isDouble())
+        return false;
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || std::trunc(number) != number ||
+        number < static_cast<double>(std::numeric_limits<int>::min()) ||
+        number > static_cast<double>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    *out = static_cast<int>(number);
+    return true;
 }
 
 bool sameEdge(const LayoutCell &a, const LayoutCell &b, Qt::Orientation *orientation)
@@ -37,9 +60,14 @@ bool sameEdge(const LayoutCell &a, const LayoutCell &b, Qt::Orientation *orienta
 }
 }
 
+LayoutModel::LayoutModel()
+    : LayoutModel(1, 1)
+{
+}
+
 LayoutModel::LayoutModel(int rowCount, int columnCount)
 {
-    setDimensions(rowCount, columnCount);
+    setDimensions(std::clamp(rowCount, 1, kMaxTracks), std::clamp(columnCount, 1, kMaxTracks));
 }
 
 LayoutModel LayoutModel::standardThreeCell()
@@ -53,7 +81,7 @@ LayoutModel LayoutModel::standardThreeCell()
     return model;
 }
 
-void LayoutModel::setError(QString *error, const QString &message) const
+void LayoutModel::setError(QString *error, const QString &message)
 {
     if (error)
         *error = message;
@@ -92,9 +120,9 @@ bool LayoutModel::replaceWeights(QVector<double> *target, const QVector<double> 
         return false;
     }
     for (double weight : weights) {
-        if (!positiveFinite(weight)) {
-            setError(error, QStringLiteral("%1 weights must be finite and greater than zero.")
-                                .arg(QString::fromLatin1(axis)));
+        if (!validWeight(weight)) {
+            setError(error, QStringLiteral("%1 weights must be finite and at least %2.")
+                                .arg(QString::fromLatin1(axis)).arg(kMinWeight));
             return false;
         }
     }
@@ -112,42 +140,45 @@ bool LayoutModel::setColumnWeights(const QVector<double> &weights, QString *erro
     return replaceWeights(&columnWeights_, weights, "Column", error);
 }
 
-bool LayoutModel::resizeColumnDivider(int divider, double firstWeight, double secondWeight,
-                                      QString *error)
+bool LayoutModel::resizeDivider(QVector<double> *weights, int divider, double firstWeight,
+                                double secondWeight, const char *axis, QString *error)
 {
-    if (divider < 0 || divider + 1 >= columnWeights_.size() ||
+    if (divider < 0 || divider + 1 >= weights->size() ||
         !positiveFinite(firstWeight) || !positiveFinite(secondWeight)) {
-        setError(error, QStringLiteral("Invalid column divider or track weights."));
+        setError(error, QStringLiteral("Invalid %1 divider or track weights.")
+                            .arg(QString::fromLatin1(axis)));
         return false;
     }
-    const double total = columnWeights_[divider] + columnWeights_[divider + 1];
+    const double total = (*weights)[divider] + (*weights)[divider + 1];
     const double requested = firstWeight + secondWeight;
-    if (!positiveFinite(total) || !positiveFinite(requested) || requested <= kMinWeight) {
+    if (!positiveFinite(total) || !positiveFinite(requested)) {
         setError(error, QStringLiteral("Divider resize would create an invalid track."));
         return false;
     }
-    columnWeights_[divider] = total * firstWeight / requested;
-    columnWeights_[divider + 1] = total * secondWeight / requested;
+    // Keep both tracks at least kMinWeight so a divider can never be dragged
+    // far enough to make a track effectively invisible.
+    if (total < 2.0 * kMinWeight) {
+        setError(error, QStringLiteral("Tracks are too small to resize."));
+        return false;
+    }
+    const double first = std::clamp(total * firstWeight / requested, kMinWeight, total - kMinWeight);
+    // total - first can round to just below kMinWeight; clamp it as well.
+    // The combined weight may then drift by one ulp, which is harmless.
+    (*weights)[divider] = first;
+    (*weights)[divider + 1] = std::max(total - first, kMinWeight);
     return true;
+}
+
+bool LayoutModel::resizeColumnDivider(int divider, double firstWeight, double secondWeight,
+                                      QString *error)
+{
+    return resizeDivider(&columnWeights_, divider, firstWeight, secondWeight, "column", error);
 }
 
 bool LayoutModel::resizeRowDivider(int divider, double firstWeight, double secondWeight,
                                    QString *error)
 {
-    if (divider < 0 || divider + 1 >= rowWeights_.size() ||
-        !positiveFinite(firstWeight) || !positiveFinite(secondWeight)) {
-        setError(error, QStringLiteral("Invalid row divider or track weights."));
-        return false;
-    }
-    const double total = rowWeights_[divider] + rowWeights_[divider + 1];
-    const double requested = firstWeight + secondWeight;
-    if (!positiveFinite(total) || !positiveFinite(requested) || requested <= kMinWeight) {
-        setError(error, QStringLiteral("Divider resize would create an invalid track."));
-        return false;
-    }
-    rowWeights_[divider] = total * firstWeight / requested;
-    rowWeights_[divider + 1] = total * secondWeight / requested;
-    return true;
+    return resizeDivider(&rowWeights_, divider, firstWeight, secondWeight, "row", error);
 }
 
 int LayoutModel::nextCellId() const noexcept
@@ -158,6 +189,64 @@ int LayoutModel::nextCellId() const noexcept
     return id;
 }
 
+int LayoutModel::indexOfCell(int cellId) const noexcept
+{
+    for (int i = 0; i < cells_.size(); ++i) {
+        if (cells_[i].id == cellId)
+            return i;
+    }
+    return -1;
+}
+
+bool LayoutModel::insertTrack(Qt::Orientation orientation, int index, QString *error)
+{
+    const bool columns = orientation == Qt::Horizontal;
+    QVector<double> &weights = columns ? columnWeights_ : rowWeights_;
+    if (index < 0 || index >= weights.size()) {
+        setError(error, QStringLiteral("Track index is out of range."));
+        return false;
+    }
+    if (weights.size() >= kMaxTracks) {
+        setError(error, QStringLiteral("The grid already has the maximum of %1 tracks.")
+                            .arg(kMaxTracks));
+        return false;
+    }
+    if (weights[index] < 2.0 * kMinWeight) {
+        setError(error, QStringLiteral("Track is too small to split."));
+        return false;
+    }
+
+    LayoutModel candidate = *this;
+    QVector<double> &targetWeights = columns ? candidate.columnWeights_ : candidate.rowWeights_;
+    const double half = targetWeights[index] / 2.0;
+    targetWeights[index] = half;
+    targetWeights.insert(index + 1, half);
+
+    for (auto &cell : candidate.cells_) {
+        int &start = columns ? cell.column : cell.row;
+        int &span = columns ? cell.columnSpan : cell.rowSpan;
+        if (start > index)
+            ++start;
+        else if (start + span > index)
+            ++span;
+    }
+
+    if (!candidate.validate(error))
+        return false;
+    *this = std::move(candidate);
+    return true;
+}
+
+bool LayoutModel::insertRow(int index, QString *error)
+{
+    return insertTrack(Qt::Vertical, index, error);
+}
+
+bool LayoutModel::insertColumn(int index, QString *error)
+{
+    return insertTrack(Qt::Horizontal, index, error);
+}
+
 bool LayoutModel::mergeCells(int firstId, int secondId, QString *error)
 {
     if (firstId == secondId) {
@@ -165,12 +254,8 @@ bool LayoutModel::mergeCells(int firstId, int secondId, QString *error)
         return false;
     }
 
-    int firstIndex = -1;
-    int secondIndex = -1;
-    for (int i = 0; i < cells_.size(); ++i) {
-        if (cells_[i].id == firstId) firstIndex = i;
-        if (cells_[i].id == secondId) secondIndex = i;
-    }
+    const int firstIndex = indexOfCell(firstId);
+    const int secondIndex = indexOfCell(secondId);
     if (firstIndex < 0 || secondIndex < 0) {
         setError(error, QStringLiteral("A selected cell does not exist."));
         return false;
@@ -192,65 +277,75 @@ bool LayoutModel::mergeCells(int firstId, int secondId, QString *error)
     merged.columnSpan = orientation == Qt::Horizontal
                             ? a.columnSpan + b.columnSpan : a.columnSpan;
 
-    const int high = std::max(firstIndex, secondIndex);
-    const int low = std::min(firstIndex, secondIndex);
-    cells_.removeAt(high);
-    cells_.removeAt(low);
-    cells_.push_back(merged);
-    return validate(error);
+    LayoutModel candidate = *this;
+    candidate.cells_.removeAt(std::max(firstIndex, secondIndex));
+    candidate.cells_.removeAt(std::min(firstIndex, secondIndex));
+    candidate.cells_.push_back(merged);
+    if (!candidate.validate(error))
+        return false;
+    *this = std::move(candidate);
+    return true;
 }
 
 bool LayoutModel::splitCell(int cellId, Qt::Orientation orientation, QString *error)
 {
-    int index = -1;
-    for (int i = 0; i < cells_.size(); ++i) {
-        if (cells_[i].id == cellId) { index = i; break; }
-    }
-    if (index < 0) {
+    if (indexOfCell(cellId) < 0) {
         setError(error, QStringLiteral("Cell does not exist."));
         return false;
     }
 
-    const LayoutCell original = cells_[index];
-    const int span = orientation == Qt::Horizontal ? original.columnSpan : original.rowSpan;
-    if (span < 2) {
-        setError(error, QStringLiteral("Cell cannot be split in that direction."));
-        return false;
+    LayoutModel candidate = *this;
+    {
+        const LayoutCell &cell = candidate.cells_[candidate.indexOfCell(cellId)];
+        const bool horizontal = orientation == Qt::Horizontal;
+        if ((horizontal ? cell.columnSpan : cell.rowSpan) < 2) {
+            // Single-track cell: add a track through it first. That widens
+            // this cell (and its neighbours on the same track) to span 2.
+            const int track = horizontal ? cell.column : cell.row;
+            if (!candidate.insertTrack(orientation, track, error))
+                return false;
+        }
     }
 
+    const int index = candidate.indexOfCell(cellId);
+    const LayoutCell original = candidate.cells_[index];
     LayoutCell first = original;
     LayoutCell second = original;
     if (orientation == Qt::Horizontal) {
-        first.columnSpan = span / 2;
+        first.columnSpan = original.columnSpan / 2;
         second.column += first.columnSpan;
-        second.columnSpan = span - first.columnSpan;
+        second.columnSpan = original.columnSpan - first.columnSpan;
     } else {
-        first.rowSpan = span / 2;
+        first.rowSpan = original.rowSpan / 2;
         second.row += first.rowSpan;
-        second.rowSpan = span - first.rowSpan;
+        second.rowSpan = original.rowSpan - first.rowSpan;
     }
-    second.id = nextCellId();
-    cells_[index] = first;
-    cells_.push_back(second);
-    return validate(error);
+    second.id = candidate.nextCellId();
+    candidate.cells_[index] = first;
+    candidate.cells_.push_back(second);
+    if (!candidate.validate(error))
+        return false;
+    *this = std::move(candidate);
+    return true;
 }
 
 bool LayoutModel::validate(QString *error) const
 {
-    if (rowWeights_.isEmpty() || columnWeights_.isEmpty() ||
-        rowWeights_.size() > kMaxTracks || columnWeights_.size() > kMaxTracks) {
+    const int rowCount = rows();
+    const int columnCount = columns();
+    if (rowCount < 1 || columnCount < 1 || rowCount > kMaxTracks || columnCount > kMaxTracks) {
         setError(error, QStringLiteral("Grid dimensions are invalid."));
         return false;
     }
     for (double value : rowWeights_) {
-        if (!positiveFinite(value)) {
-            setError(error, QStringLiteral("Row weights must be finite and positive."));
+        if (!validWeight(value)) {
+            setError(error, QStringLiteral("Row weights must be finite and at least %1.").arg(kMinWeight));
             return false;
         }
     }
     for (double value : columnWeights_) {
-        if (!positiveFinite(value)) {
-            setError(error, QStringLiteral("Column weights must be finite and positive."));
+        if (!validWeight(value)) {
+            setError(error, QStringLiteral("Column weights must be finite and at least %1.").arg(kMinWeight));
             return false;
         }
     }
@@ -260,20 +355,23 @@ bool LayoutModel::validate(QString *error) const
     }
 
     QSet<int> ids;
-    QVector<int> occupancy(rowWeights_.size() * columnWeights_.size(), 0);
+    QVector<int> occupancy(rowCount * columnCount, 0);
     for (const auto &cell : cells_) {
+        // Bounds are checked without adding start + span, so huge values
+        // from a profile file cannot overflow int.
         if (cell.id <= 0 || ids.contains(cell.id) ||
             cell.row < 0 || cell.column < 0 ||
             cell.rowSpan < 1 || cell.columnSpan < 1 ||
-            cell.row + cell.rowSpan > rowWeights_.size() ||
-            cell.column + cell.columnSpan > columnWeights_.size()) {
+            cell.row >= rowCount || cell.column >= columnCount ||
+            cell.rowSpan > rowCount - cell.row ||
+            cell.columnSpan > columnCount - cell.column) {
             setError(error, QStringLiteral("A cell has an invalid ID or geometry."));
             return false;
         }
         ids.insert(cell.id);
         for (int row = cell.row; row < cell.row + cell.rowSpan; ++row) {
             for (int column = cell.column; column < cell.column + cell.columnSpan; ++column) {
-                const int position = row * columnWeights_.size() + column;
+                const int position = row * columnCount + column;
                 if (++occupancy[position] > 1) {
                     setError(error, QStringLiteral("Cells overlap."));
                     return false;
@@ -295,13 +393,13 @@ QString LayoutModel::toJson() const
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
 
-    QJsonArray rows;
-    for (double weight : rowWeights_) rows.append(weight);
-    root.insert(QStringLiteral("rowWeights"), rows);
+    QJsonArray rowArray;
+    for (double weight : rowWeights_) rowArray.append(weight);
+    root.insert(QStringLiteral("rowWeights"), rowArray);
 
-    QJsonArray columns;
-    for (double weight : columnWeights_) columns.append(weight);
-    root.insert(QStringLiteral("columnWeights"), columns);
+    QJsonArray columnArray;
+    for (double weight : columnWeights_) columnArray.append(weight);
+    root.insert(QStringLiteral("columnWeights"), columnArray);
 
     QJsonArray cells;
     for (const auto &cell : cells_) {
@@ -320,72 +418,72 @@ QString LayoutModel::toJson() const
 bool LayoutModel::fromJson(const QString &json, LayoutModel *out, QString *error)
 {
     if (!out) {
-        if (error) *error = QStringLiteral("Output model pointer is null.");
+        setError(error, QStringLiteral("Output model pointer is null."));
         return false;
     }
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        if (error) *error = QStringLiteral("Invalid JSON: %1").arg(parseError.errorString());
+        setError(error, QStringLiteral("Invalid JSON: %1").arg(parseError.errorString()));
         return false;
     }
 
     const QJsonObject root = document.object();
-    if (root.value(QStringLiteral("version")).toInt(-1) != 1) {
-        if (error) *error = QStringLiteral("Unsupported layout profile version.");
+    int version = 0;
+    if (!readExactInt(root.value(QStringLiteral("version")), &version) || version != 1) {
+        setError(error, QStringLiteral("Unsupported layout profile version."));
         return false;
     }
 
-    const QJsonArray rows = root.value(QStringLiteral("rowWeights")).toArray();
-    const QJsonArray columns = root.value(QStringLiteral("columnWeights")).toArray();
+    const QJsonArray rowArray = root.value(QStringLiteral("rowWeights")).toArray();
+    const QJsonArray columnArray = root.value(QStringLiteral("columnWeights")).toArray();
     const QJsonArray cells = root.value(QStringLiteral("cells")).toArray();
-    if (rows.isEmpty() || columns.isEmpty() || rows.size() > kMaxTracks ||
-        columns.size() > kMaxTracks || cells.isEmpty() || cells.size() > kMaxCells) {
-        if (error) *error = QStringLiteral("Profile dimensions or cell count are invalid.");
+    if (rowArray.isEmpty() || columnArray.isEmpty() || rowArray.size() > kMaxTracks ||
+        columnArray.size() > kMaxTracks || cells.isEmpty() || cells.size() > kMaxCells) {
+        setError(error, QStringLiteral("Profile dimensions or cell count are invalid."));
         return false;
     }
 
     LayoutModel candidate;
-    for (const auto &value : rows) {
+    candidate.rowWeights_.clear();
+    candidate.columnWeights_.clear();
+    candidate.cells_.clear();
+    for (const auto &value : rowArray) {
         if (!value.isDouble()) {
-            if (error) *error = QStringLiteral("Row weight is not numeric.");
+            setError(error, QStringLiteral("Row weight is not numeric."));
             return false;
         }
         candidate.rowWeights_.push_back(value.toDouble());
     }
-    for (const auto &value : columns) {
+    for (const auto &value : columnArray) {
         if (!value.isDouble()) {
-            if (error) *error = QStringLiteral("Column weight is not numeric.");
+            setError(error, QStringLiteral("Column weight is not numeric."));
             return false;
         }
         candidate.columnWeights_.push_back(value.toDouble());
     }
+    const QStringList required = {QStringLiteral("id"), QStringLiteral("row"),
+        QStringLiteral("column"), QStringLiteral("rowSpan"), QStringLiteral("columnSpan")};
     for (const auto &value : cells) {
         if (!value.isObject()) {
-            if (error) *error = QStringLiteral("Cell entry is not an object.");
+            setError(error, QStringLiteral("Cell entry is not an object."));
             return false;
         }
         const QJsonObject item = value.toObject();
-        const QStringList required = {QStringLiteral("id"), QStringLiteral("row"),
-            QStringLiteral("column"), QStringLiteral("rowSpan"), QStringLiteral("columnSpan")};
-        for (const auto &key : required) {
-            if (!item.value(key).isDouble()) {
-                if (error) *error = QStringLiteral("Cell field '%1' is missing or invalid.").arg(key);
+        int fields[5] = {};
+        for (int i = 0; i < required.size(); ++i) {
+            if (!readExactInt(item.value(required[i]), &fields[i])) {
+                setError(error, QStringLiteral("Cell field '%1' is missing or not an integer.")
+                                    .arg(required[i]));
                 return false;
             }
         }
-        candidate.cells_.push_back({
-            item.value(QStringLiteral("id")).toInt(),
-            item.value(QStringLiteral("row")).toInt(),
-            item.value(QStringLiteral("column")).toInt(),
-            item.value(QStringLiteral("rowSpan")).toInt(),
-            item.value(QStringLiteral("columnSpan")).toInt()
-        });
+        candidate.cells_.push_back({fields[0], fields[1], fields[2], fields[3], fields[4]});
     }
 
     if (!candidate.validate(error))
         return false;
-    *out = candidate;
+    *out = std::move(candidate);
     return true;
 }
