@@ -13,7 +13,7 @@ artifacts of a run are this folder.
 
 | Folder | What | Goes to |
 |---|---|---|
-| `common/` | `logo.png` (empty cells), `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` (scramble looks, optional), `README.txt` | every platform |
+| `common/` | `logo.png` (empty cells), `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` (scramble looks, optional), `scramble-v4.txt` (the text of the crawl), `README.txt` | every platform |
 | `linux/` | `profile.json`, `settings.json` (Chromium), `start.sh` | Ubuntu |
 | `windows/` | `profile.json`, `settings.json` (Edge), `start.cmd` | Windows |
 | `macos/` | `profile.json`, `settings.json` (Chrome) | the development Mac |

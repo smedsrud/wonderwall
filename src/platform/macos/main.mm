@@ -914,6 +914,33 @@ static std::unique_ptr<ww::AdminView> adminView;
 @interface StoyWindow : NSWindow
 @end
 
+// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
+// the same key again (or the other one) turns it off or switches.
+static void scrambleKey(bool cells)
+{
+    if (stoyOn && stoyCells == cells) {
+        [appDelegate setStoy:NO];
+        return;
+    }
+    stoyCells = cells;
+    [appDelegate setStoy:YES];
+}
+
+// While the whole screen is scrambled: 0 is TV static, 1 .. 9 the looks v1 .. v9.
+static bool scrambleLookKey(unsigned short keyCode)
+{
+    static const unsigned short digits[] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25}; // the keys 0 .. 9
+    static const unsigned short keypad[] = {82, 83, 84, 85, 86, 87, 88, 89, 91, 92};
+    for (int n = 0; n <= 9; ++n) {
+        if (keyCode == digits[n] || keyCode == keypad[n]) {
+            stoyStyle = static_cast<ww::image::StoyStyle>(n);
+            [appDelegate setStoy:YES];
+            return true;
+        }
+    }
+    return false;
+}
+
 @implementation StoyWindow
 
 - (BOOL)canBecomeKeyWindow
@@ -928,7 +955,9 @@ static std::unique_ptr<ww::AdminView> adminView;
     if (event.keyCode == 109 || (event.keyCode == 29 && (mods & chord) == chord))
         [appDelegate openAdmin:"key in STOY"]; // F10 or Ctrl+Option+Cmd+0: also turns STOY off
     else if (event.keyCode == 101 || (event.keyCode == 25 && (mods & chord) == chord))
-        [appDelegate setStoy:NO]; // F9 or Ctrl+Option+Cmd+9
+        scrambleKey((mods & NSEventModifierFlagShift) != 0); // F9 or Ctrl+Option+Cmd+9 (with Shift: the marked cells)
+    else if ((mods & chord) == 0)
+        scrambleLookKey(event.keyCode); // 0 .. 9: another look
 }
 
 @end
@@ -938,6 +967,8 @@ static std::unique_ptr<ww::AdminView> adminView;
 @interface StoyView : NSView
 @property(nonatomic, strong) NSTimer *timer;
 + (void)makePicture;
++ (void)makeCrawl:(const std::vector<std::string> &)lines;
++ (void)crawlFrame;
 - (void)setRunning:(BOOL)running;
 - (void)nextFrame:(NSTimer *)timer;
 @end
@@ -988,11 +1019,68 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     const int w = static_cast<int>(screen.frame.size.width * scale), h = static_cast<int>(screen.frame.size.height * scale);
     const std::string dir = logoPath().substr(0, logoPath().size() - std::strlen("logo.png"));
     const std::string file = dir + ww::image::stoyFileName(stoyStyle);
-    std::string png, error;
+    std::string bytes, error;
     ww::NativeFileSystem fs;
-    if (!fs.read(file, &png, &error))
-        log("scramble %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
-    scramblePicture = imageFromBgra(ww::image::stoyPicture(stoyStyle, w, h, arc4random(), png), w, h);
+    const bool found = fs.read(file, &bytes, &error);
+    if (stoyStyle == ww::image::StoyStyle::Crawl) {
+        if (!found)
+            log("scramble v4: cannot read %s (%s), showing the built-in text", file.c_str(), error.c_str());
+        [self makeCrawl:ww::image::crawlLines(bytes)];
+        return;
+    }
+    if (!found)
+        log("scramble %s: cannot read %s (%s), showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle),
+            file.c_str(), error.c_str());
+    scramblePicture = imageFromBgra(ww::image::stoyPicture(stoyStyle, w, h, arc4random(), bytes), w, h);
+}
+
+// v4: the text is painted once into a column, then every frame of the crawl
+// is made from it (at the screen's size in points, to keep it light).
+static ww::image::Gray crawlText;
+static std::chrono::steady_clock::time_point crawlStart;
+
++ (void)makeCrawl:(const std::vector<std::string> &)lines
+{
+    int w = 0, h = 0;
+    const int size = 56;
+    const ww::ui::DisplayList list = ww::image::crawlColumn(lines, size, macMeasure, &w, &h);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels.data(), static_cast<std::size_t>(w), static_cast<std::size_t>(h), 8,
+                                                 static_cast<std::size_t>(w) * 4, space,
+                                                 static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) |
+                                                     static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst));
+    CGColorSpaceRelease(space);
+    if (context) {
+        CGContextTranslateCTM(context, 0, h); // top-left origin, like the core's coordinates
+        CGContextScaleCTM(context, 1, -1);
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:context flipped:YES]];
+        paint(list, fontForSize(size));
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextFlush(context);
+        CGContextRelease(context);
+    }
+    crawlText = ww::image::grayFromBgra(pixels.data(), w, h, w * 4);
+    crawlStart = std::chrono::steady_clock::now();
+    [self crawlFrame];
+}
+
+// The picture for now; shared by every mask, so made at most once per frame.
++ (void)crawlFrame
+{
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (scramblePicture && now - last < std::chrono::milliseconds(25))
+        return;
+    last = now;
+    const NSRect screen = [NSScreen mainScreen].frame;
+    const int w = static_cast<int>(screen.size.width), h = static_cast<int>(screen.size.height);
+    static std::vector<std::uint8_t> frame;
+    ww::image::crawlFrame(crawlText, w, h, std::chrono::duration<double>(now - crawlStart).count(), &frame);
+    if (scramblePicture)
+        CGImageRelease(scramblePicture);
+    scramblePicture = imageFromBgra(frame, w, h);
 }
 
 - (void)setRunning:(BOOL)running
@@ -1001,13 +1089,14 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     self.timer = nil;
     if (!running)
         return;
-    if (stoyStyle != ww::image::StoyStyle::Static) { // a still picture: no timer
+    const bool crawl = stoyStyle == ww::image::StoyStyle::Crawl;
+    if (stoyStyle != ww::image::StoyStyle::Static && !crawl) { // a still picture: no timer
         [self setNeedsDisplay:YES];
         return;
     }
-    if (tiles_.empty())
+    if (tiles_.empty() && !crawl)
         [self makeTiles];
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 15
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:crawl ? 1.0 / 30 : 1.0 / 15
                                                   target:self
                                                 selector:@selector(nextFrame:)
                                                 userInfo:nil
@@ -1019,6 +1108,8 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 {
     (void)timer;
     ++frame_;
+    if (stoyStyle == ww::image::StoyStyle::Crawl)
+        [StoyView crawlFrame];
     [self setNeedsDisplay:YES];
 }
 
@@ -1153,9 +1244,8 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
     case 53: input.key = ww::ui::Key::Escape; break;
     case 109: input.key = ww::ui::Key::F10; break;
     case 48: input.key = ww::ui::Key::Tab; break;
-    case 101: // F9: STOY, as on the other platforms
-        stoyCells = false; // the keys and the menu scramble the whole screen
-        [appDelegate setStoy:!stoyOn];
+    case 101: // F9: scramble, as on the other platforms (Shift: the marked cells)
+        scrambleKey((event.modifierFlags & NSEventModifierFlagShift) != 0);
         return;
     default: return;
     }
@@ -1166,7 +1256,7 @@ static CGImageRef imageFromBgra(const std::vector<std::uint8_t> &pixels, int w, 
 
 // Global hotkeys: work even when WonderWall is not the active app and the
 // screen is black (STOY). F10 is the recovery path on every platform.
-enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11, kHotKeyStoy = 12 };
+enum : UInt32 { kHotKeyF10 = 10, kHotKeyF9 = 9, kHotKeyRecovery = 11, kHotKeyStoy = 12, kHotKeyCells = 13, kHotKeyCellsChord = 14 };
 
 static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 {
@@ -1176,8 +1266,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     const UInt32 which = hotKey.id;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (which == kHotKeyF9 || which == kHotKeyStoy) {
-            stoyCells = false; // the keys and the menu scramble the whole screen
-            [appDelegate setStoy:!stoyOn];
+            scrambleKey(false); // the whole screen
+        } else if (which == kHotKeyCells || which == kHotKeyCellsChord) {
+            scrambleKey(true); // Shift: only the cells marked in Admin View
         } else if (appDelegate.adminWindow.visible && adminView && !stoyOn) {
             // Inside Admin View F10 acts as Close, as on the other platforms.
             ww::ui::InputEvent input;
@@ -1206,7 +1297,10 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                         GetApplicationEventTarget(), 0, &ref);
     RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey, EventHotKeyID{signature, kHotKeyStoy},
                         GetApplicationEventTarget(), 0, &ref);
-    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 toggles STOY");
+    RegisterEventHotKey(kVK_F9, shiftKey, EventHotKeyID{signature, kHotKeyCells}, GetApplicationEventTarget(), 0, &ref);
+    RegisterEventHotKey(kVK_ANSI_9, controlKey | optionKey | cmdKey | shiftKey, EventHotKeyID{signature, kHotKeyCellsChord},
+                        GetApplicationEventTarget(), 0, &ref);
+    log("hotkeys: F10 or Ctrl+Option+Cmd+0 opens Admin View (and turns STOY off), F9 or Ctrl+Option+Cmd+9 scrambles the screen (with Shift: the marked cells), 0 .. 9 then pick the look");
 }
 
 - (void)buildMenu
@@ -1547,7 +1641,10 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         [self.stoyWindow orderOut:nil];
         [static_cast<StoyView *>(self.stoyWindow.contentView) setRunning:NO];
     }
-    log("scramble %s", !on ? "off" : stoyCells ? "on (marked cells)" : "on");
+    if (on)
+        log("scramble on %s%s", ww::image::stoyStyleName(stoyStyle), stoyCells ? " (marked cells)" : "");
+    else
+        log("scramble off");
 }
 
 - (void)apply:(const ww::AdminView::Action &)action
@@ -1945,6 +2042,24 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
                   lcd ? "STOY v1 without scramble-v1.png shows a built-in broken LCD" : "STOY v2 without scramble-v2.png shows cracked glass");
             [self setStoy:NO];
         }
+        // v4: the text crawl animates, in gold over the stars.
+        stoyStyle = ww::image::StoyStyle::Crawl;
+        [self setStoy:YES];
+        int gold = 0;
+        for (int frame = 0; frame < 2; ++frame) { // the text enters from the bottom within a moment
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+            NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            gold = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 2)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 3) {
+                    NSUInteger p[4] = {};
+                    [rep getPixel:p atX:x y:y];
+                    gold += p[0] > 180 && p[1] > 140 && p[2] < 140 ? 1 : 0;
+                }
+        }
+        check(view.timer != nil && gold > 20, "scramble v4 is an animated text crawl");
+        [self setStoy:NO];
         stoyStyle = ww::image::StoyStyle::Static;
         // "scramble on cells": only the marked cell is covered, the rest stays visible.
         const ww::LayoutModel before = profile.layout;

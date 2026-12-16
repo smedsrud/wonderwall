@@ -45,7 +45,8 @@ The project will validate each platform approach before claiming that external w
               "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
 ```
 
-**Scramble** (privacy mask): `scramble on` covers the whole screen with TV static; `scramble on v1`, `v2` or `v3` use `scramble-v1.png`, `scramble-v2.png` or `scramble-v3.png` from the folder of the profile instead, one picture over the whole screen, scaled to cover it (cut off at the edges, never stretched). v4 .. v9 work the same way, with `scramble-v4.png` and so on. The file is read each time scramble turns on, so a replaced picture shows the next time. A missing or broken file gives a built-in broken screen, never the apps. To scramble only some cells, mark them (Admin View: "Scramble this cell"; terminal: `config scramble CELL on`) and send `scramble on cells` (or `scramble on v2 cells`): only the marked cells are covered, the rest of the wall stays visible. `stoy` is an old name for the same command.
+**Scramble** (privacy mask): **F9** covers the whole screen with TV static; while it is on, the keys **0** .. **9** pick the look: 0 is TV static, 1, 2 and 3 show `scramble-v1.png`, `scramble-v2.png` and `scramble-v3.png` from the folder of the profile, one picture over the whole screen, scaled to cover it (cut off at the edges, never stretched), and 4 is a text crawl: the text of `scramble-v4.txt` runs up the screen and away into the distance over a field of stars (paragraphs separated by empty lines; without the file a built-in text). v5 .. v9 are pictures again (`scramble-v5.png` and so on). From a terminal: `scramble on`, `scramble on v1`, `scramble on v4`. Files are read each time scramble turns on, so a replaced one shows the next time; a missing or broken picture gives a built-in broken screen, never the apps. To scramble only some cells, mark them (Admin View: "Scramble this cell"; terminal: `config scramble CELL on`) and press **Shift+F9**, or send `scramble on cells` (or `scramble on v2 cells`): only the marked cells are covered, the rest of the wall stays visible and usable. `stoy` is an old name for the same command.
+
 
 
 **Logo**: `logo.png` next to the profile is shown in every cell without an app. It is an ordinary file, not built into the program: replace it, or run `wonderwall --profile P config logo our-logo.png`, and a running WonderWall shows the new one within a few seconds without restarting the apps. PNG only (WonderWall decodes PNG itself, with no libraries); export an SVG logo as PNG first.
@@ -72,7 +73,7 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 ## Delivery (USB stick)
 
-`cmake --install build --prefix /path/to/WonderWall` makes one folder with the program, the profile, the app catalog, `logo.png`, the scramble pictures and a start script. The files come from [package/](package/README.md): put your own `logo.png` and `scramble-v1.png` .. `scramble-v3.png` in `package/common/`.
+`cmake --install build --prefix /path/to/WonderWall` makes one folder with the program, the profile, the app catalog, `logo.png`, the scramble pictures and text and a start script. The files come from [package/](package/README.md): put your own `logo.png` and `scramble-v1.png` .. `scramble-v3.png` in `package/common/`.
 
 ## Documentation
 

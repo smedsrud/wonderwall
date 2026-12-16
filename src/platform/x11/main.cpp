@@ -377,6 +377,8 @@ unsigned long pixelFor(ww::ui::Color c);
 Pixmap stoyPicture = None;
 bool stoyCells = false;
 std::vector<std::pair<Window, ww::Rect>> cellMasks;
+void planCrawl(const std::vector<std::string> &lines); // v4: the text crawl
+void crawlTick();
 
 void planStoy()
 {
@@ -390,8 +392,16 @@ void planStoy()
     const std::string file = logo.substr(0, logo.size() - 8) + ww::image::stoyFileName(stoyStyle); // 8: "logo.png"
     std::string png, error;
     ww::NativeFileSystem fs;
-    if (!fs.read(file, &png, &error))
-        log("scramble %s: no %s, showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle), file.c_str());
+    const bool found = fs.read(file, &png, &error);
+    if (stoyStyle == ww::image::StoyStyle::Crawl) {
+        if (!found)
+            log("scramble v4: cannot read %s (%s), showing the built-in text", file.c_str(), error.c_str());
+        planCrawl(ww::image::crawlLines(png));
+        return;
+    }
+    if (!found)
+        log("scramble %s: cannot read %s (%s), showing a built-in broken screen", ww::image::stoyStyleName(stoyStyle),
+            file.c_str(), error.c_str());
     GC gc = XCreateGC(dpy, stoyMask, 0, nullptr); // plain fills: stoyGc tiles
     stoyPicture = pixmapFromBgra(ww::image::stoyPicture(stoyStyle, screenW, screenH, static_cast<std::uint32_t>(std::rand()), png),
                                  screenW, screenH, gc);
@@ -484,7 +494,22 @@ void setStoy(bool on)
         XUnmapWindow(dpy, stoyMask);
     }
     XFlush(dpy);
-    log("scramble %s", !stoyOn ? "off" : stoyCells ? "on (marked cells)" : "on");
+    if (stoyOn)
+        log("scramble on %s%s", ww::image::stoyStyleName(stoyStyle), stoyCells ? " (marked cells)" : "");
+    else
+        log("scramble off");
+}
+
+// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
+// the same key again (or the other one) turns it off or switches.
+void scrambleKey(bool cells)
+{
+    if (stoyOn && stoyCells == cells) {
+        setStoy(false);
+        return;
+    }
+    stoyCells = cells;
+    setStoy(true);
 }
 
 void focus(Window window)
@@ -887,6 +912,11 @@ void runTimers()
         drawStoy();
         nextStoy = now + std::chrono::milliseconds(66);
     }
+    if (stoyOn && stoyStyle == ww::image::StoyStyle::Crawl && !stoyReload && now >= nextStoy) { // 25 frames a second
+        crawlTick();
+        drawStoy();
+        nextStoy = now + std::chrono::milliseconds(40);
+    }
     if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
         drawWall();
     if (now >= nextFrame) {
@@ -1007,13 +1037,13 @@ bool readControl(std::string *buffer)
     return keepRunning;
 }
 
-void grabKey(KeySym sym)
+void grabKey(KeySym sym, unsigned extra = 0)
 {
     const KeyCode code = XKeysymToKeycode(dpy, sym);
     // Grab with and without NumLock/CapsLock so the hotkey always works.
     const unsigned modifiers[] = {0u, Mod2Mask, LockMask, Mod2Mask | LockMask};
     for (unsigned mods : modifiers)
-        XGrabKey(dpy, code, mods, root, True, GrabModeAsync, GrabModeAsync);
+        XGrabKey(dpy, code, mods | extra, root, True, GrabModeAsync, GrabModeAsync);
 }
 
 bool isFullscreenRequest(const XClientMessageEvent &event)
@@ -1283,6 +1313,49 @@ Pixmap pixmapFromBgra(const std::vector<std::uint8_t> &bgra, int w, int h, GC gc
         }
     }
     return pixmap;
+}
+
+// v4: the text is painted once into a column (with the sized core fonts), then
+// every frame of the crawl is made from it.
+ww::image::Gray crawlText;
+Clock::time_point crawlStart;
+
+void planCrawl(const std::vector<std::string> &lines)
+{
+    int w = 0, h = 0;
+    const ww::ui::DisplayList list = ww::image::crawlColumn(lines, 48, x11Measure, &w, &h);
+    const int screen = DefaultScreen(dpy);
+    const Pixmap column = XCreatePixmap(dpy, root, static_cast<unsigned>(w), static_cast<unsigned>(h),
+                                        static_cast<unsigned>(DefaultDepth(dpy, screen)));
+    GC gc = XCreateGC(dpy, column, 0, nullptr);
+    paintList(list, column, gc);
+    std::vector<std::uint8_t> bgra(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
+    if (XImage *image = XGetImage(dpy, column, 0, 0, static_cast<unsigned>(w), static_cast<unsigned>(h), AllPlanes, ZPixmap)) {
+        const unsigned long mask = DefaultVisual(dpy, screen)->green_mask;
+        const int shift = mask ? __builtin_ctzl(mask) : 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                bgra[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4 + 1] =
+                    static_cast<std::uint8_t>(((XGetPixel(image, x, y) & mask) >> shift) & 0xff);
+        XDestroyImage(image);
+    }
+    XFreeGC(dpy, gc);
+    XFreePixmap(dpy, column);
+    crawlText = ww::image::grayFromBgra(bgra.data(), w, h, w * 4);
+    crawlStart = Clock::now();
+    crawlTick();
+}
+
+void crawlTick()
+{
+    static std::vector<std::uint8_t> frame;
+    ww::image::crawlFrame(crawlText, screenW, screenH, std::chrono::duration<double>(Clock::now() - crawlStart).count(), &frame);
+    GC gc = XCreateGC(dpy, stoyMask, 0, nullptr);
+    const Pixmap next = pixmapFromBgra(frame, screenW, screenH, gc);
+    XFreeGC(dpy, gc);
+    if (stoyPicture != None)
+        XFreePixmap(dpy, stoyPicture);
+    stoyPicture = next;
 }
 
 std::string logoPathFor(const std::string &profilePath)
@@ -1640,8 +1713,17 @@ void handleEvent(XEvent &event)
             // Recovery path: always reachable, even with STOY on.
             openAdmin("F10");
         } else if (sym == XK_F9) {
-            stoyCells = false; // F9 scrambles the whole screen
-            setStoy(!stoyOn);
+            scrambleKey((event.xkey.state & ShiftMask) != 0); // Shift: only the marked cells
+        } else if (stoyOn && !stoyCells) { // the keyboard is WonderWall's now: 0 .. 9 pick the look
+            int n = -1;
+            if (sym >= XK_0 && sym <= XK_9)
+                n = static_cast<int>(sym - XK_0);
+            else if (const KeySym pad = XLookupKeysym(&event.xkey, 1); pad >= XK_KP_0 && pad <= XK_KP_9)
+                n = static_cast<int>(pad - XK_KP_0);
+            if (n >= 0) {
+                stoyStyle = static_cast<ww::image::StoyStyle>(n);
+                setStoy(true);
+            }
         }
         break;
     }
@@ -1816,6 +1898,7 @@ int main(int argc, char **argv)
     initStoy();
     grabKey(XK_F10);
     grabKey(XK_F9);
+    grabKey(XK_F9, ShiftMask); // Shift+F9: only the cells marked in Admin View
 
     // Keep orphaned grandchildren (browser helpers, launchers) attached to us.
     prctl(PR_SET_CHILD_SUBREAPER, 1);

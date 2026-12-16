@@ -115,7 +115,7 @@ std::vector<AdminView::Button> AdminView::buttons() const
          {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
     {
         const bool on = have && sel->scramble;
-        list.push_back({"scramble", on ? "[x] Scramble this cell" : "[ ] Scramble this cell", {x, y, fullW, h}, have, on});
+        list.push_back({"scramble", on ? "[x] Scramble this cell (Shift+F9)" : "[ ] Scramble this cell (Shift+F9)", {x, y, fullW, h}, have, on});
         y += h + kGap;
     }
 

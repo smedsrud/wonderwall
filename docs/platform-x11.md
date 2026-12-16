@@ -31,7 +31,7 @@ appears. There is nothing to work around. WonderWall simply is the session.
 
 Layout and applications come from a WonderWall profile (`--profile`), parsed
 by the shared core in `src/core`. Each app is an argv list, so nothing is
-split or expanded by a shell. F9 toggles scramble in WonderWall only.
+split or expanded by a shell. F9 toggles scramble in WonderWall only (Shift+F9: only the marked cells; 0 .. 9 pick the look while the whole screen is scrambled).
 
 ## Admin View
 

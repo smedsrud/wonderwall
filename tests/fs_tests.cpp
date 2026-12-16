@@ -55,8 +55,10 @@ int main()
     require(files == 1, "no temporary files are left behind");
     require(!nfs.writeAtomic(utf8(sub / "missing-dir" / "p.json"), "x", &error) && !error.empty(),
             "write into a missing directory fails with a reason");
-    require(nfs.writeAtomic(path, std::string(3 * 1024 * 1024, 'y'), &error), "large write");
-    require(!nfs.read(path, &content, &error), "files over 2 MiB are refused when reading");
+    require(nfs.writeAtomic(path, std::string(3 * 1024 * 1024, 'p'), &error) && nfs.read(path, &content, &error) && content.size() == 3 * 1024 * 1024,
+            "a 3 MiB picture can be read");
+    require(nfs.writeAtomic(path, std::string(33 * 1024 * 1024, 'y'), &error), "large write");
+    require(!nfs.read(path, &content, &error), "files over 32 MiB are refused when reading");
 
     fs::remove_all(dir);
     std::printf("All %d file system checks passed.\n", checks);

@@ -1188,11 +1188,62 @@ void testImageScaleAndNoise()
                     image::stoyPicture(image::StoyStyle::V2, 300, 100, 5, "not a png") == image::crackedGlass(300, 100, 5),
                 "stoy v1..v3: without a usable file a built-in broken screen, never the apps");
         {
-            image::StoyStyle v4{};
-            require(image::parseStoyStyle("v4", &v4) && std::string(image::stoyStyleName(v4)) == "v4" &&
-                        image::stoyFileName(v4) == "scramble-v4.png" && !image::parseStoyStyle("v0", &v4),
-                    "scramble: v4 .. v9 work without new code");
+            image::StoyStyle v4{}, v5{};
+            require(image::parseStoyStyle("v4", &v4) && v4 == image::StoyStyle::Crawl &&
+                        std::string(image::stoyStyleName(v4)) == "v4" && image::stoyFileName(v4) == "scramble-v4.txt" &&
+                        image::parseStoyStyle("v5", &v5) && image::stoyFileName(v5) == "scramble-v5.png" &&
+                        !image::parseStoyStyle("v0", &v4),
+                    "scramble: v4 is the crawl (scramble-v4.txt); v5 .. v9 are pictures");
+            const auto lines = image::crawlLines("  Title \r\n\r\none two\nthree\n\n\n");
+            require(lines == std::vector<std::string>{"Title", "", "one two three"},
+                    "crawl: paragraphs split on empty lines, lines in a paragraph joined");
+            require(!image::crawlLines(" \n ").empty() && image::crawlLines(" \n ")[0] == "WONDERWALL",
+                    "crawl: an empty scramble-v4.txt gives the built-in text");
+            bool narrow = true;
+            for (const auto &line : image::crawlLines(std::string(200, 'x') + " " + std::string(50, 'y')))
+                narrow = narrow && ui::textLength(line) <= image::kCrawlChars;
+            require(narrow, "crawl: lines are at most kCrawlChars characters");
+            int cw = 0, ch = 0;
+            const auto list = image::crawlColumn({"ab", "", "abcd"}, 20, [](int) { return ui::FontMetrics{10, 20}; },
+                                                 &cw, &ch);
+            require(cw == 10 * (image::kCrawlChars + 2) && ch == 3 * 24 && list.commands().size() == 3 &&
+                        list.commands()[1].rect.x == (cw - 20) / 2 && list.commands()[2].rect.y == 48,
+                    "crawl: the column is centred lines of text on black");
+            // A column with one white band, the rest black.
+            image::Gray column;
+            column.width = 64;
+            column.height = 40;
+            column.pixels.assign(64 * 40, 0);
+            std::fill(column.pixels.begin(), column.pixels.begin() + 64 * 8, std::uint8_t{255});
+            const auto golden = [](const std::vector<std::uint8_t> &f) {
+                int n = 0;
+                for (std::size_t i = 0; i < f.size(); i += 4)
+                    n += f[i + 2] > 200 && f[i + 1] > 150 && f[i] < 150; // R, G high, B low
+                return n;
+            };
+            std::vector<std::uint8_t> start, later;
+            image::crawlFrame(column, 320, 200, 0.2, &start);
+            image::crawlFrame(column, 320, 200, 2.0, &later);
+            int lowest = -1, highest = 999, highestLater = 999;
+            for (int y = 0; y < 200; ++y)
+                for (int x = 0; x < 320; ++x) {
+                    const std::uint8_t *p = start.data() + (y * 320 + x) * 4;
+                    if (p[2] > 200 && p[0] < 150) {
+                        lowest = y;
+                        highest = std::min(highest, y);
+                    }
+                    const std::uint8_t *q = later.data() + (y * 320 + x) * 4;
+                    if (q[2] > 200 && q[0] < 150)
+                        highestLater = std::min(highestLater, y);
+                }
+            require(start.size() == 320u * 200 * 4 && golden(start) > 0 && lowest > 180,
+                    "crawl: the first line enters at the bottom of the screen");
+            require(golden(later) > 0 && highestLater < highest, "crawl: the text moves up, away from the viewer");
+            std::vector<std::uint8_t> stars;
+            image::crawlFrame({}, 320, 200, 0, &stars);
+            require(golden(stars) == 0 && stars.size() == 320u * 200 * 4, "crawl: without text, only stars");
         }
+
     }
     image::Rgba img;
     img.width = 4;

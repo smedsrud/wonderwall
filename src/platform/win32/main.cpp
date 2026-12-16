@@ -65,6 +65,8 @@ constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cel
 constexpr UINT_PTR kTimerTick = 1;
 constexpr int kHotkeyF10 = 1;
 constexpr int kHotkeyF9 = 2;
+constexpr int kHotkeyCells = 3;               // Shift+F9: only the cells marked in Admin View
+constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9, from the keyboard hook
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
@@ -269,7 +271,15 @@ LRESULT CALLBACK stoyKeyboardProc(int code, WPARAM wparam, LPARAM lparam)
 {
     if (code == HC_ACTION) {
         const auto *key = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam);
-        if (key->vkCode != VK_F9 && key->vkCode != VK_F10)
+        const DWORD vk = key->vkCode;
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)
+            return CallNextHookEx(nullptr, code, wparam, lparam); // for Shift+F9
+        const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
+        if (down && vk >= '0' && vk <= '9')
+            PostMessageW(controlWindow, kMsgLook, vk - '0', 0); // 0 .. 9 pick the look
+        else if (down && vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
+            PostMessageW(controlWindow, kMsgLook, vk - VK_NUMPAD0, 0);
+        if (vk != VK_F9 && vk != VK_F10)
             return 1;
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
@@ -287,6 +297,7 @@ struct StoyPlan {
 };
 StoyPlan stoyPlan;
 void planStoy(int w, int h, POINT origin);
+void crawlTick(); // v4: the next frame of the text crawl
 
 void invalidateStoy()
 {
@@ -336,7 +347,9 @@ void setStoy(bool on)
             SetWindowPos(stoyWindow, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        if (stoyPlan.picture.empty())
+        if (stoyStyle == ww::image::StoyStyle::Crawl)
+            SetTimer(controlWindow, kTimerStoy, 40, nullptr); // the crawl: 25 frames a second
+        else if (stoyPlan.picture.empty())
             SetTimer(controlWindow, kTimerStoy, 66, nullptr); // about 15 frames of static a second
         else
             KillTimer(controlWindow, kTimerStoy); // a still picture
@@ -345,7 +358,22 @@ void setStoy(bool on)
         KillTimer(controlWindow, kTimerStoy);
         ShowWindow(stoyWindow, SW_HIDE);
     }
-    log(L"scramble %ls", !stoyOn ? L"off" : stoyCells ? L"on (marked cells)" : L"on");
+    if (stoyOn)
+        log(L"scramble on %ls%ls", widen(ww::image::stoyStyleName(stoyStyle)).c_str(), stoyCells ? L" (marked cells)" : L"");
+    else
+        log(L"scramble off");
+}
+
+// F9 scrambles the whole screen, Shift+F9 only the cells marked in Admin View;
+// the same key again (or the other one) turns it off or switches.
+void scrambleKey(bool cells)
+{
+    if (stoyOn && stoyCells == cells) {
+        setStoy(false);
+        return;
+    }
+    stoyCells = cells;
+    setStoy(true);
 }
 
 // Decide what a newly shown or moved top-level window is.
@@ -1244,18 +1272,28 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 openAdmin(L"F10");
             }
         } else if (wparam == kHotkeyF9) {
-            stoyCells = false; // F9 scrambles the whole screen
-            setStoy(!stoyOn);
+            scrambleKey(false); // the whole screen
+        } else if (wparam == kHotkeyCells) {
+            scrambleKey(true); // only the marked cells
         }
         return 0;
     case WM_TIMER:
         if (wparam == kTimerStoy) {
-            if (stoyOn)
-                invalidateStoy(); // next frame of static
+            if (stoyOn) {
+                if (stoyStyle == ww::image::StoyStyle::Crawl)
+                    crawlTick();
+                invalidateStoy(); // next frame of static or of the crawl
+            }
         } else if (wparam == kTimerFrame) {
             animateTickers();
         } else {
             onTick();
+        }
+        return 0;
+    case kMsgLook:
+        if (stoyOn && !stoyCells) {
+            stoyStyle = static_cast<ww::image::StoyStyle>(wparam);
+            setStoy(true);
         }
         return 0;
     case kMsgJob:
@@ -1284,6 +1322,41 @@ BITMAPINFO dibInfo(int w, int h)
 
 std::wstring logoPathFor(const std::wstring &profilePath);
 
+// v4: the text is painted once into a column (Consolas, with GDI), then every
+// frame of the crawl is made from it.
+ww::image::Gray crawlText;
+ULONGLONG crawlStart = 0;
+
+void crawlTick()
+{
+    ww::image::crawlFrame(crawlText, stoyPlan.w, stoyPlan.h, static_cast<double>(GetTickCount64() - crawlStart) / 1000.0,
+                          &stoyPlan.picture);
+}
+
+void planCrawl(const std::vector<std::string> &lines)
+{
+    int w = 0, h = 0;
+    const ww::ui::DisplayList list = ww::image::crawlColumn(lines, 48, winMeasure, &w, &h);
+    const BITMAPINFO info = dibInfo(w, h);
+    void *bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    crawlText = {};
+    if (bitmap && bits) {
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        SetBkMode(dc, TRANSPARENT);
+        paintList(dc, list);
+        GdiFlush();
+        crawlText = ww::image::grayFromBgra(static_cast<const std::uint8_t *>(bits), w, h, w * 4);
+        SelectObject(dc, old);
+    }
+    if (bitmap)
+        DeleteObject(bitmap);
+    DeleteDC(dc);
+    crawlStart = GetTickCount64();
+    crawlTick();
+}
+
 void planStoy(int w, int h, POINT origin)
 {
     stoyPlan = {};
@@ -1294,9 +1367,18 @@ void planStoy(int w, int h, POINT origin)
     const std::wstring file = logo.substr(0, logo.size() - 8) + widen(ww::image::stoyFileName(stoyStyle)); // 8: "logo.png"
     std::string png, error;
     ww::NativeFileSystem fs;
-    if (!fs.read(narrow(file), &png, &error))
-        log(L"scramble %ls: no %ls, showing a built-in broken screen", widen(ww::image::stoyStyleName(stoyStyle)).c_str(),
-            file.c_str());
+    const bool found = fs.read(narrow(file), &png, &error);
+    if (stoyStyle == ww::image::StoyStyle::Crawl) {
+        if (!found)
+            log(L"scramble v4: cannot read %ls (%ls), showing the built-in text", file.c_str(), widen(error).c_str());
+        stoyPlan.w = w;
+        stoyPlan.h = h;
+        planCrawl(ww::image::crawlLines(png));
+        return;
+    }
+    if (!found)
+        log(L"scramble %ls: cannot read %ls (%ls), showing a built-in broken screen",
+            widen(ww::image::stoyStyleName(stoyStyle)).c_str(), file.c_str(), widen(error).c_str());
     stoyPlan.picture = ww::image::stoyPicture(stoyStyle, w, h, static_cast<std::uint32_t>(GetTickCount64()), png);
     stoyPlan.w = w;
     stoyPlan.h = h;
@@ -1638,6 +1720,7 @@ int wmain(int argc, wchar_t **argv)
     if (!RegisterHotKey(controlWindow, kHotkeyF10, MOD_NOREPEAT, VK_F10))
         log(L"warning: F10 hotkey is already taken (%lu)", GetLastError());
     RegisterHotKey(controlWindow, kHotkeyF9, MOD_NOREPEAT, VK_F9);
+    RegisterHotKey(controlWindow, kHotkeyCells, MOD_NOREPEAT | MOD_SHIFT, VK_F9);
 
     completionPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
     HANDLE thread = CreateThread(nullptr, 0, jobThread, nullptr, 0, nullptr);

@@ -40,14 +40,16 @@ std::vector<std::uint8_t> toBgra(const Rgba &image, ui::Color background);
 // them in turn at random offsets makes the screen flicker like static.
 std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2);
 
-// STOY looks: TV static (the default), or v1 .. v9: the operator's own
-// pictures scramble-v1.png .. scramble-v9.png next to the profile.
-enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3 }; // v4..v9: StoyStyle(4..9)
+// Scramble looks: TV static (the default); v1 .. v3 and v5 .. v9: the
+// operator's own pictures scramble-v1.png ... next to the profile; v4: a text
+// crawl (scramble-v4.txt).
+enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3, Crawl = 4 }; // v5..v9: StoyStyle(5..9)
 inline constexpr int kMaxStoyLook = 9;
 // "static", "v1" .. "v9"; false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
 const char *stoyStyleName(StoyStyle style);
-// The picture file of a look: "scramble-v1.png" ... (empty for static).
+// The file of a look: "scramble-v1.png" ..., "scramble-v4.txt" for the crawl
+// (v4), empty for static.
 std::string stoyFileName(StoyStyle style);
 // The whole screen (w x h, B,G,R,255) for look v1..v3 from the PNG file's
 // bytes, scaled to cover the screen (cropped, never stretched). Without a
@@ -60,5 +62,27 @@ std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed);
 // Cracked glass: cracks spreading from a point of impact, rings between
 // them, crushed glass and a small leak of colour where it was hit.
 std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed);
+
+// v4: a text crawl. The text (scramble-v4.txt, or a built-in text when that is
+// empty) runs up the screen and away into the distance, over a field of stars.
+// Paragraphs (separated by blank lines) are wrapped to kCrawlChars characters;
+// "" marks the gap between two paragraphs.
+inline constexpr int kCrawlChars = 30;
+std::vector<std::string> crawlLines(std::string_view text);
+// The lines, white on black and centred, as a column of text for the platform
+// to paint into a *width x *height bitmap with its own (monospaced) font.
+ui::DisplayList crawlColumn(const std::vector<std::string> &lines, int size, ui::FontMeasure measure, int *width,
+                            int *height);
+// One channel of a painted bitmap: the column as the crawl reads it.
+struct Gray {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> pixels; // width * height
+};
+// From a painted B,G,R,x bitmap (its green channel).
+Gray grayFromBgra(const std::uint8_t *bgra, int width, int height, int stride);
+// The screen (w x h, B,G,R,255) `seconds` after the crawl started. It starts
+// again from the first line once the last one has gone.
+void crawlFrame(const Gray &column, int w, int h, double seconds, std::vector<std::uint8_t> *out);
 
 } // namespace ww::image

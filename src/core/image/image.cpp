@@ -1,5 +1,7 @@
 #include "core/image/image.h"
 
+#include "core/ui/ticker.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -828,7 +830,9 @@ std::vector<std::uint8_t> crackedGlass(int w, int h, std::uint32_t seed)
 
 std::string stoyFileName(StoyStyle style)
 {
-    return style == StoyStyle::Static ? std::string() : std::string("scramble-") + stoyStyleName(style) + ".png";
+    if (style == StoyStyle::Static)
+        return {};
+    return std::string("scramble-") + stoyStyleName(style) + (style == StoyStyle::Crawl ? ".txt" : ".png");
 }
 
 std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32_t seed, std::string_view png)
@@ -852,6 +856,156 @@ std::vector<std::uint8_t> stoyPicture(StoyStyle style, int w, int h, std::uint32
         }
     }
     return style == StoyStyle::V2 ? crackedGlass(w, h, seed) : brokenLcd(w, h, seed);
+}
+
+// ---- v4: the text crawl -----------------------------------------------------
+
+std::vector<std::string> crawlLines(std::string_view text)
+{
+    static const char *const builtIn =
+        "WONDERWALL\n\n"
+        "This screen is scrambled.\n\n"
+        "The applications on the wall keep running behind this picture. Nothing of them is shown "
+        "until scramble is turned off again.\n\n"
+        "Write your own text in scramble-v4.txt, next to the profile: one paragraph after another, "
+        "with an empty line between them.";
+    std::string_view source = text;
+    if (source.find_first_not_of(" \t\r\n") == std::string_view::npos)
+        source = builtIn;
+    std::vector<std::string> out;
+    std::string paragraph;
+    const auto flush = [&] {
+        if (paragraph.empty())
+            return;
+        if (!out.empty())
+            out.emplace_back(); // the gap between paragraphs
+        for (auto &line : ui::wrapText(paragraph, kCrawlChars, 1000))
+            out.push_back(std::move(line));
+        paragraph.clear();
+    };
+    std::size_t start = 0;
+    while (start <= source.size() && out.size() < 400) { // 400 lines: a long crawl already
+        std::size_t end = source.find('\n', start);
+        if (end == std::string_view::npos)
+            end = source.size();
+        std::string_view line = source.substr(start, end - start);
+        const std::size_t first = line.find_first_not_of(" \t\r");
+        if (first == std::string_view::npos) {
+            flush();
+        } else {
+            line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+            if (!paragraph.empty())
+                paragraph += ' ';
+            paragraph.append(line);
+        }
+        start = end + 1;
+    }
+    flush();
+    if (out.size() > 400)
+        out.resize(400);
+    return out;
+}
+
+ui::DisplayList crawlColumn(const std::vector<std::string> &lines, int size, ui::FontMeasure measure, int *width,
+                            int *height)
+{
+    const ui::FontMetrics m = measure ? measure(size) : ui::FontMetrics{};
+    const int charWidth = std::max(1, m.charWidth), lineHeight = std::max(1, m.lineHeight) * 6 / 5;
+    *width = charWidth * (kCrawlChars + 2);
+    *height = lineHeight * static_cast<int>(std::max<std::size_t>(1, lines.size()));
+    ui::DisplayList list;
+    list.fill({0, 0, *width, *height}, {0, 0, 0});
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].empty())
+            continue;
+        const int x = (*width - charWidth * ui::textLength(lines[i])) / 2;
+        list.text(x, static_cast<int>(i) * lineHeight, {255, 255, 255}, lines[i], size);
+    }
+    return list;
+}
+
+Gray grayFromBgra(const std::uint8_t *bgra, int width, int height, int stride)
+{
+    Gray g;
+    if (!bgra || width <= 0 || height <= 0 || stride < width * 4)
+        return g;
+    g.width = width;
+    g.height = height;
+    g.pixels.resize(sz(width) * sz(height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            g.pixels[sz(y) * sz(width) + sz(x)] = bgra[sz(y) * sz(stride) + sz(x) * 4 + 1];
+    return g;
+}
+
+void crawlFrame(const Gray &column, int w, int h, double seconds, std::vector<std::uint8_t> *out)
+{
+    w = std::max(1, w);
+    h = std::max(1, h);
+    out->assign(sz(w) * sz(h) * 4, 0);
+    for (std::size_t i = 3; i < out->size(); i += 4)
+        (*out)[i] = 255;
+    // Stars: the same ones in every frame.
+    std::uint32_t state = 0x5eed1234u;
+    const auto next = [&state] {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    };
+    for (int i = 0, n = w * h / 1500; i < n; ++i) {
+        const int x = static_cast<int>(next() % sz(w)), y = static_cast<int>(next() % sz(h));
+        const auto b = static_cast<std::uint8_t>(70 + next() % 186);
+        std::uint8_t *p = out->data() + (sz(y) * sz(w) + sz(x)) * 4;
+        p[0] = p[1] = p[2] = b;
+    }
+    if (column.width <= 1 || column.height <= 1 || column.pixels.size() < sz(column.width) * sz(column.height))
+        return;
+
+    // A plane tilted away from the viewer: screen row y (t = 1 at the bottom,
+    // t -> 0 at the horizon) shows column row v = s - a * (1/t - 1), at scale
+    // s0 * t. The first line leads; s grows with time, so the text runs away.
+    const double horizon = h * 0.2, depth = h - horizon;
+    const double s0 = 0.8 * w / column.width;           // the column's scale at the bottom of the screen
+    const double a = depth / s0;                         // letters keep their shape at the bottom
+    const double tMin = 0.1, fade = 0.25;                // gone at tMin, faded in over `fade`
+    const double far = a * (1 / tMin - 1);               // column rows between the bottom and the horizon
+    const double speed = column.width / 20.0;            // column rows a second
+    const double cycle = column.height + far + 3 * speed; // then 3 s of stars, and again
+    const double s = std::fmod(std::max(0.0, seconds) * speed, cycle);
+    const double gold[3] = {90, 214, 250};               // B, G, R
+    for (int y = static_cast<int>(horizon + tMin * depth); y < h; ++y) {
+        const double t = (y + 0.5 - horizon) / depth;
+        if (t <= tMin)
+            continue;
+        const double v = s - a * (1 / t - 1);
+        if (v < 0 || v >= column.height - 1)
+            continue;
+        const double alpha = std::min(1.0, (t - tMin) / fade);
+        const double scale = s0 * t;
+        const int v0 = static_cast<int>(v);
+        const double fy = v - v0;
+        const std::uint8_t *row0 = column.pixels.data() + sz(v0) * sz(column.width);
+        const std::uint8_t *row1 = row0 + column.width;
+        const int x0 = std::max(0, static_cast<int>(std::ceil(w / 2.0 - (column.width / 2.0) * scale)));
+        const int x1 = std::min(w, static_cast<int>(w / 2.0 + (column.width / 2.0 - 1) * scale));
+        std::uint8_t *line = out->data() + sz(y) * sz(w) * 4;
+        for (int x = x0; x < x1; ++x) {
+            const double u = column.width / 2.0 + (x + 0.5 - w / 2.0) / scale;
+            if (u < 0 || u >= column.width - 1)
+                continue;
+            const int u0 = static_cast<int>(u);
+            const double fx = u - u0;
+            const double top = row0[u0] + (row0[u0 + 1] - row0[u0]) * fx;
+            const double bottom = row1[u0] + (row1[u0 + 1] - row1[u0]) * fx;
+            const double k = (top + (bottom - top) * fy) / 255.0 * alpha;
+            if (k < 0.01)
+                continue;
+            std::uint8_t *p = line + sz(x) * 4;
+            for (int c = 0; c < 3; ++c)
+                p[c] = static_cast<std::uint8_t>(p[c] + (gold[c] - p[c]) * k);
+        }
+    }
 }
 
 } // namespace ww::image

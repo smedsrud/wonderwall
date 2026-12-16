@@ -19,7 +19,7 @@
 namespace ww {
 
 namespace {
-constexpr std::size_t kMaxFileBytes = 2 * 1024 * 1024;
+constexpr std::size_t kMaxFileBytes = 32 * 1024 * 1024; // pictures (scramble-vN.png) can be large
 
 bool fail(std::string *error, const std::string &message)
 {
@@ -69,7 +69,7 @@ bool NativeFileSystem::read(const std::string &path, std::string *content, std::
     }
     CloseHandle(file);
     if (!ok)
-        return fail(error, "file is larger than 2 MiB");
+        return fail(error, "file is larger than 32 MiB");
     *content = std::move(data);
     return true;
 }
@@ -115,7 +115,7 @@ bool NativeFileSystem::read(const std::string &path, std::string *content, std::
         data.append(buffer, static_cast<std::size_t>(n));
         if (data.size() > kMaxFileBytes) {
             close(fd);
-            return fail(error, "file is larger than 2 MiB");
+            return fail(error, "file is larger than 32 MiB");
         }
     }
     const int readErrno = errno;
