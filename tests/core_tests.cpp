@@ -3,6 +3,7 @@
 #include "core/layout/layout_model.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
+#include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 
@@ -26,6 +27,15 @@ void require(bool condition, const char *message)
         std::fprintf(stderr, "FAILED: %s\n", message);
         std::exit(EXIT_FAILURE);
     }
+}
+
+AppSpec cmdApp(int cell, const std::string &name, std::vector<std::string> command)
+{
+    AppSpec app;
+    app.cell = cell;
+    app.name = name;
+    app.command = std::move(command);
+    return app;
 }
 
 std::string profileWithCell(const char *cellJson)
@@ -275,8 +285,8 @@ void testProfile()
     std::string error;
     Profile profile;
     profile.layout = LayoutModel::standardThreeCell();
-    profile.apps = {{1, "Browser", {"firefox", "--kiosk", "https://example.org"}},
-                    {3, "", {"C:\\Program Files\\App\\app.exe", "a b"}}};
+    profile.apps = {cmdApp(1, "Browser", {"firefox", "--kiosk", "https://example.org"}),
+                    cmdApp(3, "", {"C:\\Program Files\\App\\app.exe", "a b"})};
     require(profile.validate(&error), "profile validates");
 
     Profile loaded;
@@ -343,7 +353,7 @@ Profile threeCellProfile(bool restart)
     Profile profile;
     profile.layout = LayoutModel::standardThreeCell();
     profile.restart = restart;
-    profile.apps = {{1, "", {"a"}}, {2, "", {"b"}}}; // cell 3 is empty
+    profile.apps = {cmdApp(1, "", {"a"}), cmdApp(2, "", {"b"})}; // cell 3 is empty
     return profile;
 }
 
@@ -517,7 +527,7 @@ void testProfileStore()
     MemoryFs fs;
     Profile good;
     good.layout = LayoutModel::standardThreeCell();
-    good.apps = {{1, "A", {"a"}}};
+    good.apps = {cmdApp(1, "A", {"a"})};
 
     LoadedProfile none = loadProfile(fs, "/p.json");
     require(none.source == ProfileSource::Default && none.needsAdmin(), "missing profile gives the safe default");
@@ -546,7 +556,7 @@ void testProfileStore()
     require(loadProfile(fs, "/p.json").source == ProfileSource::Default, "both broken gives the default");
 
     Profile invalid = good;
-    invalid.apps.push_back({9, "", {"x"}});
+    invalid.apps.push_back(cmdApp(9, "", {"x"}));
     const std::string before = fs.files["/p.json"];
     require(!saveProfile(fs, "/p.json", invalid, &error), "invalid profile is not saved");
     require(fs.files["/p.json"] == before, "file untouched after a refused save");
@@ -559,6 +569,99 @@ void testProfileStore()
     LoadedProfile stillLoads = loadProfile(fs, "/q.json");
     require(stillLoads.source == ProfileSource::Profile && !stillLoads.problems.empty(),
             "a profile still loads when last-good cannot be updated, with a warning");
+}
+
+void testSettingsAndCatalog()
+{
+    std::string error;
+    Settings settings;
+    require(Settings::fromJson(R"({"version":1,"allowCustomCommands":false,"apps":[
+        {"id":"browser","name":"Browser","command":["firefox","--kiosk"]},
+        {"id":"clock","command":["xclock"]}]})", &settings, &error), "settings parse");
+    require(!settings.allowCustomCommands && settings.find("browser") && !settings.find("nope"),
+            "catalog lookup");
+    Settings again;
+    require(Settings::fromJson(settings.toJson(), &again, &error) && again.toJson() == settings.toJson(),
+            "settings round trip");
+
+    const auto rejectSettings = [&](const char *text, const char *what) {
+        Settings s;
+        require(!Settings::fromJson(text, &s, &error), what);
+    };
+    rejectSettings(R"({"version":1,"apps":[{"id":"Bad Id","command":["x"]}]})", "invalid app id");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","command":["x"]},{"id":"a","command":["y"]}]})", "duplicate app id");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","command":[]}]})", "empty catalog command");
+    rejectSettings(R"({"version":1,"allowCustom":true})", "misspelled settings field");
+
+    // Profile refers to the catalog by id.
+    const std::string layout = LayoutModel::standardThreeCell().toJson();
+    Profile profile;
+    require(Profile::fromJson(R"({"version":1,"layout":)" + layout +
+                                  R"(,"apps":[{"cell":1,"app":"browser"},{"cell":2,"app":"missing"},{"cell":3,"command":["xterm"]}]})",
+                              &profile, &error),
+            "profile with catalog ids parses");
+    require(Profile::fromJson(profile.toJson(), &profile, &error) &&
+                profile.toJson().find("\"app\": \"browser\"") != std::string::npos &&
+                profile.toJson().find("firefox") == std::string::npos,
+            "profile saves the id, not the catalog command");
+    Profile both;
+    require(!Profile::fromJson(R"({"version":1,"layout":)" + layout +
+                                   R"(,"apps":[{"cell":1,"app":"browser","command":["x"]}]})",
+                               &both, &error),
+            "'app' and 'command' together are rejected");
+
+    resolveApps(&profile, settings);
+    require(profile.appForCell(1)->command == std::vector<std::string>{"firefox", "--kiosk"} &&
+                profile.appForCell(1)->name == "Browser" && profile.appForCell(1)->problem.empty(),
+            "catalog app resolves to its command and name");
+    require(profile.appForCell(2)->command.empty() &&
+                profile.appForCell(2)->problem.find("not in the catalog") != std::string::npos,
+            "unknown catalog id is a per-cell problem");
+    require(profile.appForCell(3)->command.empty() &&
+                profile.appForCell(3)->problem.find("not allowed") != std::string::npos,
+            "custom command is refused when the allowlist is enforced");
+
+    FakeBackend backend;
+    Supervisor sup(profile, backend);
+    sup.startAll(Clock::time_point{} + std::chrono::hours(1));
+    require(sup.find(1)->state == CellState::Running, "resolved catalog app starts");
+    require(sup.find(2)->state == CellState::Failed && sup.find(3)->state == CellState::Failed &&
+                backend.starts[2] == 0 && backend.starts[3] == 0,
+            "unresolved and forbidden apps are shown as failed and never started");
+    require(!sup.start(3, Clock::time_point{} + std::chrono::hours(2)), "operator cannot start a forbidden app");
+    require(sup.statusLine(3).find("not allowed") != std::string::npos, "status explains why");
+
+    // Missing settings file: development defaults. Broken: fail closed.
+    MemoryFs fs;
+    LoadedSettings missing = loadSettings(fs, "/s.json");
+    require(!missing.found && missing.settings.allowCustomCommands, "no settings file: custom commands allowed");
+    fs.files["/s.json"] = "{ not json";
+    LoadedSettings broken = loadSettings(fs, "/s.json");
+    require(broken.found && !broken.problem.empty() && !broken.settings.allowCustomCommands &&
+                broken.settings.apps.empty(),
+            "broken settings fail closed");
+}
+
+void testBrowserLint()
+{
+    const auto lint = [](std::vector<AppSpec> apps) {
+        Profile p;
+        p.layout = LayoutModel::standardThreeCell();
+        p.apps = std::move(apps);
+        return lintProfile(p);
+    };
+    require(lint({cmdApp(1, "", {"firefox"}), cmdApp(2, "", {"xterm"})}).empty(), "one browser is fine");
+    auto w = lint({cmdApp(1, "", {"/usr/bin/google-chrome", "https://a"}), cmdApp(2, "", {"chromium", "https://b"})});
+    require(w.size() == 1 && w[0].find("cells 1, 2") == 0 && w[0].find("--user-data-dir") != std::string::npos,
+            "two chromium-family cells without separate profiles are flagged");
+    require(lint({cmdApp(1, "", {"chrome.exe", "--user-data-dir=C:\\a"}),
+                  cmdApp(2, "", {"CHROME.EXE", "--user-data-dir=C:\\b"})}).empty(),
+            "separate --user-data-dir per cell is fine (case-insensitive .exe)");
+    w = lint({cmdApp(1, "", {"msedge.exe", "--user-data-dir=X"}), cmdApp(2, "", {"msedge.exe", "--user-data-dir=X"})});
+    require(w.size() == 1 && w[0].find("same profile directory") != std::string::npos, "shared profile dir is flagged");
+    w = lint({cmdApp(1, "", {"firefox", "--profile", "/p1"}), cmdApp(2, "", {"firefox"}), cmdApp(3, "", {"firefox"})});
+    require(w.size() == 1 && w[0].find("cells 2, 3") == 0 && w[0].find("--profile DIR") != std::string::npos,
+            "firefox cells sharing the default profile are flagged");
 }
 
 int main()
@@ -579,6 +682,8 @@ int main()
     testSupervisorStartFailureAndNoRestart();
     testCommandParser();
     testProfileStore();
+    testSettingsAndCatalog();
+    testBrowserLint();
     std::printf("All %d WonderWall core checks passed.\n", checks);
     return EXIT_SUCCESS;
 }

@@ -11,6 +11,7 @@
 // No Qt, no toolkit, no extra libraries.
 
 #include "core/profile/profile.h"
+#include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
 #include "platform/fs/native_file_system.h"
 
@@ -52,6 +53,7 @@ struct Rect { int x, y, w, h; };
 ww::Profile profile;
 ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
+std::string settingsLine = "settings missing";
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
@@ -96,6 +98,15 @@ void log(const char *fmt, ...)
     std::vfprintf(stderr, fmt, args);
     std::fprintf(stderr, "\n");
     va_end(args);
+}
+
+std::string quoteFree(std::string text)
+{
+    for (char &c : text) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    return text;
 }
 
 int startupErrorHandler(Display *, XErrorEvent *event)
@@ -505,13 +516,10 @@ void writeStatus()
     FILE *file = std::fopen(tmp.c_str(), "w");
     if (!file)
         return;
-    std::string problem = profileProblem;
-    for (char &c : problem) {
-        if (c == '"' || c == '\n')
-            c = ' ';
-    }
+    const std::string problem = quoteFree(profileProblem);
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
+    std::fprintf(file, "%s\n", settingsLine.c_str());
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
         char extra[64];
@@ -651,7 +659,34 @@ void handleEvent(XEvent &event)
 
 void usage()
 {
-    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--control FIFO]\n");
+    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO]\n"
+                         "Settings default to settings.json next to the profile.\n");
+}
+
+std::string defaultSettingsPath(const std::string &profilePath)
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) +
+           "settings.json";
+}
+
+// Resolve catalog apps and enforce the allowlist; must run before the
+// supervisor is created.
+void applySettings(const std::string &path)
+{
+    ww::NativeFileSystem fs;
+    const ww::LoadedSettings loaded = ww::loadSettings(fs, path);
+    if (!loaded.problem.empty()) {
+        log("settings: %s (failing closed: nothing outside the catalog starts)",
+            loaded.problem.c_str());
+        settingsLine = "settings broken error=\"" + quoteFree(loaded.problem) + "\"";
+    } else if (loaded.found) {
+        settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
+                       (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
+    }
+    ww::resolveApps(&profile, loaded.settings);
+    for (const auto &warning : ww::lintProfile(profile))
+        log("warning: %s", warning.c_str());
 }
 
 void loadProfileOrFallback(const std::string &path)
@@ -672,11 +707,13 @@ void loadProfileOrFallback(const std::string &path)
 
 int main(int argc, char **argv)
 {
-    std::string profilePath;
+    std::string profilePath, settingsPath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--profile" && i + 1 < argc) {
             profilePath = argv[++i];
+        } else if (arg == "--settings" && i + 1 < argc) {
+            settingsPath = argv[++i];
         } else if (arg == "--control" && i + 1 < argc) {
             controlPath = argv[++i];
         } else {
@@ -691,6 +728,7 @@ int main(int argc, char **argv)
     // Never a black screen: a broken profile falls back to the last good one,
     // or to a safe default, and the status says so.
     loadProfileOrFallback(profilePath);
+    applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
 
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {

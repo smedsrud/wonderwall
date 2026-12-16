@@ -24,6 +24,7 @@
 
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
+#include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
 #include "platform/fs/native_file_system.h"
 
@@ -58,6 +59,7 @@ struct Cell {
 ww::Profile profile;
 ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
+std::string settingsLine = "settings missing";
 std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
@@ -388,6 +390,41 @@ void onJobMessage(DWORD message, ULONG_PTR key)
     supervisor->onExited(cell.id, ww::Clock::now());
 }
 
+std::string quoteFree(std::string text)
+{
+    for (char &c : text) {
+        if (c == '"' || c == '\n' || c == '\r')
+            c = ' ';
+    }
+    return text;
+}
+
+std::wstring defaultSettingsPath(const std::wstring &profilePath)
+{
+    const auto slash = profilePath.find_last_of(L"\\/");
+    return (slash == std::wstring::npos ? std::wstring() : profilePath.substr(0, slash + 1)) +
+           L"settings.json";
+}
+
+// Resolve catalog apps and enforce the allowlist; must run before the
+// supervisor is created.
+void applySettings(const std::wstring &path)
+{
+    ww::NativeFileSystem fs;
+    const ww::LoadedSettings loaded = ww::loadSettings(fs, narrow(path));
+    if (!loaded.problem.empty()) {
+        log(L"settings: %ls (failing closed: nothing outside the catalog starts)",
+            widen(loaded.problem).c_str());
+        settingsLine = "settings broken error=\"" + quoteFree(loaded.problem) + "\"";
+    } else if (loaded.found) {
+        settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
+                       (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
+    }
+    ww::resolveApps(&profile, loaded.settings);
+    for (const auto &warning : ww::lintProfile(profile))
+        log(L"warning: %ls", widen(warning).c_str());
+}
+
 void loadProfileOrFallback(const std::wstring &path)
 {
     ww::NativeFileSystem fs;
@@ -410,13 +447,10 @@ void writeStatus()
     FILE *file = nullptr;
     if (_wfopen_s(&file, tmp.c_str(), L"w") != 0 || !file)
         return;
-    std::string problem = profileProblem;
-    for (char &c : problem) {
-        if (c == '"' || c == '\n' || c == '\r')
-            c = ' ';
-    }
+    const std::string problem = quoteFree(profileProblem);
     std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
                  problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
+    std::fprintf(file, "%s\n", settingsLine.c_str());
     std::fprintf(file, "stoy %s\n", stoyOn ? "on" : "off");
     for (const auto &cell : cells) {
         char extra[64];
@@ -522,7 +556,8 @@ int sendCommand(const wchar_t *command)
 void usage()
 {
     std::fwprintf(stderr,
-                  L"usage: wonderwall --profile FILE.json [--status FILE]\n"
+                  L"usage: wonderwall --profile FILE.json [--settings FILE.json] [--status FILE]\n"
+                  L"Settings default to settings.json next to the profile.\n"
                   L"       wonderwall --send \"stop 2\"\n");
 }
 
@@ -531,12 +566,15 @@ void usage()
 int wmain(int argc, wchar_t **argv)
 {
     const wchar_t *profilePath = nullptr;
+    std::wstring settingsPath;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--send" && i + 1 < argc)
             return sendCommand(argv[i + 1]);
         if (arg == L"--profile" && i + 1 < argc) {
             profilePath = argv[++i];
+        } else if (arg == L"--settings" && i + 1 < argc) {
+            settingsPath = argv[++i];
         } else if (arg == L"--status" && i + 1 < argc) {
             statusPath = argv[++i];
         } else {
@@ -551,6 +589,7 @@ int wmain(int argc, wchar_t **argv)
     // Never a black screen: a broken profile falls back to the last good one,
     // or to a safe default, and the status says so.
     loadProfileOrFallback(profilePath);
+    applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
 
     // Physical pixels everywhere, so cell rectangles are exact on any DPI.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

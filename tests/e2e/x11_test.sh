@@ -218,6 +218,50 @@ grep -q '"layout": {$' "$WORK/profile.json" && pass "the broken file is left for
     || fail "the broken file is left for the operator"
 rm -f "$STATUS"
 
+echo "--- app catalog and allowlist"
+mkdir -p "$WORK/catalog"
+cat > "$WORK/catalog/settings.json" <<SETTINGS
+{"version": 1, "allowCustomCommands": false,
+ "apps": [{"id": "term", "name": "Terminal", "command": ["xterm", "-T", "catalog1", "-e", "sleep", "600"]}]}
+SETTINGS
+cat > "$WORK/catalog/profile.json" <<PROFILE
+{"version": 1, "restart": true,
+ "layout": {"version": 1, "rowWeights": [1, 1], "columnWeights": [1, 1],
+   "cells": [{"id": 1, "row": 0, "column": 0, "rowSpan": 2, "columnSpan": 1},
+             {"id": 2, "row": 0, "column": 1, "rowSpan": 1, "columnSpan": 1},
+             {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
+ "apps": [{"cell": 1, "app": "term"},
+          {"cell": 2, "command": ["xterm", "-T", "sneaky", "-e", "sleep", "600"]},
+          {"cell": 3, "app": "ghost"}]}
+PROFILE
+"$SPIKE" --profile "$WORK/catalog/profile.json" --control "$CONTROL" 2> "$WORK/catalog.log" &
+CAT_PID=$!
+wait_for "catalog app" is_viewable catalog1 && sleep 0.3
+expect_geometry catalog1 "0 0 640 800" "catalog app (settings.json next to the profile) starts in its cell"
+grep -q '^settings ok apps=1 custom=denied' "$STATUS" && pass "settings are reported in the status" \
+    || fail "settings are reported in the status ($(grep '^settings' "$STATUS"))"
+grep -q '^cell 2 failed.*not allowed' "$STATUS" && pass "custom command is refused under the allowlist" \
+    || fail "custom command is refused under the allowlist ($(grep '^cell 2' "$STATUS"))"
+xwininfo -name sneaky >/dev/null 2>&1 && fail "the refused program never starts" || pass "the refused program never starts"
+grep -q '^cell 3 failed.*not in the catalog' "$STATUS" && pass "unknown catalog id is reported" \
+    || fail "unknown catalog id is reported ($(grep '^cell 3' "$STATUS"))"
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $CAT_PID"
+
+echo '{"version": 1, "apps": [' > "$WORK/catalog/settings.json"
+rm -f "$STATUS"
+"$SPIKE" --profile "$WORK/catalog/profile.json" --control "$CONTROL" 2> "$WORK/catalog2.log" &
+CAT_PID=$!
+wait_for "broken settings" grep -q '^settings broken' "$STATUS" && sleep 0.5
+if grep -q '^settings broken' "$STATUS" && ! pgrep -x xterm >/dev/null; then
+    pass "broken settings fail closed: nothing starts"
+else
+    fail "broken settings fail closed ($(cat "$STATUS"))"
+fi
+echo quit > "$CONTROL"
+wait_for "exit" bash -c "! kill -0 $CAT_PID"
+rm -f "$STATUS"
+
 echo "--- missing program"
 cat > "$WORK/missing.json" <<PROFILE
 {"version": 1, "restart": true,

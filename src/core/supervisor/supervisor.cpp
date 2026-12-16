@@ -87,6 +87,11 @@ Supervisor::Supervisor(const Profile &profile, ProcessBackend &backend, Supervis
         if (const AppSpec *app = profile.appForCell(layoutCell.id)) {
             s.argv = app->command;
             cell.state = CellState::Stopped;
+            if (!app->problem.empty() || app->command.empty()) {
+                // Unresolved catalog app or forbidden command: show, never run.
+                cell.state = CellState::Failed;
+                cell.lastError = app->problem.empty() ? "no command" : app->problem;
+            }
         }
         cells_.push_back(cell);
         slots_.push_back(std::move(s));
@@ -179,7 +184,7 @@ void Supervisor::stopAll(Clock::time_point now)
 bool Supervisor::start(int cellId, Clock::time_point now)
 {
     CellStatus *cell = findMutable(cellId);
-    if (!cell || cell->state == CellState::Empty)
+    if (!cell || cell->state == CellState::Empty || slot(*cell).argv.empty())
         return false;
     if (cell->state == CellState::Running || cell->state == CellState::Stopping)
         return true; // already up, or on its way down: nothing to do
@@ -212,7 +217,7 @@ bool Supervisor::stop(int cellId, Clock::time_point now)
 bool Supervisor::restart(int cellId, Clock::time_point now)
 {
     CellStatus *cell = findMutable(cellId);
-    if (!cell || cell->state == CellState::Empty)
+    if (!cell || cell->state == CellState::Empty || slot(*cell).argv.empty())
         return false;
     if (cell->state == CellState::Running || cell->state == CellState::Stopping) {
         stop(cellId, now);

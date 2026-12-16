@@ -7,9 +7,12 @@
 //   "version": 1,
 //   "restart": true,
 //   "layout": { ...LayoutModel JSON... },
-//   "apps": [ { "cell": 1, "name": "Browser", "command": ["firefox", "--kiosk"] } ]
+//   "apps": [ { "cell": 1, "app": "browser" },
+//             { "cell": 2, "name": "Clock", "command": ["xclock"] } ]
 // }
 //
+// Each app either refers to the catalog in settings.json ("app", preferred)
+// or carries its own "command" (only if settings allow custom commands).
 // "command" is an argv list, never a shell string, so no quoting rules or
 // shell expansion are involved on any platform.
 
@@ -24,7 +27,9 @@ struct AppSpec
 {
     int cell = 0;
     std::string name;
-    std::vector<std::string> command;
+    std::string appId;                // catalog reference; command filled in by resolveApps()
+    std::vector<std::string> command; // argv
+    std::string problem;              // set by resolveApps(); not saved
 };
 
 struct Profile

@@ -187,6 +187,40 @@ try {
     Wait-For 'lg exit' { $lgProc.HasExited } | Out-Null
     if ((Get-Content $profilePath -Raw) -eq '{"version": 1, "layout": {') { Pass 'the broken file is left for the operator' } else { Fail 'the broken file is left for the operator' }
 
+    Write-Host '--- app catalog and allowlist'
+    $catDir = Join-Path $work 'catalog'
+    New-Item -ItemType Directory -Path $catDir | Out-Null
+    Set-Content -Path (Join-Path $catDir 'catalog1.txt') -Value 'catalog1'
+    Set-Content -Path (Join-Path $catDir 'sneaky.txt') -Value 'sneaky'
+    $settingsObject = [ordered]@{ version = 1; allowCustomCommands = $false
+        apps = @([ordered]@{ id = 'pad'; name = 'Notepad'; command = @('notepad.exe', "$catDir\catalog1.txt") }) }
+    [IO.File]::WriteAllText((Join-Path $catDir 'settings.json'), ($settingsObject | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+    $catProfile = Join-Path $catDir 'profile.json'
+    New-Profile $catProfile @(
+        [ordered]@{ cell = 1; app = 'pad' },
+        [ordered]@{ cell = 2; command = @('notepad.exe', "$catDir\sneaky.txt") },
+        [ordered]@{ cell = 3; app = 'ghost' })
+    $catStatus = Join-Path $catDir 'status.txt'
+    $catProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $catDir 'log.txt') -ArgumentList @('--profile', "`"$catProfile`"", '--status', "`"$catStatus`"")
+    if (Wait-For 'catalog app' { (Rect 'catalog1') -ne 'none' }) { Start-Sleep -Milliseconds 600; Expect-Rect 'catalog1' 1 'catalog app (settings.json next to the profile) starts in its cell' } else { Fail 'catalog app starts' }
+    $lines = Get-Content $catStatus
+    if ($lines -match '^settings ok apps=1 custom=denied') { Pass 'settings are reported in the status' } else { Fail "settings are reported in the status ($($lines -join ' | '))" }
+    if ($lines -match '^cell 2 failed.*not allowed') { Pass 'custom command is refused under the allowlist' } else { Fail "custom command is refused ($($lines -join ' | '))" }
+    if ((Rect 'sneaky') -eq 'none') { Pass 'the refused program never starts' } else { Fail 'the refused program never starts' }
+    if ($lines -match '^cell 3 failed.*not in the catalog') { Pass 'unknown catalog id is reported' } else { Fail "unknown catalog id is reported ($($lines -join ' | '))" }
+    & $Spike --send quit | Out-Null
+    Wait-For 'catalog exit' { $catProc.HasExited } | Out-Null
+
+    [IO.File]::WriteAllText((Join-Path $catDir 'settings.json'), '{"version": 1, "apps": [')
+    Remove-Item $catStatus -ErrorAction SilentlyContinue
+    $catProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $catDir 'log2.txt') -ArgumentList @('--profile', "`"$catProfile`"", '--status', "`"$catStatus`"")
+    Wait-For 'broken settings' { (Get-Content $catStatus -ErrorAction SilentlyContinue) -match '^settings broken' } | Out-Null
+    Start-Sleep -Milliseconds 800
+    if (((Get-Content $catStatus) -match '^settings broken') -and -not (Get-Process notepad -ErrorAction SilentlyContinue)) { Pass 'broken settings fail closed: nothing starts' }
+    else { Fail "broken settings fail closed ($(Get-Content $catStatus -Raw))" }
+    & $Spike --send quit | Out-Null
+    Wait-For 'catalog exit 2' { $catProc.HasExited } | Out-Null
+
     Write-Host '--- missing program'
     $profile3 = Join-Path $work 'missing.json'
     New-Profile $profile3 @([ordered]@{ cell = 1; command = @('C:\does-not-exist\app.exe') })

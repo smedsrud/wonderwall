@@ -34,6 +34,19 @@ Placing a real, interactive window owned by another process inside a WonderWall 
 
 The project will validate each platform approach before claiming that external windows can be embedded. Screenshot mirroring is not an acceptable substitute for the intended interaction model.
 
+## Configuration
+
+- **Profile** (`--profile profile.json`): grid layout and which app runs in each cell. A broken profile falls back to the last one that worked, never to a black screen.
+- **Settings** (`settings.json` next to the profile, or `--settings`): the app catalog — the allowlist Admin View chooses from. With `"allowCustomCommands": false` only catalog apps can run. A broken settings file fails closed.
+
+```json
+{ "version": 1, "allowCustomCommands": false,
+  "apps": [ { "id": "browser", "name": "Browser",
+              "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
+```
+
+Two cells with the same browser need separate profile directories (`--user-data-dir=` for Chrome/Edge, `--profile` for Firefox); WonderWall logs a warning otherwise.
+
 ## Build
 
 The core and its tests need only CMake and a C++20 compiler, on Linux, Windows and macOS.

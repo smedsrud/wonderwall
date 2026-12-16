@@ -41,6 +41,12 @@ bool Profile::validate(std::string *error) const
             return fail(error, where + " is defined more than once.");
         if (app.name.size() > kMaxNameBytes)
             return fail(error, where + " has a name that is too long.");
+        if (!app.appId.empty()) {
+            if (app.appId.size() > 64 ||
+                app.appId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_.") != std::string::npos)
+                return fail(error, where + " has an invalid app id.");
+            continue; // the command comes from the catalog
+        }
         if (app.command.empty() || app.command.front().empty())
             return fail(error, where + " has no program to run.");
         if (app.command.size() > kMaxArgs)
@@ -69,10 +75,14 @@ std::string Profile::toJson() const
         item.set("cell", json::Value::number(app.cell));
         if (!app.name.empty())
             item.set("name", json::Value::string(app.name));
-        json::Value command = json::Value::array();
-        for (const auto &arg : app.command)
-            command.push(json::Value::string(arg));
-        item.set("command", command);
+        if (!app.appId.empty()) {
+            item.set("app", json::Value::string(app.appId)); // command lives in the catalog
+        } else {
+            json::Value command = json::Value::array();
+            for (const auto &arg : app.command)
+                command.push(json::Value::string(arg));
+            item.set("command", command);
+        }
         list.push(item);
     }
     root.set("apps", list);
@@ -121,8 +131,19 @@ bool Profile::fromJson(const std::string &text, Profile *out, std::string *error
                     return fail(error, "App 'name' must be a string.");
                 app.name = name->asString();
             }
+            const json::Value *appId = item.find("app");
             const json::Value *command = item.find("command");
-            if (!command || !command->isArray())
+            if ((appId != nullptr) == (command != nullptr))
+                return fail(error, "App for cell " + std::to_string(app.cell) +
+                                       " needs exactly one of 'app' or 'command'.");
+            if (appId) {
+                if (!appId->isString())
+                    return fail(error, "App 'app' must be a catalog id string.");
+                app.appId = appId->asString();
+                candidate.apps.push_back(std::move(app));
+                continue;
+            }
+            if (!command->isArray())
                 return fail(error, "App entry has no 'command' list.");
             for (const auto &arg : command->asArray()) {
                 if (!arg.isString())

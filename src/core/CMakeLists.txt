@@ -10,6 +10,8 @@ add_library(wonderwall_core STATIC
     process/command_line.cpp
     process/command_line.h
     supervisor/supervisor.cpp
+    settings/settings.cpp
+    settings/settings.h
     storage/profile_store.cpp
     storage/profile_store.h
     supervisor/supervisor.cpp
