@@ -55,6 +55,12 @@ if(WONDERWALL_PLATFORM STREQUAL "x11")
     find_package(X11 REQUIRED)
     add_executable(wonderwall src/platform/x11/main.cpp)
     target_link_libraries(wonderwall PRIVATE X11::X11 wonderwall_core wonderwall_fs)
+    # The C++ runtime is linked in, so the program runs on Ubuntu releases
+    # with an older libstdc++ than the build machine; only libc and libX11
+    # come from the system.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_link_options(wonderwall PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
     target_compile_options(wonderwall PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
     # Runtime needs only libc and libX11 (+ its own libxcb/libXau/libXdmcp).
     target_link_options(wonderwall PRIVATE -static-libstdc++ -static-libgcc)

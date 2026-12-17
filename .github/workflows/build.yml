@@ -128,7 +128,32 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Real browsers (Chrome, Firefox) in Xvfb
         run: tests/e2e/x11_browsers.sh build/wonderwall
-      # Saved only when every test above passed: download it from the run.
+
+  # The Ubuntu delivery is built on the oldest supported Ubuntu (22.04,
+  # glibc 2.35), so it also runs on 22.04 and everything newer: a program
+  # built on 24.04 asks for glibc 2.38 or later. libstdc++ is linked in.
+  # Saved only when the end-to-end tests above passed.
+  linux-x86_64:
+    needs: e2e-x11
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Runs on Ubuntu 22.04 and newer (glibc 2.35, no libstdc++)
+        run: tests/check_linux_deps.sh build/wonderwall 2.35
       # The delivery folder (program, profile, catalog, pictures, start.sh), as a
       # tar so the program and start.sh stay executable after download.
       - name: Make the delivery folder (x86_64)
@@ -143,9 +168,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+
   # Linux on ARM64: for an Ubuntu VM on an Apple-silicon Mac (UTM).
   linux-arm64:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm # glibc 2.35: see linux-x86_64
     timeout-minutes: 15
     permissions:
       contents: read
@@ -161,6 +187,8 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Runs on Ubuntu 22.04 and newer (glibc 2.35, no libstdc++)
+        run: tests/check_linux_deps.sh build/wonderwall 2.35
       - name: Make the delivery folder (ARM64)
         run: |
           cmake --install build --prefix dist/WonderWall
