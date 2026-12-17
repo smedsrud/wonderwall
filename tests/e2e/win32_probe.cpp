@@ -31,10 +31,18 @@ BOOL CALLBACK findByTitle(HWND hwnd, LPARAM lparam)
     return TRUE;
 }
 
+BOOL CALLBACK findInChildren(HWND hwnd, LPARAM lparam)
+{
+    EnumChildWindows(hwnd, findByTitle, lparam);
+    return TRUE;
+}
+
 HWND find(const wchar_t *needle, int *count = nullptr)
 {
     Search search{needle, nullptr, 0};
     EnumWindows(findByTitle, reinterpret_cast<LPARAM>(&search));
+    if (!search.found) // WonderWall's embed mode: app windows are children of the wall
+        EnumWindows(findInChildren, reinterpret_cast<LPARAM>(&search));
     if (count)
         *count = search.count;
     return search.found;
@@ -252,6 +260,15 @@ int wmain(int argc, wchar_t **argv)
         RECT box{}; // what is seen: the window clipped by its region, if any
         if (GetWindowRgnBox(hwnd, &box) == SIMPLEREGION)
             r = {r.left + box.left, r.top + box.top, r.left + box.right, r.top + box.bottom};
+        // A child window is seen only inside its parent.
+        for (HWND parent = GetParent(hwnd); parent && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD);
+             parent = GetParent(parent)) {
+            RECT p{};
+            GetWindowRect(parent, &p);
+            IntersectRect(&r, &r, &p);
+            if (!(GetWindowLongPtrW(parent, GWL_STYLE) & WS_CHILD))
+                break;
+        }
         std::wprintf(L"%ld %ld %ld %ld\n", r.left, r.top, r.right, r.bottom);
     } else if (cmd == L"pid") {
         DWORD pid = 0;
