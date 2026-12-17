@@ -15,7 +15,7 @@ artifacts of a run are this folder.
 |---|---|---|
 | `common/` | `logo.png` (empty cells), `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` (scramble looks, optional), `scramble-v4.txt` (the text of the crawl), `README.txt` | every platform |
 | `linux/` | `profile.json`, `settings.json` (Chromium), `start.sh` | Ubuntu |
-| `windows/` | `profile.json`, `settings.json` (Edge), `start.cmd` | Windows |
+| `windows/` | `profile.json`, `settings.json` (Chrome), `settings-edge.json` (the same apps in Edge, used by `start.cmd` when Chrome is missing), `start.cmd` | Windows |
 | `macos/` | `profile.json`, `settings.json` (Chrome) | the development Mac |
 
 To change what is delivered, change the files here and build again: put your
