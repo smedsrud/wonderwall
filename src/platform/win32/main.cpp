@@ -24,6 +24,7 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#include <dwmapi.h>
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
@@ -76,9 +77,10 @@ struct Cell {
     unsigned generation = 0;   // tags job notifications, so a late one from a
                                // previous instance cannot end the new one
     HWND tiled = nullptr;
-    // A caption the app draws itself (Chrome, Edge, Electron) is cut off:
-    // the window is placed that much higher and clipped with a window region.
-    int crop = 0;
+    // A caption and edges the app draws itself (Chrome, Edge, Electron) are
+    // cut off: the window is placed that much larger and clipped with a
+    // window region, so only its content fills the cell.
+    RECT crop{};                 // left, top, right, bottom: what is cut off each side
     SIZE cropMeasuredAt{-1, -1}; // window size the crop was measured at
     bool cropRegion = false;     // a region of ours is set on the window
     bool clock = false;        // the built-in clock is shown (no process)
@@ -126,6 +128,7 @@ WallUi wall;
 ww::LogFile logFile; // --log FILE
 std::string narrow(const std::wstring &wide);
 void keepWallInPlace();
+void bringWallForward();
 HANDLE completionPort = nullptr;
 std::wstring statusPath;
 RECT area{};               // work area of the primary monitor
@@ -204,31 +207,65 @@ void stripFrame(HWND hwnd)
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~exFrame);
 }
 
-// The height of a caption the app draws in its own client area, found by
-// asking the window what lies below its top edge (WM_NCHITTEST), the way
-// Windows itself finds the caption for dragging. 0: none; -1: no answer.
-int measureCaption(HWND hwnd)
+// The caption and edges an app draws in its own client area, found by
+// asking the window what lies inward from each edge (WM_NCHITTEST), the way
+// Windows itself finds the caption for dragging and the edges for resizing.
+// Returns false when the window does not answer.
+bool isFrameHit(LRESULT hit)
+{
+    switch (hit) {
+    case HTCAPTION: case HTTOP: case HTTOPLEFT: case HTTOPRIGHT: case HTBORDER:
+    case HTLEFT: case HTRIGHT: case HTBOTTOM: case HTBOTTOMLEFT: case HTBOTTOMRIGHT:
+    case HTSYSMENU: case HTMINBUTTON: case HTMAXBUTTON: case HTCLOSE: case HTHELP:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Pixels from (x, y) in steps of (dx, dy) until the client area: 0 when
+// something other than frame comes first (leave the window as it is).
+bool measureSide(HWND hwnd, int x, int y, int dx, int dy, int limit, LONG *out)
+{
+    for (int i = 0; i < limit; ++i, x += dx, y += dy) {
+        DWORD_PTR hit = 0;
+        const LPARAM point = MAKELPARAM(static_cast<WORD>(static_cast<SHORT>(x)), static_cast<WORD>(static_cast<SHORT>(y)));
+        if (!SendMessageTimeoutW(hwnd, WM_NCHITTEST, 0, point, SMTO_ABORTIFHUNG, 50, &hit))
+            return false;
+        if (static_cast<LRESULT>(hit) == HTCLIENT) {
+            *out = i;
+            return true;
+        }
+        if (!isFrameHit(static_cast<LRESULT>(hit)))
+            break;
+    }
+    *out = 0;
+    return true;
+}
+
+bool measureFrame(HWND hwnd, RECT *crop)
 {
     RECT w{};
     GetWindowRect(hwnd, &w);
-    const int x = (w.left + w.right) / 2;
-    const int limit = MulDiv(80, static_cast<int>(GetDpiForWindow(hwnd) ? GetDpiForWindow(hwnd) : 96), 96);
-    for (int y = 0; y < limit && y < w.bottom - w.top; ++y) {
-        DWORD_PTR hit = 0;
-        const LPARAM point = MAKELPARAM(static_cast<WORD>(static_cast<SHORT>(x)), static_cast<WORD>(static_cast<SHORT>(w.top + y)));
-        if (!SendMessageTimeoutW(hwnd, WM_NCHITTEST, 0, point, SMTO_ABORTIFHUNG, 50, &hit))
-            return -1;
-        switch (static_cast<LRESULT>(hit)) {
-        case HTCLIENT:
-            return y;
-        case HTCAPTION: case HTTOP: case HTTOPLEFT: case HTTOPRIGHT: case HTBORDER:
-        case HTSYSMENU: case HTMINBUTTON: case HTMAXBUTTON: case HTCLOSE: case HTHELP:
-            continue;
-        default:
-            return 0; // something else (transparent, a menu): leave the window as it is
-        }
-    }
-    return 0;
+    const UINT dpi = GetDpiForWindow(hwnd) ? GetDpiForWindow(hwnd) : 96;
+    const int captionLimit = std::min<int>(MulDiv(80, static_cast<int>(dpi), 96), (w.bottom - w.top) / 3);
+    const int edgeLimit = std::min<int>(MulDiv(16, static_cast<int>(dpi), 96), (w.right - w.left) / 4);
+    const int cx = (w.left + w.right) / 2, cy = (w.top + w.bottom) / 2;
+    return measureSide(hwnd, cx, w.top, 0, 1, captionLimit, &crop->top) &&
+           measureSide(hwnd, w.left, cy, 1, 0, edgeLimit, &crop->left) &&
+           measureSide(hwnd, w.right - 1, cy, -1, 0, edgeLimit, &crop->right) &&
+           measureSide(hwnd, cx, w.bottom - 1, 0, -1, std::min<int>(edgeLimit, (w.bottom - w.top) / 4), &crop->bottom);
+}
+
+// Windows 11 rounds the corners of top-level windows and draws a thin line
+// round them; in a wall of tiles that shows as frames between the cells.
+void squareCorners(HWND hwnd)
+{
+    constexpr DWORD kCornerPreference = 33, kBorderColor = 34; // DWMWA_* (Windows 11)
+    const int doNotRound = 1;                                   // DWMWCP_DONOTROUND
+    const COLORREF none = 0xFFFFFFFE;                           // DWMWA_COLOR_NONE
+    DwmSetWindowAttribute(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
+    DwmSetWindowAttribute(hwnd, kBorderColor, &none, sizeof none);
 }
 
 void placeTiled(Cell &cell)
@@ -244,21 +281,24 @@ void placeTiled(Cell &cell)
     const int height = r.bottom - r.top;
     RECT now{};
     GetWindowRect(hwnd, &now);
-    // A new size (a new window, fullscreen on or off) can show or hide the caption.
+    // A new size (a new window, fullscreen on or off) can show or hide the frame.
     if (now.right - now.left != cell.cropMeasuredAt.cx || now.bottom - now.top != cell.cropMeasuredAt.cy) {
-        const int measured = measureCaption(hwnd);
-        if (measured >= 0) {
-            const int crop = measured < height / 3 ? measured : 0;
-            if (crop != cell.crop)
-                log(L"cell %d: cutting off %d px of caption drawn by the app", cell.id, crop);
-            cell.crop = crop;
+        RECT measured{};
+        if (measureFrame(hwnd, &measured)) {
+            if (!EqualRect(&measured, &cell.crop)) {
+                log(L"cell %d: cutting off the frame drawn by the app: top %ld, left %ld, right %ld, bottom %ld px",
+                    cell.id, measured.top, measured.left, measured.right, measured.bottom);
+                squareCorners(hwnd);
+            }
+            cell.crop = measured;
             cell.cropMeasuredAt = {now.right - now.left, now.bottom - now.top};
         }
     }
-    const RECT target{r.left, r.top - cell.crop, r.right, r.bottom};
+    const RECT &c = cell.crop;
+    const RECT target{r.left - c.left, r.top - c.top, r.right + c.right, r.bottom + c.bottom};
     if (!EqualRect(&now, &target) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-        SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, width, height + cell.crop,
-                     SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
         // Diagnostics for windows that leave their cell (e.g. browser
         // fullscreen): what the app asked for and whether the correction held.
         static ULONGLONG lastLog = 0;
@@ -266,22 +306,23 @@ void placeTiled(Cell &cell)
             lastLog = GetTickCount64();
             RECT after{};
             GetWindowRect(hwnd, &after);
-            log(L"cell %d: window %p was at %ld,%ld %ldx%ld (style %08llx), moved back to %ld,%ld %dx%d%ls",
+            log(L"cell %d: window %p was at %ld,%ld %ldx%ld (style %08llx), moved back to %ld,%ld %ldx%ld%ls",
                 cell.id, static_cast<void *>(hwnd), now.left, now.top, now.right - now.left, now.bottom - now.top,
                 static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), target.left, target.top,
-                width, height + cell.crop, EqualRect(&after, &target) ? L"" : L" - REFUSED by the app");
+                target.right - target.left, target.bottom - target.top,
+                EqualRect(&after, &target) ? L"" : L" - REFUSED by the app");
         }
-        // The new size may show or hide the caption: measure again.
+        // The new size may show or hide the frame: measure again.
         GetWindowRect(hwnd, &now);
         if (now.right - now.left != cell.cropMeasuredAt.cx || now.bottom - now.top != cell.cropMeasuredAt.cy)
             cell.cropMeasuredAt = {-1, -1};
     }
     // Only the cell is shown; the app may drop the region when it resizes
     // itself, so it is checked on every pass.
-    if (cell.crop > 0) {
+    if (c.left || c.top || c.right || c.bottom) {
         RECT box{};
         const int kind = GetWindowRgnBox(hwnd, &box);
-        const RECT want{0, cell.crop, width, cell.crop + height};
+        const RECT want{c.left, c.top, c.left + width, c.top + height};
         if (kind != SIMPLEREGION || !EqualRect(&box, &want)) {
             SetWindowRgn(hwnd, CreateRectRgn(want.left, want.top, want.right, want.bottom), TRUE);
             cell.cropRegion = true;
@@ -490,9 +531,10 @@ void handleWindow(HWND hwnd)
         placeTiled(cell);
     } else if (!cell.tiled && !owner) {
         cell.tiled = hwnd;
-        cell.crop = 0;
+        cell.crop = {};
         cell.cropMeasuredAt = {-1, -1};
         cell.cropRegion = false;
+        squareCorners(hwnd);
         log(L"cell %d: tiled window %p", cell.id, static_cast<void *>(hwnd));
         placeTiled(cell);
     } else {
@@ -517,7 +559,7 @@ void CALLBACK onWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, L
         for (auto &cell : cells) {
             if (cell.tiled == hwnd && (event == EVENT_OBJECT_DESTROY || !IsWindowVisible(hwnd))) {
                 cell.tiled = nullptr;
-                cell.crop = 0;
+                cell.crop = {};
                 cell.cropMeasuredAt = {-1, -1};
                 cell.cropRegion = false;
             }
@@ -1565,8 +1607,7 @@ void paintMask(HDC target, const Mask *m, int w, int h)
 LRESULT CALLBACK stoyProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg) {
-    case WM_MOUSEACTIVATE: // a click on the clock, news or an empty cell brings the wall forward
-        raiseCells(nullptr);
+    case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_ERASEBKGND:
         return 1; // the static covers everything
@@ -1709,12 +1750,44 @@ void keepWallInPlace()
         SetWindowPos(wall.window, wallInsertAfter(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
+// A click on the wall (it never takes the focus itself) brings WonderWall
+// forward: the click is input to this process, so it may hand the
+// foreground to the front cell window; the foreground hook then raises the
+// other cells and the wall. With no cell window, the wall comes forward.
+BOOL CALLBACK findFrontCellWindow(HWND hwnd, LPARAM lparam)
+{
+    if (IsWindowVisible(hwnd) &&
+        std::any_of(cells.begin(), cells.end(), [hwnd](const Cell &c) { return c.tiled == hwnd; })) {
+        *reinterpret_cast<HWND *>(lparam) = hwnd; // top to bottom: the first one is the front
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void bringWallForward()
+{
+    HWND front = nullptr;
+    EnumWindows(findFrontCellWindow, reinterpret_cast<LPARAM>(&front));
+    if (front) {
+        SetForegroundWindow(front);
+        raiseCells(front);
+    } else {
+        SetWindowPos(wall.window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    raiseStoy();
+}
+
 LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg) {
     case WM_MOUSEACTIVATE: // a click on the clock, news or an empty cell brings the wall forward
-        raiseCells(nullptr);
+        bringWallForward();
         return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+        bringWallForward();
+        return 0;
     case WM_ERASEBKGND:
         return 1;
     case WM_WINDOWPOSCHANGING: { // always directly under the cell windows
