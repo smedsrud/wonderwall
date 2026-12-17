@@ -11,6 +11,8 @@
     {"id": "youtube", "name": "YouTube (Edge)",
      "command": ["msedge.exe",
                  "--user-data-dir=C:\\ProgramData\\WonderWall\\youtube", "--no-first-run", "--app=https://www.youtube.com/watch?v=yv83M2iquto"]},
+    {"id": "console", "name": "Kommandolinje (cmd)", "command": ["conhost.exe", "cmd.exe", "/k", "echo WonderWall"]},
+    {"id": "charmap", "name": "Tegnkart", "command": ["charmap.exe"]},
     {"id": "clock", "name": "Klokke", "command": ["wonderwall:clock"]},
     {"id": "news", "name": "Nyheter (NRK)", "command": ["wonderwall:rss", "https://www.nrk.no/toppsaker.rss"]},
     {"id": "cert-eu", "name": "CERT-EU security advisories",
