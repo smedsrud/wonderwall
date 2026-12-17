@@ -87,6 +87,7 @@ struct Client {
     Window window = None;
     int cell = -1;                 // index into cells, -1 = unknown
     bool tiled = false;            // false = floating (dialog, extra window)
+    bool fullscreen = false;       // the app is fullscreen: it fills its cell, never the screen
 };
 
 Display *dpy = nullptr;
@@ -144,7 +145,7 @@ bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 ti
 struct Tracked { int cell; unsigned long long start; };
 std::map<pid_t, Tracked> tracked;
 
-Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen;
+Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen, aNetSupported, aNetSupportingWmCheck, aNetWmName, aUtf8String;
 
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log(const char *fmt, ...)
@@ -356,7 +357,7 @@ void applyGeometry(const Client &client)
     if (client.cell < 0)
         return;
     const Rect area = cellRect(cells[client.cell]);
-    const Rect r = client.tiled ? area : floatingRect(client.window, area);
+    const Rect r = client.tiled || client.fullscreen ? area : floatingRect(client.window, area);
     XSetWindowBorderWidth(dpy, client.window, 0);
     XMoveResizeWindow(dpy, client.window, r.x, r.y, static_cast<unsigned>(r.w),
                       static_cast<unsigned>(r.h));
@@ -547,6 +548,7 @@ void focus(Window window)
     XSetInputFocus(dpy, window, RevertToPointerRoot, CurrentTime);
 }
 
+bool hasFullscreenState(Window window);
 void manage(Window window)
 {
     XWindowAttributes attrs{};
@@ -568,6 +570,7 @@ void manage(Window window)
         client.cell = 0; // unknown window: contain it in the first cell
     if (client.tiled)
         cells[client.cell].tiled = window;
+    client.fullscreen = hasFullscreenState(window); // started fullscreen: it fills its cell
 
     clients[window] = client;
     XSelectInput(dpy, window, StructureNotifyMask | PropertyChangeMask);
@@ -1095,6 +1098,68 @@ bool isFullscreenRequest(const XClientMessageEvent &event)
     return event.message_type == aNetWmState &&
            (static_cast<Atom>(event.data.l[1]) == aNetWmStateFullscreen ||
             static_cast<Atom>(event.data.l[2]) == aNetWmStateFullscreen);
+}
+
+// Does the window's _NET_WM_STATE say fullscreen (e.g. a browser started
+// with --start-fullscreen or --kiosk)?
+bool hasFullscreenState(Window window)
+{
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    bool fullscreen = false;
+    if (XGetWindowProperty(dpy, window, aNetWmState, 0, 32, False, XA_ATOM, &type, &format, &count, &after, &data) ==
+            Success && data) {
+        if (type == XA_ATOM && format == 32) {
+            const auto *atoms = reinterpret_cast<const unsigned long *>(data);
+            fullscreen = std::find(atoms, atoms + count, aNetWmStateFullscreen) != atoms + count;
+        }
+        XFree(data);
+    }
+    return fullscreen;
+}
+
+// A fullscreen request (a video's fullscreen button) is granted, but inside
+// the cell: the window is told it is fullscreen, so the page shows the video
+// over the whole window, and the window fills its cell, never the screen. A
+// refused request would make the browser drop out of fullscreen again.
+void setFullscreen(Client &client, bool on)
+{
+    client.fullscreen = on;
+    if (on) {
+        const unsigned long state = aNetWmStateFullscreen;
+        XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(&state), 1);
+    } else {
+        XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace, nullptr, 0);
+    }
+    applyGeometry(client);
+    if (on && !client.tiled)
+        XRaiseWindow(dpy, client.window);
+    raiseStoy();
+    log("window 0x%lx in cell %d: fullscreen %s (fills the cell)", client.window,
+        client.cell >= 0 ? cells[client.cell].id : -1, on ? "on" : "off");
+}
+
+// _NET_SUPPORTED tells apps that WonderWall understands fullscreen; without
+// it some browsers do not ask, or give up at once.
+void announceEwmh()
+{
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    const Window check = XCreateWindow(dpy, root, -1, -1, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent,
+                                       CWOverrideRedirect, &attrs);
+    XChangeProperty(dpy, check, aNetSupportingWmCheck, XA_WINDOW, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&check), 1);
+    XChangeProperty(dpy, check, aNetWmName, aUtf8String, 8, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>("WonderWall"), 10);
+    XChangeProperty(dpy, root, aNetSupportingWmCheck, XA_WINDOW, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&check), 1);
+    const unsigned long supported[] = {aNetSupported, aNetSupportingWmCheck, aNetWmName, aNetWmState,
+                                       aNetWmStateFullscreen};
+    XChangeProperty(dpy, root, aNetSupported, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(supported), 5);
 }
 
 // ---- Admin View ----------------------------------------------------------
@@ -1734,8 +1799,10 @@ void handleEvent(XEvent &event)
     case ClientMessage:
         if (isFullscreenRequest(event.xclient)) {
             const auto it = clients.find(event.xclient.window);
-            if (it != clients.end())
-                applyGeometry(it->second); // contain fullscreen inside the cell
+            if (it != clients.end()) {
+                const long action = event.xclient.data.l[0]; // 0 remove, 1 add, 2 toggle
+                setFullscreen(it->second, action == 1 || (action == 2 && !it->second.fullscreen));
+            }
         }
         break;
     case ButtonPress:
@@ -1927,6 +1994,11 @@ int main(int argc, char **argv)
     aNetWmPid = XInternAtom(dpy, "_NET_WM_PID", False);
     aNetWmState = XInternAtom(dpy, "_NET_WM_STATE", False);
     aNetWmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    aNetSupported = XInternAtom(dpy, "_NET_SUPPORTED", False);
+    aNetSupportingWmCheck = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
+    aNetWmName = XInternAtom(dpy, "_NET_WM_NAME", False);
+    aUtf8String = XInternAtom(dpy, "UTF8_STRING", False);
+    announceEwmh();
 
     // A kiosk screen never blanks by itself (STOY is the privacy screen).
     XSetScreenSaver(dpy, 0, 0, DontPreferBlanking, DefaultExposures);

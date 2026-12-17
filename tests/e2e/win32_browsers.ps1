@@ -104,6 +104,27 @@ try {
         $left = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*$work*" }).Count
         if ($left -eq 0) { Pass 'shutdown leaves no browser processes' } else { Fail "shutdown leaves no browser processes ($left)" }
 
+        Write-Host "--- fullscreen (a video's fullscreen button) fills the cell, not the screen"
+        # A click asks for fullscreen; the title says whether the page is fullscreen.
+        $fsPage = "data:text/html,<title>wwFsNo</title><body style='margin:0;height:100vh' onclick='document.documentElement.requestFullscreen()'><script>document.onfullscreenchange=()=>{document.title=document.fullscreenElement?'wwFsYes':'wwFsNo'}</script>"
+        $fs = Join-Path $work 'fullscreen.json'
+        Write-Profile $fs @([ordered]@{ cell = 2; command = @($edge, '--no-first-run', '--no-default-browser-check',
+            '--disable-features=msEdgeWelcomePage,msImplicitSignin', "--user-data-dir=$work\edge-fs", "--app=$fsPage") }) $false
+        $ww = Start-WW $fs 'fullscreen'
+        if (Wait-For 'edge fs' { (Rect 'wwFsNo') -ne 'none' } 60) {
+            Start-Sleep -Seconds 3
+            $c = $cell2 -split ' ' | ForEach-Object { [int]$_ }
+            Probe click ([int](($c[0] + $c[2]) / 2)) ([int](($c[1] + $c[3]) / 2)) | Out-Null
+            if (Wait-For 'page fullscreen' { (Rect 'wwFsYes') -ne 'none' } 10) {
+                Start-Sleep -Seconds 2 # a browser that is held back may drop out of fullscreen again
+                Expect-InCell 'wwFsYes' $cell2 'a page in fullscreen stays fullscreen and fills its cell'
+            } else { Fail "a page can go fullscreen (cell 2: $(Rect 'wwFs'))" }
+            Probe key Escape | Out-Null
+            if (Wait-For 'page back' { (Rect 'wwFsNo') -ne 'none' } 10) { Expect-InCell 'wwFsNo' $cell2 'Esc leaves fullscreen, still in the cell' }
+            else { Fail 'Esc leaves fullscreen' }
+        } else { Fail "Edge window appears ($(Get-Content $ww.Log -Tail 5))" }
+        Stop-WW $ww
+
         Write-Host '--- shared browser profile: the single-instance trap'
         $shared = Join-Path $work 'shared.json'
         Write-Profile $shared @(

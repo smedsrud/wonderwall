@@ -6,7 +6,8 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
 - **Web cells** (a browser with `--app=URL`): WonderWall shows the page
   itself with WebKit, inside the wall, with no window and no frame. Chrome
   is not started on the Mac; on Ubuntu and Windows the same entry runs real
-  Chrome. Links that would open a new window load in the cell.
+  Chrome. Links that would open a new window load in the cell. A video's
+  fullscreen button fills the cell, not the screen (Esc leaves it).
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
   does not let one app take over another app's windows.
