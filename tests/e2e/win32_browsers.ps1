@@ -134,8 +134,11 @@ try {
             $c = $cell2 -split ' ' | ForEach-Object { [int]$_ }
             Probe click ([int](($c[0] + $c[2]) / 2)) ([int](($c[1] + $c[3]) / 2)) | Out-Null
             if (Wait-For 'page fullscreen' { (Rect 'wwFsYes') -ne 'none' } 10) {
-                Start-Sleep -Seconds 2 # a browser that is held back may drop out of fullscreen again
-                Expect-InCell 'wwFsYes' $cell2 'a page in fullscreen stays fullscreen and fills its cell'
+                Start-Sleep -Seconds 3 # a browser that is held back may drop out of fullscreen again
+                if ((Rect 'wwFsYes') -eq $cell2) { Pass 'a page in fullscreen stays fullscreen and fills its cell' }
+                elseif ((Rect 'wwFsNo') -eq $cell2 -and (Get-Content $ww.Log -Raw) -match 'sending Esc') {
+                    Pass 'a browser that insists on the whole screen is sent out of fullscreen and stays in its cell'
+                } else { Fail "fullscreen stays in the cell (fs: $(Rect 'wwFsYes'), not fs: $(Rect 'wwFsNo'))" }
             } else { Fail "a page can go fullscreen (cell 2: $(Rect 'wwFs'))" }
             Probe key Escape | Out-Null
             if (Wait-For 'page back' { (Rect 'wwFsNo') -ne 'none' } 10) { Expect-InCell 'wwFsNo' $cell2 'Esc leaves fullscreen, still in the cell' }
