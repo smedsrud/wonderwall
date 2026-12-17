@@ -940,10 +940,12 @@ void readInbox()
 void runTimers()
 {
     const auto now = Clock::now();
-    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{};
+    static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{}, nextStatic{};
     if (now >= nextStoy) { // the moving looks: static about 15 frames a second, the crawl 25
-        static unsigned tick = 0;
-        const bool staticFrame = ++tick % 5 < 3; // 3 of every 5 ticks of 40 ms
+        // Static moves on by the clock, whatever wakes the loop.
+        const bool staticFrame = now >= nextStatic;
+        if (staticFrame)
+            nextStatic = now + std::chrono::milliseconds(66);
         bool any = false;
         const auto step = [&](Mask &m) {
             if (m.look == ww::image::StoyStyle::Crawl) {
@@ -960,7 +962,7 @@ void runTimers()
             step(screenMask);
         if (any && staticFrame)
             drawStoy(true);
-        nextStoy = now + std::chrono::milliseconds(40);
+        nextStoy = now + std::chrono::milliseconds(35); // the loop wakes every 40 ms; a little early must not skip a frame
     }
     if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
         drawWall();
@@ -2071,7 +2073,8 @@ int main(int argc, char **argv)
             }
         }
         // timers: forced kill, restart backoff, STOY frames, moving news cells
-        timeval timeout{0, tickersMoving ? 33000 : stoyOn ? 66000 : 250000};
+        // A scramble mask (the whole screen or a cell) moves every 40 ms.
+        timeval timeout{0, tickersMoving ? 33000 : stoyOn || !cellMasks.empty() ? 40000 : 250000};
         if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
             errno != EINTR)
             break;
