@@ -107,6 +107,13 @@ int pixelProbe(int argc, wchar_t **argv)
         std::wprintf(L"distinct=%d changed=%d/%d\n", distinct, changed, samples);
         return distinct > 32 && changed * 2 > samples ? 0 : 1;
     }
+    if (cmd == L"pixels" && argc == 6) { // RRGGBB of each pixel in a small rectangle, row by row
+        const auto px = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
+        for (unsigned v : px)
+            std::wprintf(L"%06x ", v & 0xFFFFFF);
+        std::wprintf(L"\n");
+        return 0;
+    }
     if ((cmd == L"near" || cmd == L"far") && argc == 10) { // pixels within / beyond TOL of R,G,B
         const auto px = grab(_wtoi(argv[2]), _wtoi(argv[3]), _wtoi(argv[4]), _wtoi(argv[5]));
         const int R = _wtoi(argv[6]), G = _wtoi(argv[7]), B = _wtoi(argv[8]), tol = _wtoi(argv[9]);

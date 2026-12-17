@@ -82,6 +82,7 @@ struct Cell {
     RECT crop{};                 // left, top, right, bottom: what is cut off each side
     SIZE cropMeasuredAt{-1, -1}; // window size the crop was measured at
     bool cropRegion = false;     // a region of ours is set on the window
+    ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
     bool clock = false;        // the built-in clock is shown (no process)
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
@@ -257,10 +258,25 @@ bool measureFrame(HWND hwnd, RECT *crop)
     const int captionLimit = std::min<int>(MulDiv(80, static_cast<int>(dpi), 96), (w.bottom - w.top) / 3);
     const int edgeLimit = std::min<int>(MulDiv(16, static_cast<int>(dpi), 96), (w.right - w.left) / 4);
     const int cx = (w.left + w.right) / 2, cy = (w.top + w.bottom) / 2;
-    return measureSide(hwnd, cx, w.top, 0, 1, captionLimit, &crop->top) &&
-           measureSide(hwnd, w.left, cy, 1, 0, edgeLimit, &crop->left) &&
-           measureSide(hwnd, w.right - 1, cy, -1, 0, edgeLimit, &crop->right) &&
-           measureSide(hwnd, cx, w.bottom - 1, 0, -1, std::min<int>(edgeLimit, (w.bottom - w.top) / 4), &crop->bottom);
+    if (!(measureSide(hwnd, cx, w.top, 0, 1, captionLimit, &crop->top) &&
+          measureSide(hwnd, w.left, cy, 1, 0, edgeLimit, &crop->left) &&
+          measureSide(hwnd, w.right - 1, cy, -1, 0, edgeLimit, &crop->right) &&
+          measureSide(hwnd, cx, w.bottom - 1, 0, -1, std::min<int>(edgeLimit, (w.bottom - w.top) / 4), &crop->bottom)))
+        return false;
+    // Chromium (Chrome, Edge, Electron) leaves a see-through band round its
+    // content for the resize edges and shadow, though it reports it as client
+    // area: as wide as the system frame. Only while it shows a caption; in
+    // fullscreen the content fills the window.
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    if (crop->top > 0 && std::wcscmp(cls, L"Chrome_WidgetWin_1") == 0) {
+        const LONG band = static_cast<LONG>(GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                                            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi));
+        crop->left = std::max(crop->left, band);
+        crop->right = std::max(crop->right, band);
+        crop->bottom = std::max(crop->bottom, band);
+    }
+    return true;
 }
 
 // Windows 11 rounds the corners of top-level windows and draws a thin line
@@ -307,29 +323,8 @@ void placeTiled(Cell &cell)
     }
     const RECT &c = cell.crop;
     const RECT target{r.left - c.left, r.top - c.top, r.right + c.right, r.bottom + c.bottom};
-    if (!EqualRect(&now, &target) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-        SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, target.right - target.left,
-                     target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        // Diagnostics for windows that leave their cell (e.g. browser
-        // fullscreen): what the app asked for and whether the correction held.
-        static ULONGLONG lastLog = 0;
-        if (GetTickCount64() - lastLog > 2000) {
-            lastLog = GetTickCount64();
-            RECT after{};
-            GetWindowRect(hwnd, &after);
-            log(L"cell %d: window %p was at %ld,%ld %ldx%ld (style %08llx), moved back to %ld,%ld %ldx%ld%ls",
-                cell.id, static_cast<void *>(hwnd), now.left, now.top, now.right - now.left, now.bottom - now.top,
-                static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), target.left, target.top,
-                target.right - target.left, target.bottom - target.top,
-                EqualRect(&after, &target) ? L"" : L" - REFUSED by the app");
-        }
-        // The new size may show or hide the frame: measure again.
-        GetWindowRect(hwnd, &now);
-        if (now.right - now.left != cell.cropMeasuredAt.cx || now.bottom - now.top != cell.cropMeasuredAt.cy)
-            cell.cropMeasuredAt = {-1, -1};
-    }
-    // Only the cell is shown; the app may drop the region when it resizes
-    // itself, so it is checked on every pass.
+    // The region first: only the cell is shown. The app may drop it when it
+    // resizes itself, so it is checked on every pass.
     if (c.left || c.top || c.right || c.bottom) {
         RECT box{};
         const int kind = GetWindowRgnBox(hwnd, &box);
@@ -341,6 +336,41 @@ void placeTiled(Cell &cell)
     } else if (cell.cropRegion) {
         SetWindowRgn(hwnd, nullptr, TRUE);
         cell.cropRegion = false;
+    }
+    if (!EqualRect(&now, &target) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        RECT after{};
+        GetWindowRect(hwnd, &after);
+        const bool held = EqualRect(&after, &target) != FALSE;
+        // Diagnostics for windows that leave their cell (e.g. browser
+        // fullscreen): what the app asked for and whether the correction held.
+        static ULONGLONG lastLog = 0;
+        if (GetTickCount64() - lastLog > 2000) {
+            lastLog = GetTickCount64();
+            log(L"cell %d: window %p was at %ld,%ld %ldx%ld (style %08llx), moved back to %ld,%ld %ldx%ld%ls",
+                cell.id, static_cast<void *>(hwnd), now.left, now.top, now.right - now.left, now.bottom - now.top,
+                static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), target.left, target.top,
+                target.right - target.left, target.bottom - target.top, held ? L"" : L" - REFUSED by the app");
+        }
+        // A browser in fullscreen sometimes insists on the whole screen. When
+        // it has refused for 1.5 s it is sent Esc: the video leaves
+        // fullscreen and stays in its cell, rather than covering the wall.
+        if (held)
+            cell.refusedSince = 0;
+        else if (!cell.refusedSince)
+            cell.refusedSince = GetTickCount64();
+        if (cell.refusedSince && GetTickCount64() - cell.refusedSince > 1500) {
+            cell.refusedSince = 0;
+            log(L"cell %d: the app keeps covering more than its cell; sending Esc to leave fullscreen", cell.id);
+            PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+            PostMessageW(hwnd, WM_KEYUP, VK_ESCAPE, 0xC0010001);
+        }
+        // The new size may show or hide the frame: measure again.
+        if (after.right - after.left != cell.cropMeasuredAt.cx || after.bottom - after.top != cell.cropMeasuredAt.cy)
+            cell.cropMeasuredAt = {-1, -1};
+    } else {
+        cell.refusedSince = 0;
     }
 }
 
@@ -545,6 +575,7 @@ void handleWindow(HWND hwnd)
         cell.crop = {};
         cell.cropMeasuredAt = {-1, -1};
         cell.cropRegion = false;
+        cell.refusedSince = 0;
         squareCorners(hwnd);
         log(L"cell %d: tiled window %p", cell.id, static_cast<void *>(hwnd));
         placeTiled(cell);
