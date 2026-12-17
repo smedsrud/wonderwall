@@ -193,17 +193,24 @@ bool isCandidateTopLevel(HWND hwnd)
     return !(ex & WS_EX_TOOLWINDOW);
 }
 
-void stripFrame(HWND hwnd)
+// Returns true when a style had to be changed (the frame must be recalculated).
+bool stripFrame(HWND hwnd)
 {
+    bool changed = false;
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const LONG_PTR frame = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
-    if (style & frame)
+    if (style & frame) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~frame);
+        changed = true;
+    }
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     const LONG_PTR exFrame = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE |
                              WS_EX_WINDOWEDGE | WS_EX_TOPMOST;
-    if (ex & exFrame)
+    if (ex & exFrame) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~exFrame);
+        changed = true;
+    }
+    return changed;
 }
 
 // The caption and edges an app draws in its own client area, found by
@@ -280,7 +287,7 @@ void placeTiled(Cell &cell)
         return;
     if (IsZoomed(hwnd) || IsIconic(hwnd))
         ShowWindow(hwnd, SW_RESTORE); // the cell is the only allowed size
-    stripFrame(hwnd);
+    const bool restyled = stripFrame(hwnd);
     const RECT r = cellRect(cell);
     const int width = r.right - r.left;
     const int height = r.bottom - r.top;
@@ -293,7 +300,6 @@ void placeTiled(Cell &cell)
             if (!EqualRect(&measured, &cell.crop)) {
                 log(L"cell %d: cutting off the frame drawn by the app: top %ld, left %ld, right %ld, bottom %ld px",
                     cell.id, measured.top, measured.left, measured.right, measured.bottom);
-                squareCorners(hwnd);
             }
             cell.crop = measured;
             cell.cropMeasuredAt = {now.right - now.left, now.bottom - now.top};
@@ -303,7 +309,7 @@ void placeTiled(Cell &cell)
     const RECT target{r.left - c.left, r.top - c.top, r.right + c.right, r.bottom + c.bottom};
     if (!EqualRect(&now, &target) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, target.right - target.left,
-                     target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                     target.bottom - target.top, SWP_NOACTIVATE | (restyled ? SWP_FRAMECHANGED : 0));
         // Diagnostics for windows that leave their cell (e.g. browser
         // fullscreen): what the app asked for and whether the correction held.
         static ULONGLONG lastLog = 0;
