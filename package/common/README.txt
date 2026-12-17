@@ -16,6 +16,14 @@ Copy the whole folder to the machine (for example /opt/wonderwall or
 C:\WonderWall) rather than running it from the stick: WonderWall saves the
 profile and its log next to itself.
 
+Ubuntu: WonderWall is the window manager, so it cannot start inside the
+desktop ("another window manager is already running"). Install it as a
+login session instead; nothing is downloaded:
+  sudo ./install.sh        then log out, choose "WonderWall" under the cog
+                           on the login screen and log in
+  sudo ./install.sh --remove
+The layout and log are then in ~/.config/wonderwall.
+
 Change it from a terminal, also over SSH:
   wonderwall --profile profile.json config help
   wonderwall --profile profile.json --send "scramble on v1"

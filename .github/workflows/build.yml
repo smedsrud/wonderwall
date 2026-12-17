@@ -154,6 +154,15 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Runs on Ubuntu 22.04 and newer (glibc 2.35, no libstdc++)
         run: tests/check_linux_deps.sh build/wonderwall 2.35
+      - name: install.sh installs and removes the login session
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/pkg"
+          sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/pkg/install.sh"
+          grep -qx "Exec=$RUNNER_TEMP/opt/session.sh" "$RUNNER_TEMP/xsessions/wonderwall.desktop"
+          test -x "$RUNNER_TEMP/opt/wonderwall" && test -x "$RUNNER_TEMP/opt/session.sh"
+          test "$(stat -c %U "$RUNNER_TEMP/opt/settings.json")" = root
+          sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/pkg/install.sh" --remove
+          test ! -e "$RUNNER_TEMP/opt" && test ! -e "$RUNNER_TEMP/xsessions/wonderwall.desktop"
       # The delivery folder (program, profile, catalog, pictures, start.sh), as a
       # tar so the program and start.sh stay executable after download.
       - name: Make the delivery folder (x86_64)
