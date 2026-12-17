@@ -168,7 +168,7 @@ if [[ -n $CHROME ]]; then
         fi
         xdotool key Escape
         wait_for "page back" 10 window_geometry wwFsNo && expect_in_cell wwFsNo "$CELL2" "Esc leaves fullscreen, still in the cell" \
-            || fail "Esc leaves fullscreen"
+            || fail "Esc leaves fullscreen (focus: $(xdotool getwindowfocus getwindowname 2>&1 | head -1); log: $(grep -i fullscreen "$WORK/fullscreen.log" | tr '\n' ' '))"
     else
         fail "Chrome window appears ($(tail -5 "$WORK/fullscreen.log"))"
     fi

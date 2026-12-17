@@ -937,6 +937,7 @@ void readInbox()
     }
 }
 
+void nudgeAfterFullscreen();
 void runTimers()
 {
     const auto now = Clock::now();
@@ -993,6 +994,7 @@ void runTimers()
             }
         }
     }
+    nudgeAfterFullscreen();
     supervisor->tick(now);
 }
 
@@ -1122,6 +1124,49 @@ bool hasFullscreenState(Window window)
     return fullscreen;
 }
 
+// Windows that left fullscreen: when to make them one pixel smaller, then
+// when to give them their cell again.
+struct Nudge {
+    Clock::time_point at;
+    bool shrunk = false;
+    int width = 0, height = 0; // the size before the nudge
+};
+std::map<Window, Nudge> fullscreenNudges;
+
+void nudgeAfterFullscreen()
+{
+    const auto now = Clock::now();
+    for (auto it = fullscreenNudges.begin(); it != fullscreenNudges.end();) {
+        Nudge &nudge = it->second;
+        const auto client = clients.find(it->first);
+        if (client == clients.end() || client->second.fullscreen || client->second.cell < 0) {
+            it = fullscreenNudges.erase(it);
+            continue;
+        }
+        if (now < nudge.at) {
+            ++it;
+            continue;
+        }
+        if (!nudge.shrunk) {
+            XWindowAttributes attrs{};
+            if (XGetWindowAttributes(dpy, client->second.window, &attrs) && attrs.width > 1 && attrs.height > 1) {
+                nudge.width = attrs.width;
+                nudge.height = attrs.height;
+                XResizeWindow(dpy, client->second.window, static_cast<unsigned>(attrs.width - 1),
+                              static_cast<unsigned>(attrs.height - 1));
+            }
+            nudge.shrunk = true;
+            nudge.at = now + std::chrono::milliseconds(150);
+            ++it;
+            continue;
+        }
+        if (nudge.width > 0)
+            XResizeWindow(dpy, client->second.window, static_cast<unsigned>(nudge.width), static_cast<unsigned>(nudge.height));
+        applyGeometry(client->second);
+        it = fullscreenNudges.erase(it);
+    }
+}
+
 // A fullscreen request (a video's fullscreen button) is granted, but inside
 // the cell: the window is told it is fullscreen, so the page shows the video
 // over the whole window, and the window fills its cell, never the screen. A
@@ -1135,6 +1180,10 @@ void setFullscreen(Client &client, bool on)
                         reinterpret_cast<const unsigned char *>(&state), 1);
     } else {
         XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace, nullptr, 0);
+        // Chrome tells the page that fullscreen is over only when its window
+        // changes size, which it never does here (the cell, before and after):
+        // a moment later, one pixel smaller for a moment, then the cell again.
+        fullscreenNudges[client.window] = {Clock::now() + std::chrono::milliseconds(150), false};
     }
     applyGeometry(client);
     if (on && !client.tiled)
