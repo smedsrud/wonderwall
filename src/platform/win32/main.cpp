@@ -120,6 +120,7 @@ WallUi wall;
 
 ww::LogFile logFile; // --log FILE
 std::string narrow(const std::wstring &wide);
+void keepWallInPlace();
 HANDLE completionPort = nullptr;
 std::wstring statusPath;
 RECT area{};               // work area of the primary monitor
@@ -964,6 +965,7 @@ void animateTickers()
 void onTick()
 {
     readInbox();
+    keepWallInPlace(); // another window may have come between the cells and the wall
     startFetches();
     for (auto &cell : cells) {
         if (cell.builtinStopped) {
@@ -1581,30 +1583,41 @@ void paintWall(HDC target)
     DeleteDC(dc);
 }
 
-// As the shell there is nothing under the wall. With Explorer running (a
-// development machine, the CI desktop) the wall sits just above the desktop.
-// On Windows 11 the desktop icons usually live in a full-screen WorkerW
-// window above Progman; the wall must be above that layer too, or the clock
-// and news cells are hidden under the desktop.
-BOOL CALLBACK findDesktopLayer(HWND hwnd, LPARAM lparam)
+// The wall (clock, news, logo, empty cells) lies directly under the cell
+// windows, so no other window can come between: not the desktop icons
+// (Windows 11 keeps them in a full-screen WorkerW), not a File Explorer or
+// console window left open on a development machine. As the shell there is
+// nothing else anyway. With no cell window yet, the wall goes to the top of
+// the ordinary (not topmost) windows.
+BOOL CALLBACK findLowestCellWindow(HWND hwnd, LPARAM lparam)
 {
-    wchar_t cls[32] = {};
-    GetClassNameW(hwnd, cls, 32);
-    if (IsWindowVisible(hwnd) && (std::wcscmp(cls, L"Progman") == 0 || std::wcscmp(cls, L"WorkerW") == 0)) {
-        *reinterpret_cast<HWND *>(lparam) = hwnd; // EnumWindows goes top to bottom: the highest one
-        return FALSE;
-    }
+    if (IsWindowVisible(hwnd) &&
+        std::any_of(cells.begin(), cells.end(), [hwnd](const Cell &c) { return c.tiled == hwnd; }))
+        *reinterpret_cast<HWND *>(lparam) = hwnd; // top to bottom: the last one found is the lowest
     return TRUE;
 }
 
 HWND wallInsertAfter()
 {
-    HWND desktop = nullptr;
-    EnumWindows(findDesktopLayer, reinterpret_cast<LPARAM>(&desktop));
-    if (!desktop)
-        return HWND_BOTTOM;
-    const HWND above = GetWindow(desktop, GW_HWNDPREV);
-    return above ? above : HWND_TOP;
+    HWND lowest = nullptr;
+    EnumWindows(findLowestCellWindow, reinterpret_cast<LPARAM>(&lowest));
+    return lowest ? lowest : HWND_TOP;
+}
+
+// True when nothing but cell windows (and topmost windows) lie above the wall.
+bool wallInPlace()
+{
+    const HWND after = wallInsertAfter();
+    if (after != HWND_TOP)
+        return GetWindow(after, GW_HWNDNEXT) == wall.window;
+    const HWND above = GetWindow(wall.window, GW_HWNDPREV);
+    return !above || (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST);
+}
+
+void keepWallInPlace()
+{
+    if (wall.window && !wallInPlace())
+        SetWindowPos(wall.window, wallInsertAfter(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -1614,14 +1627,10 @@ LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return MA_NOACTIVATE;
     case WM_ERASEBKGND:
         return 1;
-    case WM_WINDOWPOSCHANGING: { // always under every app
+    case WM_WINDOWPOSCHANGING: { // always directly under the cell windows
         auto *pos = reinterpret_cast<WINDOWPOS *>(lparam);
         if (!(pos->flags & SWP_NOZORDER)) {
-            const HWND after = wallInsertAfter();
-            if (after == hwnd)
-                pos->flags |= SWP_NOZORDER; // already in place
-            else
-                pos->hwndInsertAfter = after;
+            pos->hwndInsertAfter = wallInsertAfter();
         }
         return 0;
     }
