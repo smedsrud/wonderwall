@@ -24,7 +24,6 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
-#include <dwmapi.h>
 
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
@@ -264,8 +263,14 @@ void squareCorners(HWND hwnd)
     constexpr DWORD kCornerPreference = 33, kBorderColor = 34; // DWMWA_* (Windows 11)
     const int doNotRound = 1;                                   // DWMWCP_DONOTROUND
     const COLORREF none = 0xFFFFFFFE;                           // DWMWA_COLOR_NONE
-    DwmSetWindowAttribute(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
-    DwmSetWindowAttribute(hwnd, kBorderColor, &none, sizeof none);
+    // Loaded at run time: dwmapi.h brings macros (small) that clash here.
+    using SetAttribute = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+    static const auto set = reinterpret_cast<SetAttribute>(
+        reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute")));
+    if (!set)
+        return;
+    set(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
+    set(hwnd, kBorderColor, &none, sizeof none);
 }
 
 void placeTiled(Cell &cell)
