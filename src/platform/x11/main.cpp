@@ -83,6 +83,13 @@ struct Cell {
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
 };
 
+// Fullscreen fills the cell, so the window keeps its size when fullscreen is
+// switched on or off. Chrome only finishes leaving fullscreen after a real
+// resize, and ignores one that arrives together with the state change. So
+// shortly after each change the window is made one pixel smaller and then
+// given its exact size again.
+std::map<unsigned long, std::chrono::steady_clock::time_point> pendingNudge;
+
 struct Client {
     Window window = None;
     int cell = -1;                 // index into cells, -1 = unknown
@@ -940,6 +947,19 @@ void readInbox()
 void runTimers()
 {
     const auto now = Clock::now();
+    for (auto it = pendingNudge.begin(); it != pendingNudge.end();) {
+        const auto client = clients.find(it->first);
+        if (client == clients.end()) { it = pendingNudge.erase(it); continue; }
+        if (now < it->second) { ++it; continue; }
+        if (client->second.cell >= 0) {
+            const Rect area = cellRect(cells[client->second.cell]);
+            XResizeWindow(dpy, client->second.window, static_cast<unsigned>(std::max(1, area.w - 1)),
+                          static_cast<unsigned>(std::max(1, area.h - 1)));
+            XSync(dpy, False);
+            applyGeometry(client->second);
+        }
+        it = pendingNudge.erase(it);
+    }
     static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{}, nextStatic{};
     if (now >= nextStoy) { // the moving looks: static about 15 frames a second, the crawl 25
         // Static moves on by the clock, whatever wakes the loop.
@@ -1137,6 +1157,7 @@ void setFullscreen(Client &client, bool on)
         XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace, nullptr, 0);
     }
     applyGeometry(client);
+    pendingNudge[client.window] = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     if (on && !client.tiled)
         XRaiseWindow(dpy, client.window);
     raiseStoy();
