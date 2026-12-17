@@ -287,7 +287,7 @@ void placeTiled(Cell &cell)
         return;
     if (IsZoomed(hwnd) || IsIconic(hwnd))
         ShowWindow(hwnd, SW_RESTORE); // the cell is the only allowed size
-    const bool restyled = stripFrame(hwnd);
+    stripFrame(hwnd);
     const RECT r = cellRect(cell);
     const int width = r.right - r.left;
     const int height = r.bottom - r.top;
@@ -309,7 +309,7 @@ void placeTiled(Cell &cell)
     const RECT target{r.left - c.left, r.top - c.top, r.right + c.right, r.bottom + c.bottom};
     if (!EqualRect(&now, &target) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, target.left, target.top, target.right - target.left,
-                     target.bottom - target.top, SWP_NOACTIVATE | (restyled ? SWP_FRAMECHANGED : 0));
+                     target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
         // Diagnostics for windows that leave their cell (e.g. browser
         // fullscreen): what the app asked for and whether the correction held.
         static ULONGLONG lastLog = 0;
