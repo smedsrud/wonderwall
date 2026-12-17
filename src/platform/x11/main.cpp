@@ -1135,6 +1135,14 @@ void setFullscreen(Client &client, bool on)
                         reinterpret_cast<const unsigned char *>(&state), 1);
     } else {
         XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace, nullptr, 0);
+        // Chrome tells the page that fullscreen is over only when its window
+        // changes size, which it never does here (the cell, before and after):
+        // one pixel smaller for a moment, then the cell again.
+        if (client.cell >= 0) {
+            const Rect area = cellRect(cells[client.cell]);
+            if (area.w > 1 && area.h > 1)
+                XResizeWindow(dpy, client.window, static_cast<unsigned>(area.w - 1), static_cast<unsigned>(area.h - 1));
+        }
     }
     applyGeometry(client);
     if (on && !client.tiled)
