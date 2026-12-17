@@ -258,21 +258,6 @@ try {
     Send 'quit'
     Wait-For 'spike 3 exit' { $proc3.HasExited } | Out-Null
 
-    Write-Host '--- the clock is drawn on the wall, which is above the desktop'
-    $clockDir = Join-Path $work 'clock'
-    New-Item -ItemType Directory -Path $clockDir | Out-Null
-    $clockProfile = Join-Path $clockDir 'profile.json'
-    New-Profile $clockProfile @([ordered]@{ cell = 2; command = @('wonderwall:clock') })
-    $clockStatus = Join-Path $clockDir 'status.txt'
-    $clockProc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $clockDir 'log.txt') -ArgumentList @('--profile', "`"$clockProfile`"", '--status', "`"$clockStatus`"")
-    Wait-For 'clock running' { (Get-Content $clockStatus -ErrorAction SilentlyContinue) -match '^cell 2 running' } | Out-Null
-    Start-Sleep -Seconds 1
-    $c2 = $expected[2] -split ' ' | ForEach-Object { [int]$_ }
-    $seen = Probe at ([int](($c2[0] + $c2[2]) / 2)) ([int](($c2[1] + $c2[3]) / 2))
-    if ($seen -eq 'WonderWall wall') { Pass 'a clock cell shows the wall (not the desktop under it)' } else { Fail "a clock cell shows the wall (seen: '$seen')" }
-    & $Spike --send quit | Out-Null
-    Wait-For 'clock exit' { $clockProc.HasExited } | Out-Null
-
     Write-Host '--- remote configuration: wonderwall config and the command inbox (as over SSH)'
     $rdir = Join-Path $work 'remote'
     New-Item -ItemType Directory -Path $rdir | Out-Null

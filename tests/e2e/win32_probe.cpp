@@ -146,15 +146,6 @@ int wmain(int argc, wchar_t **argv)
         std::wprintf(L"%ld %ld %ld %ld\n", r.left, r.top, r.right, r.bottom);
         return 0;
     }
-    if (cmd == L"at" && argc == 4) { // title of the top-level window seen at screen x y
-        const POINT pt{_wtoi(argv[2]), _wtoi(argv[3])};
-        HWND hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-        wchar_t title[512] = {};
-        if (hwnd)
-            GetWindowTextW(hwnd, title, 512);
-        std::wprintf(L"%ls\n", title);
-        return 0;
-    }
     if (cmd == L"top") { // z-order: EnumWindows walks top to bottom
         HWND hwnd = nullptr;
         EnumWindows(firstVisible, reinterpret_cast<LPARAM>(&hwnd));
