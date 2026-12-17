@@ -21,7 +21,8 @@ appears. There is nothing to work around. WonderWall simply is the session.
 | Window in its cell | `MapRequest` / `ConfigureRequest` are redirected to us; we set the geometry |
 | App opens window from a child process | `_NET_WM_PID`, then walk `/proc/<pid>/stat` up to the cell's process |
 | Extra windows and dialogs | Floating, centered and clamped inside the owning cell |
-| App asks for fullscreen or resizes itself | Request is ignored; cell geometry is re-applied |
+| App asks for fullscreen (a video's fullscreen button) | Granted inside the cell: `_NET_WM_STATE_FULLSCREEN` is set on the window (WonderWall announces it in `_NET_SUPPORTED`), so the page goes fullscreen, but the window fills its cell, never the screen |
+| App moves or resizes itself | Request is ignored; cell geometry is re-applied |
 | Stop / start / crash restart | Shared `ww::Supervisor` (states, back-off, crash-loop guard); own process group per cell, `/proc` tree tracking with start time (PID-reuse safe), `PR_SET_CHILD_SUBREAPER`, SIGTERM then SIGKILL after 3 s, exponential back-off |
 | Process escapes with `setsid()` | Still killed: ownership is tracked by ancestry, not by process group |
 | Scramble | Opaque override-redirect window, kept on top of every newly mapped window |

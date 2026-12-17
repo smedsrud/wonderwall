@@ -151,6 +151,29 @@ if [[ -n $CHROME ]]; then
     left=$(pgrep -f -- "$WORK" | wc -l || true)
     (( left == 0 )) && pass "shutdown leaves no browser processes" || fail "shutdown leaves no browser processes ($left)"
 
+    echo "--- fullscreen (a video's fullscreen button) fills the cell, not the screen"
+    # A click asks for fullscreen; the title says whether the page is fullscreen.
+    fs_page="data:text/html,<title>wwFsNo</title><body style='margin:0;height:100vh' onclick='document.documentElement.requestFullscreen()'><script>document.onfullscreenchange=()=>{document.title=document.fullscreenElement?'wwFsYes':'wwFsNo'}</script>"
+    printf '{"version": 1, "restart": false, %s, "apps": [{"cell": 2, "command": ["%s", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--user-data-dir=%s", "--app=%s"]}]}\n' \
+        "$layout" "$CHROME" "$WORK/chrome-fs" "$fs_page" > "$WORK/fullscreen.json"
+    start_ww "$WORK/fullscreen.json" "$WORK/fullscreen.log"
+    if wait_for "chrome fs" 60 window_geometry wwFsNo; then
+        sleep 2
+        xdotool mousemove 960 200 click 1
+        if wait_for "page fullscreen" 10 window_geometry wwFsYes; then
+            sleep 2 # a browser the window manager refuses drops out of fullscreen again
+            expect_in_cell wwFsYes "$CELL2" "a page in fullscreen stays fullscreen and fills its cell"
+        else
+            fail "a page can go fullscreen (title: $(xdotool getactivewindow getwindowname 2>/dev/null || echo '?'))"
+        fi
+        xdotool key Escape
+        wait_for "page back" 10 window_geometry wwFsNo && expect_in_cell wwFsNo "$CELL2" "Esc leaves fullscreen, still in the cell" \
+            || fail "Esc leaves fullscreen"
+    else
+        fail "Chrome window appears ($(tail -5 "$WORK/fullscreen.log"))"
+    fi
+    stop_ww
+
     echo "--- shared browser profile: the single-instance trap"
     apps="{\"cell\": 1, \"command\": [$(chrome_args wwSharedA "$WORK/chrome-shared")]},
           {\"cell\": 2, \"command\": [$(chrome_args wwSharedB "$WORK/chrome-shared")]}"

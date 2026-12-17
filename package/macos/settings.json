@@ -47,6 +47,17 @@
       ]
     },
     {
+      "id": "youtube",
+      "name": "YouTube",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-youtube",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/watch?v=yv83M2iquto"
+      ]
+    },
+    {
       "id": "calendar",
       "name": "Kalender",
       "command": [

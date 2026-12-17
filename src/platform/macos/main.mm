@@ -401,6 +401,60 @@ public:
 
 namespace {
 
+// A video's fullscreen button fills the cell, never the screen. WebKit's own
+// fullscreen takes the whole screen (and is off in a WKWebView), so the page
+// gets a fullscreen of its own: the element is laid over the whole page,
+// which is the cell, and the page is told it is fullscreen. Esc leaves it.
+const char *const kFullscreenInCell = R"JS((() => {
+  if (window.__wwFullscreen) return;
+  window.__wwFullscreen = true;
+  let current = null;
+  const css = document.createElement('style');
+  css.textContent = '[data-ww-fullscreen]{position:fixed!important;inset:0!important;width:100vw!important;' +
+    'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
+    'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}';
+  const fire = (target) => {
+    for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
+      (target.isConnected ? target : document).dispatchEvent(new Event(type, {bubbles: true}));
+  };
+  const enter = (target) => {
+    if (current !== target) {
+      if (current) current.removeAttribute('data-ww-fullscreen');
+      if (!css.isConnected) (document.head || document.documentElement).appendChild(css);
+      current = target;
+      target.setAttribute('data-ww-fullscreen', '');
+      fire(target);
+    }
+    return Promise.resolve();
+  };
+  const exit = () => {
+    if (current) {
+      const target = current;
+      current = null;
+      target.removeAttribute('data-ww-fullscreen');
+      fire(target);
+    }
+    return Promise.resolve();
+  };
+  const el = Element.prototype, doc = Document.prototype, video = HTMLVideoElement.prototype;
+  el.requestFullscreen = function () { return enter(this); };
+  el.webkitRequestFullscreen = el.webkitRequestFullScreen = function () { enter(this); };
+  doc.exitFullscreen = exit;
+  doc.webkitExitFullscreen = doc.webkitCancelFullScreen = function () { exit(); };
+  video.webkitEnterFullscreen = video.webkitEnterFullScreen = function () { enter(this); };
+  video.webkitExitFullscreen = video.webkitExitFullScreen = function () { exit(); };
+  const getter = (proto, name, get) => Object.defineProperty(proto, name, {configurable: true, get});
+  for (const name of ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement'])
+    getter(doc, name, () => current);
+  for (const name of ['fullscreenEnabled', 'webkitFullscreenEnabled'])
+    getter(doc, name, () => true);
+  for (const name of ['fullscreen', 'webkitIsFullScreen'])
+    getter(doc, name, () => current !== null);
+  getter(video, 'webkitSupportsFullscreen', () => true);
+  getter(video, 'webkitDisplayingFullscreen', function () { return current === this; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) exit(); }, true);
+})();)JS";
+
 bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string *error)
 {
     NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
@@ -414,6 +468,10 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string 
     }
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone; // video plays by itself
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kFullscreenInCell)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:NO]];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
