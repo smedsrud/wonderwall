@@ -242,6 +242,9 @@ int wmain(int argc, wchar_t **argv)
     if (cmd == L"rect") {
         RECT r{};
         GetWindowRect(hwnd, &r);
+        RECT box{}; // what is seen: the window clipped by its region, if any
+        if (GetWindowRgnBox(hwnd, &box) == SIMPLEREGION)
+            r = {r.left + box.left, r.top + box.top, r.left + box.right, r.top + box.bottom};
         std::wprintf(L"%ld %ld %ld %ld\n", r.left, r.top, r.right, r.bottom);
     } else if (cmd == L"pid") {
         DWORD pid = 0;

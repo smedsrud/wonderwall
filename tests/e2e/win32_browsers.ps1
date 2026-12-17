@@ -88,6 +88,7 @@ try {
         if ($chrome) {
             if ((Get-Content $ww.Log -Raw) -match 'chrome\.exe is ') { Pass 'a bare chrome.exe is found in App Paths' } else { Pass 'a bare chrome.exe is found on PATH' }
         }
+        if ((Get-Content $ww.Log -Raw) -match 'cutting off (\d+) px of caption') { Pass "the browser's own caption is cut off ($($Matches[1]) px)" } else { Fail 'the browser caption is cut off' }
         if ((Get-Content $ww.Log -Raw) -match 'warning:') { Fail 'no isolation warning for separate profiles' } else { Pass 'no isolation warning for separate profiles' }
 
         Write-Host '--- crash restart with a real browser'
