@@ -1547,8 +1547,47 @@ void testDeleteCellAndBorders()
     p.apps = {AppSpec{2, "", "a", {"a"}, ""}, AppSpec{3, "", "b", {"b"}, ""}};
     std::string error;
     int grown = 0;
-    require(!edit::removeCell(&p, 1, &grown, &error) && p.layout.cells().size() == 3 && !error.empty(),
-            "delete: a cell with no neighbour sharing a whole side is refused, nothing changes");
+    {
+        // Cell 1 has no single neighbour along a whole side, but cells 2 and 3
+        // together cover its right side: they grow left into it.
+        Profile q = p;
+        require(edit::removeCell(&q, 1, &grown, &error) && q.layout.cells().size() == 2 && q.layout.validate(),
+                "delete: the cells along one side grow together into the deleted cell");
+        const LayoutCell *two = q.layout.findCell(2), *three = q.layout.findCell(3);
+        require(two && three && two->column == 0 && two->columnSpan == 2 && three->column == 0 &&
+                    three->columnSpan == 2 && q.apps.size() == 2,
+                "delete: both neighbours now span the full width and keep their apps");
+    }
+    {
+        // Reported on Windows: a full-width bottom row under two split columns.
+        Profile q;
+        q.layout = LayoutModel(2, 2);
+        LayoutModel::fromJson(R"({"version":1,"rowWeights":[1,1],"columnWeights":[1,1],"cells":[
+            {"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1},
+            {"id":2,"row":0,"column":1,"rowSpan":1,"columnSpan":1},
+            {"id":3,"row":1,"column":0,"rowSpan":1,"columnSpan":2}]})", &q.layout);
+        require(q.layout.cells().size() == 3, "delete: bottom-row test layout loads");
+        require(edit::removeCell(&q, 3, &grown, &error) && q.layout.cells().size() == 2,
+                "delete: a full-width bottom row under split columns can be deleted");
+        const LayoutCell *one = q.layout.findCell(1), *two = q.layout.findCell(2);
+        require(one && two && one->rowSpan == 2 && two->rowSpan == 2 && q.layout.validate(),
+                "delete: the cells above grow down into the bottom row");
+    }
+    {
+        // Pinwheel: every neighbour of the centre sticks out past it, so no
+        // side can be filled without overlapping; deleting it stays refused.
+        Profile q;
+        LayoutModel::fromJson(R"({"version":1,"rowWeights":[1,1,1],"columnWeights":[1,1,1],"cells":[
+            {"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":2},
+            {"id":2,"row":0,"column":2,"rowSpan":2,"columnSpan":1},
+            {"id":3,"row":2,"column":1,"rowSpan":1,"columnSpan":2},
+            {"id":4,"row":1,"column":0,"rowSpan":2,"columnSpan":1},
+            {"id":5,"row":1,"column":1,"rowSpan":1,"columnSpan":1}]})", &q.layout);
+        require(q.layout.cells().size() == 5, "delete: pinwheel test layout loads");
+        const std::string before = q.layout.toJson();
+        require(!edit::removeCell(&q, 5, &grown, &error) && !error.empty() && q.layout.toJson() == before,
+                "delete: a cell that cannot be filled without overlaps is refused, nothing changes");
+    }
     require(edit::removeCell(&p, 3, &grown, &error) && grown == 2 && p.layout.cells().size() == 2,
             "delete: the cell above grows over the deleted one");
     const LayoutCell *two = p.layout.findCell(2);

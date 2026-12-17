@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <utility>
 
+#include "core/json/json.h"
+
+#include <algorithm>
+
 namespace ww::edit {
 
 namespace {
@@ -97,6 +101,83 @@ bool merge(Profile *profile, int cell, int other, int *kept, std::string *error)
     return true;
 }
 
+namespace {
+// The cells that touch `cell` on one side (dx/dy as in neighbour()). They
+// may replace it only if, together, they cover exactly that side and none
+// sticks out beyond it.
+bool growSideInto(Profile *profile, int cell, int *kept)
+{
+    const LayoutCell *found = profile->layout.findCell(cell);
+    if (!found)
+        return false;
+    const LayoutCell sel = *found;
+    for (const auto &[dx, dy] : {std::pair{-1, 0}, {0, -1}, {1, 0}, {0, 1}}) {
+        const bool horizontal = dx != 0; // the side is vertical: neighbours left/right
+        std::vector<LayoutCell> side;
+        int covered = 0;
+        bool fits = true;
+        for (const auto &c : profile->layout.cells()) {
+            const bool touches = dx < 0 ? c.column + c.columnSpan == sel.column
+                               : dx > 0 ? c.column == sel.column + sel.columnSpan
+                               : dy < 0 ? c.row + c.rowSpan == sel.row
+                                        : c.row == sel.row + sel.rowSpan;
+            if (!touches)
+                continue;
+            const int start = horizontal ? c.row : c.column;
+            const int span = horizontal ? c.rowSpan : c.columnSpan;
+            const int selStart = horizontal ? sel.row : sel.column;
+            const int selSpan = horizontal ? sel.rowSpan : sel.columnSpan;
+            const bool overlaps = start < selStart + selSpan && start + span > selStart;
+            if (!overlaps)
+                continue;
+            if (start < selStart || start + span > selStart + selSpan) {
+                fits = false; // sticks out: growing it would overlap other cells
+                break;
+            }
+            side.push_back(c);
+            covered += span;
+        }
+        if (!fits || side.empty() || covered != (horizontal ? sel.rowSpan : sel.columnSpan))
+            continue;
+        // Grow every cell on this side across the deleted cell.
+        json::Value layout = profile->layout.toJsonValue();
+        json::Value cells = json::Value::array();
+        for (const auto &c : layout.find("cells")->asArray()) {
+            int id = 0;
+            json::readInt(c.find("id"), &id);
+            if (id == cell)
+                continue;
+            const auto grows = std::find_if(side.begin(), side.end(), [&](const LayoutCell &s) { return s.id == id; });
+            if (grows == side.end()) {
+                cells.push(c);
+                continue;
+            }
+            LayoutCell g = *grows;
+            if (dx < 0) g.columnSpan += sel.columnSpan;
+            if (dx > 0) { g.column = sel.column; g.columnSpan += sel.columnSpan; }
+            if (dy < 0) g.rowSpan += sel.rowSpan;
+            if (dy > 0) { g.row = sel.row; g.rowSpan += sel.rowSpan; }
+            json::Value item;
+            item.set("id", json::Value::number(g.id));
+            item.set("row", json::Value::number(g.row));
+            item.set("column", json::Value::number(g.column));
+            item.set("rowSpan", json::Value::number(g.rowSpan));
+            item.set("columnSpan", json::Value::number(g.columnSpan));
+            cells.push(item);
+        }
+        layout.set("cells", cells);
+        LayoutModel rebuilt;
+        if (!LayoutModel::fromJsonValue(layout, &rebuilt)) // validates: no gaps, no overlaps
+            continue;
+        profile->layout = std::move(rebuilt);
+        if (kept)
+            *kept = side.front().id;
+        return true;
+    }
+    return false;
+}
+}
+
 bool removeCell(Profile *profile, int cell, int *grown, std::string *error)
 {
     if (!cellExists(*profile, cell, error))
@@ -112,9 +193,23 @@ bool removeCell(Profile *profile, int cell, int *grown, std::string *error)
             break;
     }
     if (!other) {
+        // No single neighbour covers a whole side (e.g. a full-width bottom
+        // row under split columns): let all the cells along one side grow
+        // into the space together, if they exactly cover that side.
+        Profile candidate = *profile;
+        auto &apps = candidate.apps;
+        apps.erase(std::remove_if(apps.begin(), apps.end(), [&](const AppSpec &a) { return a.cell == cell; }),
+                   apps.end());
+        int kept = 0;
+        if (growSideInto(&candidate, cell, &kept)) {
+            *profile = std::move(candidate);
+            if (grown)
+                *grown = kept;
+            return true;
+        }
         if (error)
             *error = "Cell " + std::to_string(cell) +
-                     " has no neighbour that shares a whole side; merge or split the cells around it first.";
+                     " cannot be filled by the cells around it; merge or split them first.";
         return false;
     }
     Profile candidate = *profile;
