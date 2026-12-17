@@ -69,7 +69,8 @@ function Stop-WW($ww) {
 function StatusLine($ww, $id) { (Get-Content $ww.Status -ErrorAction SilentlyContinue) | Where-Object { $_ -like "cell $id *" } }
 
 try {
-    $second = if ($chrome) { $chrome } else { $edge }
+    # Chrome by its bare name, found through App Paths like the package catalog does
+    $second = if ($chrome) { 'chrome.exe' } else { $edge }
     if (-not $edge -or -not $second) {
         Skip 'Edge is not installed'
     } else {
@@ -84,6 +85,9 @@ try {
             Expect-InCell 'wwEdgeA' $cell1 'Edge (own profile) is placed in cell 1'
             Expect-InCell 'wwSecondB' $cell2 "$(Split-Path $second -Leaf) (own profile) is placed in cell 2"
         } else { Fail "browser windows appear ($(Get-Content $ww.Log -Tail 5))" }
+        if ($chrome) {
+            if ((Get-Content $ww.Log -Raw) -match 'chrome\.exe is ') { Pass 'a bare chrome.exe is found in App Paths' } else { Pass 'a bare chrome.exe is found on PATH' }
+        }
         if ((Get-Content $ww.Log -Raw) -match 'warning:') { Fail 'no isolation warning for separate profiles' } else { Pass 'no isolation warning for separate profiles' }
 
         Write-Host '--- crash restart with a real browser'

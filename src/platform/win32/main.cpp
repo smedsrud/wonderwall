@@ -636,6 +636,36 @@ void startFetches()
     }
 }
 
+
+// A bare program name ("chrome.exe") is found the way Win+R finds it: on
+// PATH, or else in the App Paths registry, where browsers register
+// themselves whether they are installed per machine or per user. So a
+// catalog can say "chrome.exe" instead of one of its three install paths.
+std::string resolveProgram(const std::string &program)
+{
+    if (program.empty() || program.find_first_of("\\/:") != std::string::npos)
+        return program;
+    const std::wstring name = widen(program);
+    wchar_t found[MAX_PATH] = {};
+    if (SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, found, nullptr) > 0)
+        return program;
+    const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + name +
+                             (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0 ? L"" : L".exe");
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        wchar_t path[MAX_PATH] = {};
+        DWORD size = sizeof path;
+        if (RegGetValueW(root, key.c_str(), nullptr, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, path, &size) !=
+            ERROR_SUCCESS)
+            continue;
+        std::wstring value = path;
+        if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
+            value = value.substr(1, value.size() - 2);
+        if (!value.empty() && GetFileAttributesW(value.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return narrow(value);
+    }
+    return program;
+}
+
 class Win32Backend final : public ww::ProcessBackend
 {
 public:
@@ -678,7 +708,11 @@ public:
                                 sizeof port);
 
         // argv from the profile, quoted exactly for CommandLineToArgvW.
-        std::wstring commandLine = widen(ww::windowsCommandLine(argv));
+        std::vector<std::string> resolved = argv;
+        resolved[0] = resolveProgram(argv[0]);
+        if (resolved[0] != argv[0])
+            log(L"cell %d: %ls is %ls", cellId, widen(argv[0]).c_str(), widen(resolved[0]).c_str());
+        std::wstring commandLine = widen(ww::windowsCommandLine(resolved));
         STARTUPINFOW startup{};
         startup.cb = sizeof startup;
         PROCESS_INFORMATION info{};
