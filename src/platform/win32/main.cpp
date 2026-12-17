@@ -317,6 +317,35 @@ void squareCorners(HWND hwnd)
 // Embed mode -------------------------------------------------------------
 
 constexpr wchar_t kHostClass[] = L"WonderWallHost";
+HWND focusedApp = nullptr; // the embedded window that last had the keyboard
+
+// Keyboard focus: a child window gets no activation of its own, so the
+// click that lands in it (seen here through WM_PARENTNOTIFY and
+// WM_MOUSEACTIVATE) gives it the focus, and the wall hands the focus back
+// to it whenever the wall is activated again (Alt+Tab, a click).
+void focusAppIn(HWND host)
+{
+    for (auto &cell : cells)
+        if (cell.host == host && cell.tiled && IsWindow(cell.tiled)) {
+            focusedApp = cell.tiled;
+            SetFocus(cell.tiled);
+        }
+}
+
+LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg) {
+    case WM_PARENTNOTIFY:
+        if (LOWORD(wparam) == WM_LBUTTONDOWN || LOWORD(wparam) == WM_RBUTTONDOWN || LOWORD(wparam) == WM_MBUTTONDOWN)
+            focusAppIn(hwnd);
+        return 0;
+    case WM_MOUSEACTIVATE:
+        focusAppIn(hwnd);
+        return MA_ACTIVATE;
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
 
 // The host for a cell: a child of the wall exactly over the cell. It clips
 // the app window, so a caption or band outside the cell is simply not seen.
@@ -683,9 +712,11 @@ void handleWindow(HWND hwnd)
         cell.cropRegion = false;
         cell.refusedSince = 0;
         cell.regionSets = 0;
-        if (embedMode)
+        if (embedMode) {
             embedWindow(cell, hwnd);
-        else
+            if (!focusedApp || !IsWindow(focusedApp))
+                focusedApp = hwnd;
+        } else
             squareCorners(hwnd);
         log(L"cell %d: tiled window %p%ls", cell.id, static_cast<void *>(hwnd), embedMode ? L" (embedded)" : L"");
         placeTiled(cell);
@@ -1937,6 +1968,11 @@ void bringWallForward()
 
 LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
+    if (embedMode && msg == WM_SETFOCUS) { // activated again: the keyboard goes back to the app
+        if (focusedApp && IsWindow(focusedApp))
+            SetFocus(focusedApp);
+        return 0;
+    }
     if (embedMode && (msg == WM_MOUSEACTIVATE || msg == WM_WINDOWPOSCHANGING || msg == WM_LBUTTONDOWN ||
                       msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
         return DefWindowProcW(hwnd, msg, wparam, lparam); // an ordinary window: activates and moves freely
@@ -2133,7 +2169,7 @@ int wmain(int argc, wchar_t **argv)
     }
     if (embedMode) {
         WNDCLASSW hostClass{};
-        hostClass.lpfnWndProc = DefWindowProcW;
+        hostClass.lpfnWndProc = hostProc;
         hostClass.hInstance = instance;
         hostClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         hostClass.lpszClassName = kHostClass;
