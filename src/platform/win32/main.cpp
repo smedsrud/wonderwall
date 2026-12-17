@@ -82,6 +82,7 @@ struct Cell {
     RECT crop{};                 // left, top, right, bottom: what is cut off each side
     SIZE cropMeasuredAt{-1, -1}; // window size the crop was measured at
     bool cropRegion = false;     // a region of ours is set on the window
+    int regionSets = 0;          // how often the region had to be set (diagnostics)
     ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
     bool clock = false;        // the built-in clock is shown (no process)
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
@@ -292,8 +293,17 @@ void squareCorners(HWND hwnd)
         reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute")));
     if (!set)
         return;
-    set(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
-    set(hwnd, kBorderColor, &none, sizeof none);
+    const HRESULT corners = set(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
+    const HRESULT border = set(hwnd, kBorderColor, &none, sizeof none);
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    // Diagnostics: Windows may refuse this for another program's window, and
+    // a window drawn through DirectComposition may not be clipped by a region.
+    log(L"window %p (%ls): square corners %ls, no border line %ls, exstyle %08llx%ls",
+        static_cast<void *>(hwnd), cls, SUCCEEDED(corners) ? L"ok" : L"refused",
+        SUCCEEDED(border) ? L"ok" : L"refused",
+        static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)),
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) ? L" (DirectComposition)" : L"");
 }
 
 void placeTiled(Cell &cell)
@@ -330,8 +340,13 @@ void placeTiled(Cell &cell)
         const int kind = GetWindowRgnBox(hwnd, &box);
         const RECT want{c.left, c.top, c.left + width, c.top + height};
         if (kind != SIMPLEREGION || !EqualRect(&box, &want)) {
-            SetWindowRgn(hwnd, CreateRectRgn(want.left, want.top, want.right, want.bottom), TRUE);
+            const int set = SetWindowRgn(hwnd, CreateRectRgn(want.left, want.top, want.right, want.bottom), TRUE);
             cell.cropRegion = true;
+            // Diagnostics: an app that keeps dropping the region shows its frame.
+            ++cell.regionSets;
+            if (cell.regionSets == 1 || cell.regionSets % 50 == 0)
+                log(L"cell %d: clipping the window to its cell (%ls, %d time(s) so far)", cell.id,
+                    set ? L"ok" : L"refused", cell.regionSets);
         }
     } else if (cell.cropRegion) {
         SetWindowRgn(hwnd, nullptr, TRUE);
@@ -354,13 +369,13 @@ void placeTiled(Cell &cell)
                 target.right - target.left, target.bottom - target.top, held ? L"" : L" - REFUSED by the app");
         }
         // A browser in fullscreen sometimes insists on the whole screen. When
-        // it has refused for 1.5 s it is sent Esc: the video leaves
+        // it has refused for 0.5 s it is sent Esc: the video leaves
         // fullscreen and stays in its cell, rather than covering the wall.
         if (held)
             cell.refusedSince = 0;
         else if (!cell.refusedSince)
             cell.refusedSince = GetTickCount64();
-        if (cell.refusedSince && GetTickCount64() - cell.refusedSince > 1500) {
+        if (cell.refusedSince && GetTickCount64() - cell.refusedSince > 500) {
             cell.refusedSince = 0;
             log(L"cell %d: the app keeps covering more than its cell; sending Esc to leave fullscreen", cell.id);
             PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
@@ -576,6 +591,7 @@ void handleWindow(HWND hwnd)
         cell.cropMeasuredAt = {-1, -1};
         cell.cropRegion = false;
         cell.refusedSince = 0;
+        cell.regionSets = 0;
         squareCorners(hwnd);
         log(L"cell %d: tiled window %p", cell.id, static_cast<void *>(hwnd));
         placeTiled(cell);

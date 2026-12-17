@@ -54,7 +54,7 @@
         "--user-data-dir=/tmp/wonderwall-youtube",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/watch?v=yv83M2iquto"
+        "--app=https://www.youtube.com/embed/yv83M2iquto?autoplay=1&mute=1&loop=1&playlist=yv83M2iquto"
       ]
     },
     {
