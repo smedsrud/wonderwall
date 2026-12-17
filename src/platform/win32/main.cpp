@@ -212,6 +212,18 @@ void placeTiled(Cell &cell)
     if (!EqualRect(&now, &r) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
                      SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        // Diagnostics for windows that leave their cell (e.g. browser
+        // fullscreen): what the app asked for and whether the correction held.
+        static ULONGLONG lastLog = 0;
+        if (GetTickCount64() - lastLog > 2000) {
+            lastLog = GetTickCount64();
+            RECT after{};
+            GetWindowRect(hwnd, &after);
+            log(L"cell %d: window %p was at %ld,%ld %ldx%ld (style %08llx), moved back to %ld,%ld %ldx%ld%ls",
+                cell.id, static_cast<void *>(hwnd), now.left, now.top, now.right - now.left, now.bottom - now.top,
+                static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), r.left, r.top,
+                r.right - r.left, r.bottom - r.top, EqualRect(&after, &r) ? L"" : L" - REFUSED by the app");
+        }
     }
 }
 
@@ -260,6 +272,18 @@ std::vector<Mask> cellMasks;
 
 void raiseStoy()
 {
+    if (admin.open) {
+        // Admin View first, then the cell masks straight below it. Raising a
+        // mask to the very top and Admin View back over it made Admin View
+        // flicker on every raise while a cell was scrambled.
+        SetWindowPos(admin.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        HWND below = admin.window;
+        for (const Mask &m : cellMasks) {
+            SetWindowPos(m.window, below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            below = m.window;
+        }
+        return; // STOY is always off while Admin View is open
+    }
     for (const Mask &m : cellMasks)
         SetWindowPos(m.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     if (stoyOn) {
@@ -267,8 +291,6 @@ void raiseStoy()
         SetWindowPos(stoyWindow, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    if (admin.open) // Admin View stays above every application window
-        SetWindowPos(admin.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 HHOOK stoyKeyboardHook = nullptr;
@@ -1526,11 +1548,25 @@ void paintWall(HDC target)
 }
 
 // As the shell there is nothing under the wall. With Explorer running (a
-// development machine, the CI desktop) the wall sits just above the desktop
-// window, so it is still seen.
+// development machine, the CI desktop) the wall sits just above the desktop.
+// On Windows 11 the desktop icons usually live in a full-screen WorkerW
+// window above Progman; the wall must be above that layer too, or the clock
+// and news cells are hidden under the desktop.
+BOOL CALLBACK findDesktopLayer(HWND hwnd, LPARAM lparam)
+{
+    wchar_t cls[32] = {};
+    GetClassNameW(hwnd, cls, 32);
+    if (IsWindowVisible(hwnd) && (std::wcscmp(cls, L"Progman") == 0 || std::wcscmp(cls, L"WorkerW") == 0)) {
+        *reinterpret_cast<HWND *>(lparam) = hwnd; // EnumWindows goes top to bottom: the highest one
+        return FALSE;
+    }
+    return TRUE;
+}
+
 HWND wallInsertAfter()
 {
-    const HWND desktop = FindWindowW(L"Progman", nullptr);
+    HWND desktop = nullptr;
+    EnumWindows(findDesktopLayer, reinterpret_cast<LPARAM>(&desktop));
     if (!desktop)
         return HWND_BOTTOM;
     const HWND above = GetWindow(desktop, GW_HWNDPREV);
