@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <map>
 #include <memory>
 #include <string>
@@ -2223,6 +2224,18 @@ int main(int argc, char **argv)
         std::fclose(file);
         std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
         return 0;
+    }
+    // One WonderWall per user: a second start would fight the first over the
+    // same windows. The lock goes with the process, also after a crash.
+    {
+        const std::string lockPath = "/tmp/wonderwall-" + std::to_string(getuid()) + ".lock";
+        const int lockFd = open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+            std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
+                                 "--send and config control it\n");
+            return 3;
+        }
+        // lockFd stays open until the process ends
     }
     std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     loadEverything();

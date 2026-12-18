@@ -177,6 +177,10 @@ try {
         Expect-Rect 'cell1' 1 'restarted cell 1 returns to its cell'
     } else { Fail "crashed cell 1 restarts automatically ($(StatusLine 1))" }
 
+    Write-Host '--- only one WonderWall'
+    $twin = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'twin.log') -ArgumentList @('--profile', "`"$profilePath`"", '--status', "`"$(Join-Path $work 'twin-status.txt')`"")
+    if ((Wait-For 'second start leaves' { $twin.HasExited }) -and $twin.ExitCode -eq 3) { Pass 'a second WonderWall leaves at once (exit 3)' } else { Fail "a second WonderWall leaves at once (exit $($twin.ExitCode))" }
+    if (-not $proc.HasExited -and (StatusLine 1) -like '*running*') { Pass 'the first WonderWall keeps running' } else { Fail 'the first WonderWall keeps running' }
     Write-Host '--- process tree stop'
     $before = [int](Probe count 'cell3')
     Send 'stop 3'

@@ -33,6 +33,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/select.h>
@@ -2017,6 +2018,25 @@ int main(int argc, char **argv)
     // or to a safe default, and the status says so.
     profilePathForSave = profilePath;
     loadProfileOrFallback(profilePath);
+    // One WonderWall per user and display: a second start would fight the
+    // first over the same windows. The lock goes with the process, also
+    // after a crash.
+    {
+        std::string display = std::getenv("DISPLAY") ? std::getenv("DISPLAY") : "";
+        for (char &ch : display)
+            if (ch == '/' || ch == ':')
+                ch = '_';
+        const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+        const std::string lockPath = (runtime && *runtime ? std::string(runtime) : std::string("/tmp")) +
+                                     "/wonderwall-" + std::to_string(getuid()) + display + ".lock";
+        const int lockFd = open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+            std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
+                                 "--send and config control it\n");
+            return 3;
+        }
+        // lockFd stays open until the process ends
+    }
     std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
     {
