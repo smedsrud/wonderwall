@@ -10,6 +10,7 @@
 //   drag a grid line      resize the neighbouring rows/columns
 //   arrow keys            move the selection
 //   side panel buttons    split, merge, insert row/column, delete, borders, app, start/stop
+//   group tabs            the app list shows one catalog group at a time
 //   Save                  validate and hand the profile to the platform
 //   Esc / F10 / Close     leave Admin View (asks once if there are unsaved changes)
 
@@ -89,6 +90,8 @@ private:
     };
 
     Action press(const Button &button);
+    // The tab that holds the app of the selected cell, if it has one.
+    void followApp();
     void select(int cellId);
     void moveSelection(int dx, int dy);
     int cellAt(int x, int y) const;
@@ -109,6 +112,7 @@ private:
     Drag drag_;
     bool confirmClose_ = false;
     bool confirmQuit_ = false;
+    std::string tab_; // the catalog group whose apps the panel lists
     std::string gate_; // the question asked before Admin View opens; empty: open
     std::string message_;
 };

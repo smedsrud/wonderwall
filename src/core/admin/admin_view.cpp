@@ -46,6 +46,9 @@ AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMe
     setScreen(screen);
     if (!working_.layout.cells().empty())
         selected_ = working_.layout.cells().front().id;
+    if (const auto groups = settings_.groups(); !groups.empty())
+        tab_ = groups.front();
+    followApp();
 }
 
 void AdminView::setScreen(Rect screen)
@@ -142,10 +145,28 @@ std::vector<AdminView::Button> AdminView::buttons() const
         list.push_back(std::move(b));
         y += h + 4;
     };
+    // One tab per catalog group (none when there is only one), in rows that
+    // wrap; the list below shows the apps of the chosen tab.
+    const auto groups = settings_.groups();
+    if (groups.size() > 1) {
+        int tx = x;
+        for (const auto &group : groups) {
+            const std::string label = group.empty() ? "Other" : group;
+            const int w = std::min(fullW, ui::textLength(label) * metrics_.charWidth + 20);
+            if (tx > x && tx + w > x + fullW) {
+                tx = x;
+                y += h + 4;
+            }
+            list.push_back({"tab:" + group, label, {tx, y, w, h}, true, group == tab_});
+            tx += w + 4;
+        }
+        y += h + kGap;
+    }
     appButton("app:", "(none)", have && !current);
     for (const auto &app : settings_.apps)
-        appButton("app:" + app.id, app.name.empty() ? app.id : app.name,
-                  current && current->appId == app.id);
+        if (groups.size() <= 1 || app.group == tab_)
+            appButton("app:" + app.id, app.name.empty() ? app.id : app.name,
+                      current && current->appId == app.id);
     if (current && current->appId.empty())
         appButton("app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
                   true);
@@ -170,8 +191,22 @@ void AdminView::select(int cellId)
     if (working_.layout.findCell(cellId)) {
         selected_ = cellId;
         confirmClose_ = false;
+        followApp();
     }
 }
+
+void AdminView::followApp()
+{
+    const auto groups = settings_.groups();
+    if (const AppSpec *app = working_.appForCell(selected_))
+        if (const CatalogApp *entry = app->appId.empty() ? nullptr : settings_.find(app->appId)) {
+            tab_ = entry->group;
+            return;
+        }
+    if (std::find(groups.begin(), groups.end(), tab_) == groups.end())
+        tab_ = groups.empty() ? std::string() : groups.front();
+}
+
 
 void AdminView::moveSelection(int dx, int dy)
 {
@@ -346,6 +381,8 @@ AdminView::Action AdminView::press(const Button &button)
         } else {
             message_ = error;
         }
+    } else if (button.id.rfind("tab:", 0) == 0) {
+        tab_ = button.id.substr(4);
     } else if (button.id.rfind("app:", 0) == 0) {
         const std::string appId = button.id.substr(4);
         if (edit::setApp(&working_, settings_, sel, appId, &error))
@@ -508,7 +545,10 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         }
         if (r.height >= 2 * m.lineHeight + kGap) {
             std::string name = "(no app)";
-            if (app)
+            const CatalogApp *entry = app && !app->appId.empty() ? settings_.find(app->appId) : nullptr;
+            if (entry && !entry->name.empty())
+                name = entry->name;
+            else if (app)
                 name = !app->name.empty() ? app->name : !app->appId.empty() ? app->appId
                                                          : app->command.empty() ? "?" : app->command.front();
             out->text(tx, ty, app ? c::text : c::textDim, fit(name, tw, m));
@@ -542,7 +582,7 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
               fit("Version " + version(), pw, m));
     bool headingDone = false;
     for (const auto &button : buttons()) {
-        if (!headingDone && button.id.rfind("app", 0) == 0) {
+        if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0)) {
             out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, "Application");
             headingDone = true;
         }

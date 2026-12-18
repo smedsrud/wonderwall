@@ -773,15 +773,35 @@ AdminView::Action click(AdminView &view, int x, int y)
 
 AdminView::Action clickButton(AdminView &view, const std::string &id)
 {
-    for (const auto &b : view.buttons()) {
-        if (b.id == id) {
-            require(b.enabled, ("button is enabled: " + id).c_str());
-            return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
+    const auto find = [&](AdminView::Button *out) {
+        for (const auto &b : view.buttons())
+            if (b.id == id) {
+                *out = b;
+                return true;
+            }
+        return false;
+    };
+    AdminView::Button b;
+    bool found = find(&b);
+    if (!found && id.rfind("app:", 0) == 0) { // the app may be on another tab
+        std::vector<AdminView::Button> tabs;
+        for (const auto &t : view.buttons())
+            if (t.id.rfind("tab:", 0) == 0)
+                tabs.push_back(t);
+        for (const auto &t : tabs) {
+            click(view, t.rect.x + t.rect.width / 2, t.rect.y + t.rect.height / 2);
+            if ((found = find(&b)))
+                break;
         }
+    }
+    if (found) {
+        require(b.enabled, ("button is enabled: " + id).c_str());
+        return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
     }
     require(false, ("button exists: " + id).c_str());
     return {};
 }
+
 
 bool buttonEnabled(const AdminView &view, const std::string &id)
 {
@@ -1124,6 +1144,57 @@ void testAdminView()
     dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy});
     require(dragging.profile().layout.columns() == 2 && dragging.profile().layout.validate(),
             "a layout change during a drag cancels the drag safely");
+
+    // Catalog groups as tabs: the app list shows one group at a time.
+    {
+        Settings tv;
+        for (int i = 0; i < 6; ++i)
+            tv.apps.push_back({"tv-" + std::to_string(i), "Channel " + std::to_string(i), {"x"}, "TV"});
+        tv.apps.push_back({"web", "Page", {"y"}, "Web"});
+        tv.apps.push_back({"clock", "Clock", {"xclock"}});
+        const auto has = [](const AdminView &v, const std::string &id) {
+            for (const auto &b : v.buttons())
+                if (b.id == id)
+                    return true;
+            return false;
+        };
+        const auto activeTab = [](const AdminView &v) {
+            for (const auto &b : v.buttons())
+                if (b.id.rfind("tab:", 0) == 0 && b.active)
+                    return b.id;
+            return std::string();
+        };
+        AdminView v(profile, tv, {0, 0, 1280, 800});
+        require(has(v, "tab:TV") && has(v, "tab:Web") && has(v, "tab:") && activeTab(v) == "tab:TV",
+                "one tab per group (ungrouped last), the first one open");
+        require(has(v, "app:tv-5") && !has(v, "app:web") && !has(v, "app:clock") && has(v, "app:"),
+                "the list shows the open tab's apps and (none)");
+        clickButton(v, "tab:");
+        require(has(v, "app:clock") && !has(v, "app:tv-0"), "a tab click shows that group");
+        clickCell(v, 2);
+        clickButton(v, "app:web");
+        require(activeTab(v) == "tab:Web" && v.profile().appForCell(2)->appId == "web", "choosing switches to its tab");
+        clickCell(v, 1);
+        clickButton(v, "app:tv-2");
+        clickCell(v, 2);
+        require(activeTab(v) == "tab:Web", "selecting a cell opens the tab of its app");
+        clickCell(v, 1);
+        require(activeTab(v) == "tab:TV", "... for every cell");
+        bool heading = false;
+        ui::DisplayList drawn;
+        v.render(&drawn);
+        for (const auto &cmd : drawn.commands())
+            heading = heading || cmd.text == "Other";
+        require(heading, "apps without a group are under Other");
+        const auto all = v.buttons();
+        bool apart = true;
+        for (const auto &a : all)
+            for (const auto &b : all)
+                apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
+                                  a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
+        require(apart, "tabs and buttons do not overlap");
+    }
+
 }
 
 #include "png_samples.inc"

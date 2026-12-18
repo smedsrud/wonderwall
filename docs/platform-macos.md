@@ -59,7 +59,7 @@ Admin View saves over the profile.
 | Select a cell | Click it, or use the arrow keys |
 | Resize | Drag a grid line |
 | Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
-| Choose an app | Click it in the *Application* list (from `settings.json`) |
+| Choose an app | Click it in the *Application* list (from `settings.json`); with groups in the catalog, a tab per group above the list |
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** or *Quit WonderWall* (pressed twice) quits and stops all apps |
