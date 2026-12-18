@@ -2171,6 +2171,13 @@ bool handleAdminEvent(const XEvent &event)
             char buffer[16];
             KeySym sym = NoSymbol;
             XLookupString(const_cast<XKeyEvent *>(&event.xkey), buffer, sizeof buffer, &sym, nullptr);
+            if ((event.xkey.state & ControlMask) && (sym == XK_v || sym == XK_V)) {
+                // Ctrl+V: ask the owner of CLIPBOARD for its text; it comes
+                // as SelectionNotify (below) and is then sent as typed text.
+                XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), aUtf8String,
+                                  XInternAtom(dpy, "WW_PASTE", False), admin.window, event.xkey.time);
+                return true;
+            }
             if (event.xkey.state & (ControlMask | Mod1Mask))
                 return true; // shortcuts, not text
             std::uint32_t cp = 0;
@@ -2185,6 +2192,35 @@ bool handleAdminEvent(const XEvent &event)
                 return true;
             input.kind = ww::ui::InputEvent::Kind::Text;
         }
+        break;
+    }
+    case SelectionNotify: { // the clipboard's text, asked for by Ctrl+V
+        if (event.xselection.requestor != admin.window)
+            return false;
+        if (event.xselection.property == None)
+            return true; // nothing on the clipboard, or not as text
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, after = 0;
+        unsigned char *data = nullptr;
+        // Up to 64 KiB, deleted once read; a bigger (INCR) transfer is not text for a field.
+        if (XGetWindowProperty(dpy, admin.window, event.xselection.property, 0, 16384, True, AnyPropertyType,
+                               &type, &format, &count, &after, &data) == Success && data) {
+            if (format == 8 && (type == aUtf8String || type == XA_STRING)) {
+                std::string clip(reinterpret_cast<const char *>(data), count);
+                if (type == XA_STRING) { // Latin-1
+                    std::string converted;
+                    for (const unsigned char c : clip)
+                        converted += c < 0x80 ? std::string(1, static_cast<char>(c)) : ww::ui::utf8(c);
+                    clip = converted;
+                }
+                input.kind = ww::ui::InputEvent::Kind::Text;
+                input.text = ww::ui::pastedText(clip);
+            }
+            XFree(data);
+        }
+        if (input.text.empty())
+            return true;
         break;
     }
     default:

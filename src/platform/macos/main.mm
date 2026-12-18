@@ -1664,6 +1664,16 @@ static void makeCrawlText()
         scrambleKey();
         return;
     default: {
+        // Cmd+V: the clipboard's text, as if typed.
+        if ((event.modifierFlags & NSEventModifierFlagCommand) &&
+            [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"v"]) {
+            NSString *clip = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+            input.kind = ww::ui::InputEvent::Kind::Text;
+            input.text = ww::ui::pastedText(clip.UTF8String ? clip.UTF8String : "");
+            if (!input.text.empty())
+                [self send:input];
+            return;
+        }
         // Typed text, after the layout, Shift and Option; not Cmd/Ctrl shortcuts.
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))
             return;
