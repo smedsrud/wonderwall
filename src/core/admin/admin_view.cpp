@@ -40,6 +40,73 @@ std::string fit(const std::string &text, int width, const ui::FontMetrics &m)
     }
     return maxChars > 0 ? out + "~" : std::string();
 }
+
+bool continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
+std::size_t nextPoint(const std::string &s, std::size_t i)
+{
+    if (i >= s.size())
+        return s.size();
+    ++i;
+    while (i < s.size() && continuation(s[i]))
+        ++i;
+    return i;
+}
+
+std::size_t prevPoint(const std::string &s, std::size_t i)
+{
+    if (i == 0)
+        return 0;
+    --i;
+    while (i > 0 && continuation(s[i]))
+        --i;
+    return i;
+}
+
+int pointsBefore(const std::string &s, std::size_t end) { return ui::textLength(s.substr(0, std::min(end, s.size()))); }
+
+std::size_t offsetOfPoint(const std::string &s, int n)
+{
+    std::size_t i = 0;
+    while (n-- > 0 && i < s.size())
+        i = nextPoint(s, i);
+    return i;
+}
+
+// First character shown in a text field `visible` characters wide, so the
+// caret stays in view.
+int fieldStart(int caretChars, int visible) { return caretChars < visible ? 0 : caretChars - visible + 1; }
+
+std::string trim(const std::string &s)
+{
+    const auto a = s.find_first_not_of(" \t");
+    if (a == std::string::npos)
+        return {};
+    return s.substr(a, s.find_last_not_of(" \t") - a + 1);
+}
+
+std::size_t maxChars(AdminView::Field field)
+{
+    switch (field) {
+    case AdminView::Field::Name: return 200;
+    case AdminView::Field::Group: return 64;
+    case AdminView::Field::Address: break;
+    }
+    return 2000;
+}
+
+constexpr AdminView::Field kFields[] = {AdminView::Field::Name, AdminView::Field::Address, AdminView::Field::Group};
+
+const char *addressLabel(SourceKind kind)
+{
+    switch (kind) {
+    case SourceKind::Web: return "Address (https://...)";
+    case SourceKind::Feed: return "Feed address (https://...; several: separated by spaces)";
+    case SourceKind::Program: return "Program (its path, or its name if it is on the PATH)";
+    case SourceKind::Clock: break;
+    }
+    return "Nothing to set: the clock is built in";
+}
 }
 
 AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMetrics metrics)
@@ -70,6 +137,11 @@ void AdminView::setScreen(Rect screen)
         w = availH * screen.width / std::max(1, screen.height);
     }
     preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
+    // The source editor lies over the top of the preview area, as high as it needs.
+    const int lh = metrics_.lineHeight, fh = lh + 12;
+    const int wanted = 2 * kMargin + lh + kGap + 4 * (lh + 4 + fh + kGap) + 3 * lh + kGap + fh;
+    editor_ = {screen.x + kMargin, screen.y + kMargin, std::max(0, panel_.x - screen.x - 2 * kMargin),
+               std::max(0, std::min(screen.height - (bar_.height) - 2 * kMargin, wanted))};
 }
 
 void AdminView::offerLayout(const LayoutModel &layout, std::string why)
@@ -85,6 +157,88 @@ void AdminView::offerLayout(const LayoutModel &layout, std::string why)
     if (!working_.layout.setRowWeights(layout.rowWeights()) || !working_.layout.setColumnWeights(layout.columnWeights()))
         return;
     message_ = std::move(why);
+}
+
+bool AdminView::sourceDirty() const
+{
+    return src_.open && src_.chosen && (src_.originalId.empty() || src_.draft != src_.original);
+}
+
+Rect AdminView::rowRect(int row) const
+{
+    const int lh = metrics_.lineHeight, fh = lh + 12;
+    const int top = editor_.y + kMargin + lh + kGap;
+    return {editor_.x + kMargin, top + row * (lh + 4 + fh + kGap) + lh + 4, editor_.width - 2 * kMargin, fh};
+}
+
+Rect AdminView::fieldRect(Field field) const
+{
+    if (!src_.open || !src_.chosen)
+        return {};
+    return rowRect(field == Field::Name ? 0 : field == Field::Address ? 2 : 3); // row 1: the type
+}
+
+std::string *AdminView::focusedText()
+{
+    if (!src_.open || !src_.chosen)
+        return nullptr;
+    SourceDraft &d = src_.draft;
+    switch (src_.field) {
+    case Field::Name: return &d.name;
+    case Field::Group: return &d.group;
+    case Field::Address: break;
+    }
+    return d.kind == SourceKind::Clock ? nullptr : &d.address;
+}
+
+void AdminView::chooseNothing()
+{
+    src_.chosen = false;
+    src_.originalId.clear();
+    src_.baseId.clear();
+    src_.draft = src_.original = {};
+    src_.confirm.clear();
+    src_.confirmDelete = false;
+}
+
+void AdminView::openSource(const std::string &id)
+{
+    src_.confirm.clear();
+    src_.confirmDelete = false;
+    src_.chosen = true;
+    src_.draft = {};
+    const CatalogApp *app = id.empty() ? nullptr : settings_.find(id);
+    src_.originalId = src_.baseId = app ? app->id : std::string();
+    if (app)
+        src_.draft = {app->name, sourceAddress(app->command), app->group, sourceKind(app->command)};
+    src_.original = src_.draft;
+    src_.field = app ? (src_.draft.kind == SourceKind::Clock ? Field::Name : Field::Address) : Field::Name;
+    const std::string *text = focusedText();
+    src_.caret = text ? text->size() : 0;
+}
+
+bool AdminView::leaveDraft(const std::string &button)
+{
+    if (!sourceDirty() || src_.confirm == button)
+        return true;
+    src_.confirm = button;
+    message_ = "Unsaved changes to this source. Press again to throw them away, or Save source.";
+    return false;
+}
+
+void AdminView::clickField(Field field, int x)
+{
+    if (field == Field::Address && src_.draft.kind == SourceKind::Clock)
+        return;
+    const bool wasFocused = src_.field == field;
+    const Rect box = fieldRect(field);
+    const int visible = std::max(1, (box.width - 16) / std::max(1, metrics_.charWidth));
+    const std::string *before = focusedText();
+    const int start = wasFocused && before ? fieldStart(pointsBefore(*before, src_.caret), visible) : 0;
+    src_.field = field;
+    const std::string &text = *focusedText();
+    const int column = (x - box.x - 8 + metrics_.charWidth / 2) / std::max(1, metrics_.charWidth);
+    src_.caret = offsetOfPoint(text, std::clamp(start + std::max(0, column), 0, ui::textLength(text)));
 }
 
 bool AdminView::dirty() const
@@ -166,6 +320,10 @@ std::vector<AdminView::Button> AdminView::buttons() const
         list.push_back({"fit-video", fits ? "Cell is 16:9" : "Fit cell to 16:9 video", {x, y, fullW, h}, fits || possible, fits});
         y += h + kGap;
     }
+    if (settings_.allowCatalogEdit) {
+        list.push_back({"sources", src_.open ? "Done editing sources" : "Edit sources...", {x, y, fullW, h}, true, src_.open});
+        y += h + kGap;
+    }
 
     y += metrics_.lineHeight + kGap; // "Application" heading
     const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
@@ -194,11 +352,15 @@ std::vector<AdminView::Button> AdminView::buttons() const
         std::string id, label;
         bool active;
     };
-    std::vector<Entry> entries{{"app:", "(none)", have && !current}};
+    // Editing sources: the list chooses the source to edit, "(none)" makes a new one.
+    const bool editing = src_.open;
+    std::vector<Entry> entries{editing ? Entry{"src-new", "+ New source", src_.chosen && src_.originalId.empty()}
+                                       : Entry{"app:", "(none)", have && !current}};
     for (const auto &app : settings_.apps)
         if (groups.size() <= 1 || app.group == tab_)
-            entries.push_back({"app:" + app.id, app.name.empty() ? app.id : app.name, current && current->appId == app.id});
-    if (current && current->appId.empty())
+            entries.push_back({"app:" + app.id, app.name.empty() ? app.id : app.name,
+                               editing ? src_.chosen && src_.originalId == app.id : current && current->appId == app.id});
+    if (!editing && current && current->appId.empty())
         entries.push_back({"app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
                            true});
     const int bottom = panel_.y + panel_.height - kMargin - h;
@@ -210,10 +372,11 @@ std::vector<AdminView::Button> AdminView::buttons() const
     const int listW = total > visible ? fullW - 10 : fullW;
     list_ = {{x, y, fullW, visible * rowH - 4}, first, visible, total};
     for (int i = first; i < first + visible && i < total; ++i)
-        list.push_back({entries[i].id, entries[i].label, {x, y + (i - first) * rowH, listW, h}, have, entries[i].active});
+        list.push_back({entries[i].id, entries[i].label, {x, y + (i - first) * rowH, listW, h}, have || editing,
+                        entries[i].active});
     y = std::max(quitY - kGap - h, y + visible * rowH - 4 + kGap);
-    pair({"start", "Start", {}, have && current != nullptr},
-         {"stop", "Stop", {}, have && current != nullptr});
+    pair({"start", "Start", {}, have && current != nullptr && !editing},
+         {"stop", "Stop", {}, have && current != nullptr && !editing});
 
     // Save / Discard / Close sit at the bottom of the panel; Quit above them,
     // with the version line in between.
@@ -221,9 +384,33 @@ std::vector<AdminView::Button> AdminView::buttons() const
                     {x, quitY, fullW, h}, true, confirmQuit_});
 
     const int thirdW = (fullW - 2 * kGap) / 3;
-    list.push_back({"save", "Save", {x, bottom, thirdW, h}, dirty(), dirty()});
+    const bool canSave = dirty() || restartPending_;
+    list.push_back({"save", "Save", {x, bottom, thirdW, h}, canSave, canSave});
     list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
     list.push_back({"close", "Close", {x + 2 * (thirdW + kGap), bottom, thirdW, h}, true});
+
+    if (editing && src_.chosen) { // the editor's own buttons, at its bottom
+        const int bw = (editor_.width - 2 * kMargin - 4 * kGap) / 5;
+        const int by = editor_.y + editor_.height - kMargin - h;
+        int bx = editor_.x + kMargin;
+        const bool isNew = src_.originalId.empty();
+        const auto add = [&](std::string id, std::string label, bool enabled, bool active = false) {
+            list.push_back({std::move(id), std::move(label), {bx, by, bw, h}, enabled, active});
+            bx += bw + kGap;
+        };
+        const bool changed = sourceDirty();
+        { // the type: chosen for a new source, shown for one that exists
+            const Rect row = rowRect(1);
+            list.push_back({"src-kind", std::string(isNew ? "Type: " : "Type: ") + sourceKindName(src_.draft.kind) +
+                                            (isNew ? "  (click to change)" : ""),
+                            {row.x, row.y, std::min(row.width, 34 * metrics_.charWidth + 16), row.height}, isNew});
+        }
+        add("src-save", isNew ? "Save new source" : "Save source", changed, changed);
+        add("src-copy", "Copy as new", !isNew && settings_.apps.size() < 256);
+        add("src-delete", src_.confirmDelete ? "Really delete?" : isNew ? "Drop new" : "Delete", true, src_.confirmDelete);
+        add("src-discard", "Undo changes", changed && !isNew);
+        add("src-close", "Close", true);
+    }
     return list;
 }
 
@@ -238,6 +425,9 @@ void AdminView::select(int cellId)
 
 void AdminView::followApp()
 {
+    if (src_.open)
+        return; // the tabs are browsing the catalog
+
     const auto groups = settings_.groups();
     const AppSpec *app = working_.appForCell(selected_);
     const CatalogApp *entry = app && !app->appId.empty() ? settings_.find(app->appId) : nullptr;
@@ -430,6 +620,26 @@ AdminView::Action AdminView::press(const Button &button)
         return action;
     }
     confirmQuit_ = false; // any other button: no longer about to quit
+    if (button.id == "sources") {
+        if (src_.open) {
+            if (!leaveDraft(button.id))
+                return action;
+            src_ = SourceEditor{};
+            message_ = "Done editing sources.";
+            followApp();
+        } else {
+            src_.open = true;
+            const AppSpec *app = working_.appForCell(selected_);
+            if (app && settings_.find(app->appId))
+                openSource(app->appId);
+            message_ = "Choose a source in the list to edit it, or + New source. Use the tabs for other groups.";
+        }
+        return action;
+    }
+    if (src_.open && (button.id.rfind("src", 0) == 0 || button.id.rfind("app:", 0) == 0))
+        return pressSource(button);
+    if (button.id != "src-delete")
+        src_.confirmDelete = false;
     std::string error;
     const int sel = selected_;
     if (button.id == "split-h" || button.id == "split-v") {
@@ -533,14 +743,221 @@ AdminView::Action AdminView::press(const Button &button)
             layoutChanged("Changes discarded.");
         }
     } else if (button.id == "close") {
-        if (dirty() && !confirmClose_) {
+        if ((dirty() || sourceDirty()) && !confirmClose_) {
             confirmClose_ = true;
-            message_ = "Unsaved changes. Close again to discard them, or Save.";
+            message_ = sourceDirty() ? "Unsaved changes to a source. Close again to throw them away, or Save source."
+                                     : "Unsaved changes. Close again to discard them, or Save.";
             return action;
         }
         action.kind = Action::Kind::Close;
     }
     return action;
+}
+
+AdminView::Action AdminView::saveCatalog(Settings next, std::string showAfter, const std::string &what)
+{
+    Action action;
+    std::string error;
+    if (!next.validate(&error)) {
+        message_ = "Cannot save the source: " + error;
+        return action;
+    }
+    // A source a cell uses cannot go away (or change its ID) under it.
+    for (const auto &app : working_.apps)
+        if (!app.appId.empty() && !next.find(app.appId)) {
+            message_ = "Cannot " + what + ": cell " + std::to_string(app.cell) + " uses '" + app.appId +
+                       "'. Choose another app for that cell first.";
+            return action;
+        }
+    Profile saved;
+    if (Profile::fromJson(savedJson_, &saved))
+        for (const auto &app : saved.apps)
+            if (!app.appId.empty() && !next.find(app.appId)) {
+                message_ = "Cannot " + what + ": the saved layout uses '" + app.appId + "' in cell " +
+                           std::to_string(app.cell) + ". Save the layout first.";
+                return action;
+            }
+    src_.pending = next;
+    src_.pendingId = std::move(showAfter);
+    action.kind = Action::Kind::SaveSettings;
+    action.settings = std::move(next);
+    message_ = "Saving settings.json...";
+    return action;
+}
+
+AdminView::Action AdminView::pressSource(const Button &button)
+{
+    Action action;
+    const std::string &id = button.id;
+    if (id != "src-delete")
+        src_.confirmDelete = false;
+    if (id.rfind("app:", 0) == 0) {
+        const std::string appId = id.substr(4);
+        if (src_.chosen && appId == src_.originalId)
+            return action;
+        if (!leaveDraft(id))
+            return action;
+        openSource(appId);
+        message_ = "Editing '" + appId + "'. Save source writes settings.json.";
+    } else if (id == "src-new") {
+        if (src_.chosen && src_.originalId.empty())
+            return action;
+        if (!leaveDraft(id))
+            return action;
+        openSource("");
+        src_.draft.group = src_.original.group = tab_;
+        message_ = "New source" + (tab_.empty() ? std::string() : " in " + tab_) +
+                   ": a name, its type and its address, then Save new source.";
+    } else if (id == "src-kind") {
+        static const SourceKind kinds[] = {SourceKind::Web, SourceKind::Feed, SourceKind::Program, SourceKind::Clock};
+        std::size_t next = 0;
+        for (std::size_t i = 0; i < std::size(kinds); ++i)
+            if (kinds[i] == src_.draft.kind)
+                next = (i + 1) % std::size(kinds);
+        src_.draft.kind = kinds[next];
+        if (src_.draft.kind == SourceKind::Clock && src_.field == Field::Address)
+            src_.field = Field::Name;
+        src_.caret = focusedText() ? focusedText()->size() : 0;
+    } else if (id == "src-copy") {
+        SourceDraft copy = src_.draft;
+        if (!copy.name.empty())
+            copy.name += " (copy)";
+        src_.baseId = src_.originalId; // the copy runs like the original, with its own browser profile
+        src_.originalId.clear();
+        src_.original = {};
+        src_.draft = copy;
+        src_.field = copy.kind == SourceKind::Clock ? Field::Name : Field::Address;
+        src_.caret = focusedText()->size();
+        message_ = "A copy, not saved yet. Change what differs, then Save new source.";
+    } else if (id == "src-discard") {
+        src_.draft = src_.original;
+        src_.caret = focusedText() ? std::min(src_.caret, focusedText()->size()) : 0;
+        message_ = "Changes undone.";
+    } else if (id == "src-close") {
+        if (!leaveDraft(id))
+            return action;
+        chooseNothing();
+        message_ = "Choose a source in the list to edit it, or + New source.";
+    } else if (id == "src-delete") {
+        if (src_.originalId.empty()) { // a new one that was never saved
+            chooseNothing();
+            message_ = "The new source was dropped.";
+            return action;
+        }
+        if (!src_.confirmDelete) {
+            src_.confirmDelete = true;
+            message_ = "Delete '" + src_.originalId + "' from settings.json? Press Really delete? to do it.";
+            return action;
+        }
+        src_.confirmDelete = false;
+        Settings next = settings_;
+        next.apps.erase(std::remove_if(next.apps.begin(), next.apps.end(),
+                                       [&](const CatalogApp &a) { return a.id == src_.originalId; }),
+                        next.apps.end());
+        return saveCatalog(std::move(next), "", "delete '" + src_.originalId + "'");
+    } else if (id == "src-save") {
+        CatalogApp app;
+        app.name = trim(src_.draft.name);
+        app.group = trim(src_.draft.group);
+        if (app.name.empty()) {
+            src_.field = Field::Name;
+            src_.caret = 0;
+            message_ = "Give the source a name.";
+            return action;
+        }
+        const bool isNew = src_.originalId.empty();
+        app.id = isNew ? newSourceId(app.name, settings_) : src_.originalId;
+        const CatalogApp *base = src_.baseId.empty() ? nullptr : settings_.find(src_.baseId);
+        std::string error;
+        if (!sourceCommand(settings_, src_.draft.kind, app.id, src_.draft.address, base ? &base->command : nullptr,
+                           src_.baseId, &app.command, &error)) {
+            src_.field = Field::Address;
+            src_.caret = src_.draft.address.size();
+            message_ = "Cannot save the source: " + error;
+            return action;
+        }
+        Settings next = settings_;
+        const std::string newId = app.id;
+        auto at = std::find_if(next.apps.begin(), next.apps.end(), [&](const CatalogApp &a) { return a.id == src_.originalId; });
+        if (!isNew && at != next.apps.end()) {
+            *at = std::move(app);
+        } else { // new: after the last source of its group, so the tab keeps its order
+            auto last = next.apps.end();
+            for (auto it = next.apps.begin(); it != next.apps.end(); ++it)
+                if (it->group == app.group)
+                    last = it + 1;
+            next.apps.insert(last, std::move(app));
+        }
+        return saveCatalog(std::move(next), newId, "save the source");
+    }
+    return action;
+}
+
+AdminView::Action AdminView::handleSourceKey(const ui::InputEvent &event)
+{
+    std::string *text = focusedText();
+    if (event.kind == ui::InputEvent::Kind::Text) {
+        if (!text || event.text.empty())
+            return {};
+        std::string typed;
+        for (const char c : event.text)
+            if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f)
+                typed.push_back(c);
+        if (static_cast<std::size_t>(ui::textLength(*text) + ui::textLength(typed)) > maxChars(src_.field)) {
+            message_ = "That field is full.";
+            return {};
+        }
+        const std::size_t at = std::min(src_.caret, text->size());
+        text->insert(at, typed);
+        src_.caret = at + typed.size();
+        src_.confirm.clear();
+        return {};
+    }
+    if (event.kind != ui::InputEvent::Kind::KeyDown)
+        return {};
+    switch (event.key) {
+    case ui::Key::Escape:
+    case ui::Key::F10:
+        for (const auto &button : buttons())
+            if (button.id == "sources")
+                return press(button);
+        break;
+    case ui::Key::Tab:
+    case ui::Key::Enter:
+    case ui::Key::Down:
+    case ui::Key::Up:
+        if (src_.chosen) {
+            const int n = static_cast<int>(std::size(kFields));
+            const int step = event.key == ui::Key::Up ? n - 1 : 1;
+            do
+                src_.field = kFields[(static_cast<int>(src_.field) + step) % n];
+            while (!focusedText());
+            src_.caret = focusedText()->size();
+        }
+        break;
+    default:
+        if (!text)
+            break;
+        src_.caret = std::min(src_.caret, text->size());
+        if (event.key == ui::Key::Left)
+            src_.caret = prevPoint(*text, src_.caret);
+        else if (event.key == ui::Key::Right)
+            src_.caret = nextPoint(*text, src_.caret);
+        else if (event.key == ui::Key::Home)
+            src_.caret = 0;
+        else if (event.key == ui::Key::End)
+            src_.caret = text->size();
+        else if (event.key == ui::Key::Backspace && src_.caret > 0) {
+            const std::size_t from = prevPoint(*text, src_.caret);
+            text->erase(from, src_.caret - from);
+            src_.caret = from;
+        } else if (event.key == ui::Key::Delete && src_.caret < text->size()) {
+            text->erase(src_.caret, nextPoint(*text, src_.caret) - src_.caret);
+        }
+        src_.confirm.clear();
+        break;
+    }
+    return {};
 }
 
 AdminView::Action AdminView::handle(const ui::InputEvent &event)
@@ -565,6 +982,12 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
         for (const auto &button : buttons()) {
             if (contains(button.rect, event.x, event.y))
                 return press(button);
+        }
+        if (src_.open && contains(editor_, event.x, event.y)) { // the editor covers the preview there
+            for (const Field field : kFields)
+                if (contains(fieldRect(field), event.x, event.y))
+                    clickField(field, event.x);
+            return {};
         }
         Drag drag;
         if (hitDivider(event.x, event.y, &drag)) {
@@ -591,7 +1014,11 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
             layoutChanged(drag_.why.empty() ? "Size changed." : "Size changed: snapped to " + drag_.why + ".");
         }
         return {};
+    case Kind::Text:
+        return src_.open ? handleSourceKey(event) : Action{};
     case Kind::KeyDown:
+        if (src_.open)
+            return handleSourceKey(event);
         switch (event.key) {
         case ui::Key::Left: moveSelection(-1, 0); break;
         case ui::Key::Right: moveSelection(1, 0); break;
@@ -615,11 +1042,139 @@ void AdminView::onSaved(bool ok, const std::string &error)
 {
     if (ok) {
         savedJson_ = working_.toJson();
+        restartPending_ = false;
         message_ = "Saved. Cells restart with the new layout.";
     } else {
         message_ = "Save failed: " + error;
     }
     confirmClose_ = false;
+}
+
+void AdminView::onSettingsSaved(bool ok, const std::string &error)
+{
+    if (!ok) {
+        message_ = "Saving settings.json failed: " + error;
+        return;
+    }
+    const Settings old = settings_;
+    settings_ = src_.pending;
+    // Cell names that came from the catalog follow a renamed source.
+    for (auto &app : working_.apps) {
+        const CatalogApp *before = app.appId.empty() ? nullptr : old.find(app.appId);
+        const CatalogApp *after = app.appId.empty() ? nullptr : settings_.find(app.appId);
+        if (before && after && app.name == before->name)
+            app.name = after->name;
+    }
+    // Cells already running a source whose command changed: Save restarts them.
+    bool restart = false;
+    Profile saved;
+    if (Profile::fromJson(savedJson_, &saved))
+        for (const auto &app : saved.apps) {
+            const CatalogApp *before = app.appId.empty() ? nullptr : old.find(app.appId);
+            const CatalogApp *after = app.appId.empty() ? nullptr : settings_.find(app.appId);
+            restart = restart || (before && after && before->command != after->command);
+        }
+    restartPending_ = restartPending_ || restart;
+    if (src_.open) {
+        const CatalogApp *shown = src_.pendingId.empty() ? nullptr : settings_.find(src_.pendingId);
+        if (shown) {
+            const Field field = src_.field;
+            openSource(shown->id);
+            src_.field = field;
+            src_.caret = focusedText()->size();
+            tab_ = shown->group; // its tab, also after its group changed
+        } else {
+            chooseNothing();
+            const auto groups = settings_.groups();
+            if (std::find(groups.begin(), groups.end(), tab_) == groups.end())
+                tab_ = groups.empty() ? std::string() : groups.front();
+        }
+        appScroll_ = 0;
+        if (shown) // scroll the list to it
+            for (int pass = 0; pass < 2; ++pass) {
+                bool visible = false;
+                for (const auto &b : buttons())
+                    visible = visible || b.id == "app:" + shown->id;
+                if (visible)
+                    break;
+                int row = 0, found = 0;
+                for (const auto &app : settings_.apps)
+                    if (settings_.groups().size() <= 1 || app.group == tab_) {
+                        ++row;
+                        if (app.id == shown->id)
+                            found = row;
+                    }
+                appScroll_ = std::max(0, found - list_.visible + 1);
+            }
+    }
+    message_ = std::string(src_.pendingId.empty() ? "Source deleted from settings.json." : "Source saved to settings.json.") +
+               (restart ? " Press Save to restart the cells that use it." : "");
+}
+
+void AdminView::renderSource(ui::DisplayList *out) const
+{
+    namespace c = ui::colors;
+    const auto &m = metrics_;
+    const int tw = editor_.width - 2 * kMargin;
+    const int tx = editor_.x + kMargin;
+    if (!src_.chosen) { // only a strip that says what to do
+        const Rect strip{editor_.x, editor_.y, editor_.width, 2 * kMargin + 2 * m.lineHeight + 4};
+        out->fill(strip, c::panel);
+        out->frame(strip, c::selection, 2);
+        out->text(tx, strip.y + kMargin, c::text, fit("Edit sources (settings.json)", tw, m));
+        out->text(tx, strip.y + kMargin + m.lineHeight + 4, c::textDim,
+                  fit("Choose a source in the app list at the right (tabs: groups), or + New source.", tw, m));
+        return;
+    }
+    out->fill(editor_, c::panel);
+    out->frame(editor_, c::selection, 2);
+    const bool isNew = src_.originalId.empty();
+    const std::string id = isNew ? newSourceId(trim(src_.draft.name), settings_) : src_.originalId;
+    out->text(tx, editor_.y + kMargin, c::text,
+              fit((isNew ? "New source" : "Source") + std::string("   ID: ") + id + (isNew ? " (from the name)" : "") +
+                      (sourceDirty() ? "   * unsaved" : ""),
+                  tw, m));
+    out->text(tx, rowRect(1).y - m.lineHeight - 4, c::textDim, "Type");
+    const SourceDraft &d = src_.draft;
+    for (const Field field : kFields) {
+        const Rect box = fieldRect(field);
+        const std::string &text = field == Field::Name ? d.name : field == Field::Group ? d.group : d.address;
+        const bool usable = field != Field::Address || d.kind != SourceKind::Clock;
+        const bool focused = usable && src_.field == field;
+        out->text(box.x, box.y - m.lineHeight - 4, c::textDim,
+                  field == Field::Name    ? "Name"
+                  : field == Field::Group ? "Group (the tab it is listed under; empty: Other)"
+                                          : addressLabel(d.kind));
+        out->fill(box, usable ? c::cellEmpty : c::buttonDisabled);
+        out->frame(box, focused ? c::selection : c::divider, focused ? 2 : 1);
+        if (!usable)
+            continue;
+        const int visible = std::max(1, (box.width - 16) / std::max(1, m.charWidth));
+        const int caretChars = focused ? pointsBefore(text, src_.caret) : 0;
+        const int start = focused ? fieldStart(caretChars, visible) : 0;
+        const std::size_t from = offsetOfPoint(text, start);
+        const int ty = box.y + (box.height - m.lineHeight) / 2;
+        out->text(box.x + 8, ty, c::text, text.substr(from, offsetOfPoint(text, start + visible) - from));
+        if (focused)
+            out->fill({box.x + 8 + (caretChars - start) * m.charWidth, ty, 2, m.lineHeight}, c::selection);
+    }
+    // What it will run, as WonderWall makes it.
+    const Rect group = fieldRect(Field::Group);
+    int hy = group.y + group.height + kGap;
+    const CatalogApp *base = src_.baseId.empty() ? nullptr : settings_.find(src_.baseId);
+    std::vector<std::string> command;
+    std::string problem;
+    if (sourceCommand(settings_, d.kind, id, d.address, base ? &base->command : nullptr, src_.baseId, &command, &problem))
+        out->text(tx, hy, c::textDim, fit("Runs: " + formatCommand(command), tw, m));
+    else if (!trim(d.address).empty() || d.kind == SourceKind::Web)
+        out->text(tx, hy, trim(d.address).empty() ? c::textDim : c::problem, fit(problem, tw, m));
+    hy += m.lineHeight;
+    std::string groups;
+    for (const auto &g : settings_.groups())
+        if (!g.empty())
+            groups += (groups.empty() ? "" : ", ") + g;
+    if (!groups.empty())
+        out->text(tx, hy, c::textDim, fit("Groups now: " + groups, tw, m));
 }
 
 void AdminView::render(ui::DisplayList *out, const StatusText &status) const
@@ -687,6 +1242,8 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         (void)sel;
         out->frame(previewCellRect(selected_), c::selection, 3);
     }
+    if (src_.open)
+        renderSource(out);
     // A dragged grid line that snapped: a guide across the preview, and why.
     if (drag_.active && drag_.snapped >= 0) {
         const Rect line = drag_.columns ? Rect{drag_.snapped - 1, preview_.y, 3, preview_.height}
@@ -722,8 +1279,8 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
               fit("Version " + version(), pw, m));
     bool headingDone = false;
     for (const auto &button : buttons()) {
-        if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0)) {
-            out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, "Application");
+        if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0 || button.id == "src-new")) {
+            out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, src_.open ? "Sources" : "Application");
             headingDone = true;
         }
         const ui::Color bg = !button.enabled ? c::buttonDisabled : button.active ? c::buttonActive : c::button;
@@ -750,7 +1307,9 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     const int bx = bar_.x + kMargin, bw = bar_.width - 2 * kMargin;
     out->text(bx, bar_.y + kGap, c::text, fit(message_, bw, m));
     out->text(bx, bar_.y + kGap + m.lineHeight, c::textDim,
-              fit("Click a cell to select it. Drag grid lines to resize (they snap; Shift: freely). Arrows move. Esc or F10 closes.", bw, m));
+              fit(src_.open ? "Editing sources: typing goes to the yellow field. Tab/Enter: next field. Esc: done editing."
+                            : "Click a cell to select it. Drag grid lines to resize (they snap; Shift: freely). Arrows move. Esc or F10 closes.",
+                  bw, m));
 }
 
 } // namespace ww

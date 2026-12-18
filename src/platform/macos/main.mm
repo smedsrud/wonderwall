@@ -1655,10 +1655,33 @@ static void makeCrawlText()
     case 53: input.key = ww::ui::Key::Escape; break;
     case 109: input.key = ww::ui::Key::F10; break;
     case 48: input.key = ww::ui::Key::Tab; break;
+    case 51: input.key = ww::ui::Key::Backspace; break;
+    case 117: input.key = ww::ui::Key::Delete; break;
+    case 115: input.key = ww::ui::Key::Home; break;
+    case 119: input.key = ww::ui::Key::End; break;
     case 101: // F9: scramble the whole screen, as on the other platforms
         scrambleKey();
         return;
-    default: return;
+    default: {
+        // Typed text, after the layout, Shift and Option; not Cmd/Ctrl shortcuts.
+        if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))
+            return;
+        NSString *chars = event.characters;
+        const char *utf8 = chars ? chars.UTF8String : nullptr;
+        if (!utf8 || !*utf8)
+            return;
+        for (const char *p = utf8; *p; ++p)
+            if (static_cast<unsigned char>(*p) < 0x20 || *p == 0x7f)
+                return; // a control character, not text
+        // Function and arrow keys come as private-use characters (U+F700..U+F8FF).
+        const std::string text = utf8;
+        if (text.size() == 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+            static_cast<unsigned char>(text[1]) >= 0x9C && static_cast<unsigned char>(text[1]) <= 0xA3)
+            return;
+        input.kind = ww::ui::InputEvent::Kind::Text;
+        input.text = text;
+        break;
+    }
     }
     [self send:input];
 }
@@ -2213,6 +2236,22 @@ void fitVideo(int cellId, double shape)
             [self applySavedProfile];
         else
             log("profile save failed: %s", error.c_str());
+        break;
+    }
+    case Kind::SaveSettings: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveSettings(fs, settingsPath, action.settings, &error);
+        if (ok) {
+            for (const auto &line : ww::describeSettingsChanges(loadedSettings, action.settings))
+                log("sources saved in Admin View: %s", line.c_str());
+            loadedSettings = action.settings;
+            // Not a change from outside: the running cells go on until Save.
+            fileWatch.reset(fs);
+        } else {
+            log("saving sources failed: %s", error.c_str());
+        }
+        adminView->onSettingsSaved(ok, error);
         break;
     }
     case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;

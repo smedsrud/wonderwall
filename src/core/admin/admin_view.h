@@ -17,6 +17,15 @@
 //   mouse wheel           scrolls the app list when it is longer than the panel
 //   Save                  validate and hand the profile to the platform
 //   Esc / F10 / Close     leave Admin View (asks once if there are unsaved changes)
+//
+// Edit sources (if settings allow it) turns the app list into the way into
+// the catalog: with the same tabs and scrolling, a click on a source opens
+// it, alone, in an editor over the top of the layout preview: its name, its
+// address (page, feed or program) and its group can be edited; its type is
+// chosen for a new one. WonderWall makes the ID and the command (see
+// sourceCommand). "+ New source" takes the place of "(none)". "Save source" hands the new catalog to the platform, which
+// writes settings.json. While editing, the keyboard types into the focused
+// field; Tab/Enter go to the next field, Esc leaves edit mode.
 
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
@@ -33,10 +42,11 @@ class AdminView
 public:
     struct Action
     {
-        enum class Kind { Nothing, Save, StartCell, StopCell, Close, Quit }; // not "None": Xlib #defines it
+        enum class Kind { Nothing, Save, StartCell, StopCell, Close, Quit, SaveSettings }; // not "None": Xlib #defines it
         Kind kind = Kind::Nothing;
         int cell = 0;
-        Profile profile; // Save: the profile to write and apply
+        Profile profile;   // Save: the profile to write and apply
+        Settings settings; // SaveSettings: the catalog to write to settings.json
     };
 
     struct Button
@@ -61,6 +71,8 @@ public:
 
     // The platform reports how a Save went.
     void onSaved(bool ok, const std::string &error);
+    // The platform reports how a SaveSettings went (settings.json written).
+    void onSettingsSaved(bool ok, const std::string &error);
     // Opened while the whole screen is scrambled: Admin View first asks
     // whether to open (it shows the layout and the apps); Esc or "Keep
     // scrambled" closes it again. The platform turns the scramble back on
@@ -78,6 +90,17 @@ public:
     void offerLayout(const LayoutModel &layout, std::string why);
 
     const Profile &profile() const noexcept { return working_; }
+    const Settings &settings() const noexcept { return settings_; }
+    // Edit sources: on, and the source in the editor ("" for a new one not yet
+    // saved; nothing chosen yet: editingSource() false).
+    bool editingSources() const noexcept { return src_.open; }
+    bool editingSource() const noexcept { return src_.open && src_.chosen; }
+    const std::string &sourceId() const noexcept { return src_.originalId; }
+    bool sourceDirty() const;
+    // The source editor's text fields, for drawing, tests and the status file.
+    enum class Field { Name, Address, Group };
+    Rect fieldRect(Field field) const;
+    Rect editorRect() const noexcept { return src_.open ? editor_ : Rect{}; }
     int selectedCell() const noexcept { return selected_; }
     bool dirty() const;
     const std::string &message() const noexcept { return message_; }
@@ -100,7 +123,38 @@ private:
         std::string why;     // what it snapped to: "1/2", "Cell 3 16:9"
     };
 
+    struct SourceDraft
+    {
+        std::string name, address, group;
+        SourceKind kind = SourceKind::Web;
+        bool operator==(const SourceDraft &) const = default;
+    };
+    struct SourceEditor
+    {
+        bool open = false;
+        bool chosen = false;      // a source is in the editor
+        std::string originalId;   // the catalog entry being edited; "" for a new one
+        std::string baseId;       // whose command the new command is made from ("": the catalog's first of its kind)
+        SourceDraft draft, original;
+        Field field = Field::Address;
+        std::size_t caret = 0;    // byte offset into the focused field, on a code-point boundary
+        std::string confirm;      // the button pressed once that throws away unsaved edits
+        bool confirmDelete = false;
+        Settings pending;         // handed to the platform, not yet confirmed saved
+        std::string pendingId;    // the source to show once it is saved ("": none)
+    };
+
     Action press(const Button &button);
+    Action pressSource(const Button &button);
+    Action handleSourceKey(const ui::InputEvent &event);
+    void openSource(const std::string &id); // into the editor; "" with chosen: a new one
+    void chooseNothing();
+    bool leaveDraft(const std::string &button); // false: asked to confirm first
+    std::string *focusedText();
+    void clickField(Field field, int x);
+    void renderSource(ui::DisplayList *out) const;
+    Rect rowRect(int row) const; // the editor's rows: name, type, address, group
+    Action saveCatalog(Settings next, std::string showAfter, const std::string &what);
     // The tab that holds the app of the selected cell, if it has one.
     void followApp();
     // Scroll the app list so the selected cell's app shows.
@@ -135,6 +189,9 @@ private:
     mutable ListArea list_; // where the app list was laid out last, for the wheel and its bar
     std::string gate_; // the question asked before Admin View opens; empty: open
     std::string message_;
+    SourceEditor src_;
+    Rect editor_;
+    bool restartPending_ = false; // saved sources change what running cells run: Save restarts them
 };
 
 } // namespace ww

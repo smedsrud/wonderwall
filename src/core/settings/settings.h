@@ -6,12 +6,16 @@
 // {
 //   "version": 1,
 //   "allowCustomCommands": false,
+//   "allowCatalogEdit": true,
 //   "apps": [ { "id": "browser", "name": "Browser",
 //               "command": ["firefox", "--kiosk", "--profile", "/var/lib/ww/ff1"] } ]
 // }
 //
 // Profiles refer to catalog apps by id ({"cell": 1, "app": "browser"}). With
 // allowCustomCommands false, a profile may not carry its own "command".
+// allowCatalogEdit (default true) lets Admin View edit the catalog itself
+// ("Edit sources": name, address and group; WonderWall makes the ID and the
+// command); set it to false to keep the catalog a file-only allowlist.
 
 #include "core/profile/profile.h"
 #include "core/storage/profile_store.h"
@@ -33,6 +37,7 @@ struct CatalogApp
 struct Settings
 {
     bool allowCustomCommands = true;
+    bool allowCatalogEdit = true;
     std::vector<CatalogApp> apps;
 
     const CatalogApp *find(const std::string &id) const noexcept;
@@ -52,9 +57,41 @@ struct LoadedSettings
 };
 
 // Missing file: empty catalog, custom commands allowed (development).
-// Broken file: empty catalog and custom commands NOT allowed, so nothing
-// unapproved can start because of a bad edit.
+// Broken file: empty catalog, custom commands and catalog editing NOT
+// allowed, so nothing unapproved can start because of a bad edit, and Admin
+// View cannot overwrite the broken file.
 LoadedSettings loadSettings(FileSystem &fs, const std::string &path);
+
+// Validates, then writes `path` atomically.
+bool saveSettings(FileSystem &fs, const std::string &path, const Settings &settings,
+                  std::string *error = nullptr);
+
+// A command as one line of text, for showing it: arguments separated by
+// spaces; one with a space or a double quote, or an empty one, in double
+// quotes, a double quote inside written twice.
+std::string formatCommand(const std::vector<std::string> &command);
+
+// What Admin View lets an operator edit of a catalog source: its name, its
+// group and its address (a page, a feed, a program). The ID and the command
+// are WonderWall's: the command is built from the address.
+enum class SourceKind { Web, Feed, Program, Clock };
+const char *sourceKindName(SourceKind kind) noexcept; // "Web page", "News feed", "Program", "Clock"
+SourceKind sourceKind(const std::vector<std::string> &command);
+// The page (--app=URL), the feed URLs (separated by spaces), the program
+// (past wrappers such as env and dbus-run-session), or empty for the clock.
+std::string sourceAddress(const std::vector<std::string> &command);
+// A new, unused catalog ID made from a name: "NRK Sport" -> "nrk-sport".
+std::string newSourceId(const std::string &name, const Settings &settings);
+// The command of source `id` with `address`, made from `base` (the command
+// of source `baseId`): everything but the address is kept; a web page made
+// from another source gets its own browser profile directory (baseId in the
+// --user-data-dir= folder name becomes id). Without a base, a new source is
+// made like the catalog's first source of its kind (a web page: its browser
+// and flags), or from the address alone. Refuses an address that does not
+// fit the kind (a page and a feed need http:// or https://).
+bool sourceCommand(const Settings &settings, SourceKind kind, const std::string &id, const std::string &address,
+                   const std::vector<std::string> *base, const std::string &baseId, std::vector<std::string> *out,
+                   std::string *error = nullptr);
 
 // Fills in the command of every app that refers to the catalog and enforces
 // allowCustomCommands. Cells that cannot be resolved get AppSpec::problem

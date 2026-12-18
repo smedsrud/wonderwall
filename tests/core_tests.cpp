@@ -722,6 +722,93 @@ void testSettingsAndCatalog()
     require(broken.found && !broken.problem.empty() && !broken.settings.allowCustomCommands &&
                 broken.settings.apps.empty(),
             "broken settings fail closed");
+    require(!broken.settings.allowCatalogEdit, "broken settings: Admin View may not overwrite them");
+    require(missing.settings.allowCatalogEdit, "catalog editing is allowed by default");
+
+    // allowCatalogEdit: default true (not written), false round-trips.
+    Settings locked;
+    require(Settings::fromJson(R"({"version":1,"allowCatalogEdit":false,"apps":[]})", &locked, &error) &&
+                !locked.allowCatalogEdit && locked.toJson().find("allowCatalogEdit") != std::string::npos,
+            "allowCatalogEdit false parses and is written");
+    require(settings.toJson().find("allowCatalogEdit") == std::string::npos, "the default is not written");
+    rejectSettings(R"({"version":1,"allowCatalogEdit":"yes"})", "allowCatalogEdit must be a boolean");
+
+    // saveSettings validates and writes what loadSettings reads back.
+    require(saveSettings(fs, "/saved.json", settings, &error), "settings save");
+    LoadedSettings back = loadSettings(fs, "/saved.json");
+    require(back.problem.empty() && back.settings.toJson() == settings.toJson(), "saved settings load again");
+    Settings bad = settings;
+    bad.apps.push_back(bad.apps.front());
+    require(!saveSettings(fs, "/bad.json", bad, &error) && !fs.files.count("/bad.json"),
+            "invalid settings are not written");
+}
+
+void testSourceCommands()
+{
+    using V = std::vector<std::string>;
+    const V web{"chromium", "--user-data-dir=/tmp/wonderwall-web-1", "--no-first-run", "--app=https://www.nrk.no"};
+    const V term{"env", "GDK_BACKEND=x11", "dbus-run-session", "--", "gnome-terminal", "--wait"};
+    const V console{"conhost.exe", "cmd.exe", "/k", "echo WonderWall"};
+    const V rss{"wonderwall:rss", "https://a.example/rss", "https://b.example/rss"};
+    require(sourceKind(web) == SourceKind::Web && sourceAddress(web) == "https://www.nrk.no", "a web page and its address");
+    require(sourceKind(term) == SourceKind::Program && sourceAddress(term) == "gnome-terminal",
+            "a program's address is past env and dbus-run-session");
+    require(sourceAddress(console) == "cmd.exe", "and past conhost.exe");
+    require(sourceKind(rss) == SourceKind::Feed && sourceAddress(rss) == "https://a.example/rss https://b.example/rss",
+            "a feed's addresses");
+    require(sourceKind({"wonderwall:clock"}) == SourceKind::Clock && sourceAddress({"wonderwall:clock"}).empty(),
+            "the clock has no address");
+
+    Settings settings;
+    settings.apps = {{"web-1", "NRK", web, ""}, {"terminal", "Terminal", term, ""}};
+    require(newSourceId("NRK Sport", settings) == "nrk-sport" && newSourceId("Vær & Østlandet!", settings) == "vaer-ostlandet" &&
+                newSourceId("Web 1", settings) == "web-1-2" && newSourceId("", settings) == "source" &&
+                newSourceId("!!!", settings) == "source" && isValidAppId(newSourceId(std::string(200, 'x'), settings)),
+            "new IDs come from the name, valid and unused");
+
+    V out;
+    std::string error;
+    require(sourceCommand(settings, SourceKind::Web, "web-1", " https://www.yr.no ", &web, "web-1", &out, &error) &&
+                out == V{"chromium", "--user-data-dir=/tmp/wonderwall-web-1", "--no-first-run", "--app=https://www.yr.no"},
+            "editing a page changes only its address");
+    require(sourceCommand(settings, SourceKind::Web, "yr", "https://www.yr.no", nullptr, "", &out, &error) &&
+                out == V{"chromium", "--user-data-dir=/tmp/wonderwall-yr", "--no-first-run", "--app=https://www.yr.no"},
+            "a new page gets the catalog's browser and its own profile directory");
+    const V mac{"/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-nrk1", "--app=https://tv.nrk.no",
+                "--wonderwall-video-fullscreen"};
+    Settings tv;
+    tv.apps = {{"nrk1", "NRK1", mac, "TV"}};
+    require(sourceCommand(tv, SourceKind::Web, "vg", "https://www.vg.no", nullptr, "", &out, &error) &&
+                out == V{"/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-vg", "--app=https://www.vg.no"},
+            "what the template page needed for itself is left out");
+    require(sourceCommand(tv, SourceKind::Web, "nrk2", "https://tv.nrk.no/2", &mac, "nrk1", &out, &error) &&
+                out.back() == "--wonderwall-video-fullscreen" && out[1] == "--user-data-dir=/tmp/wonderwall-nrk2",
+            "a copy runs like the original, with its own profile directory");
+    const V win{"chrome.exe", "--user-data-dir=C:\\ProgramData\\WonderWall\\chrome-web-1", "--app=https://www.nrk.no"};
+    require(sourceCommand(settings, SourceKind::Web, "nrk-tv", "https://tv.nrk.no", &win, "web-1", &out, &error) &&
+                out[1] == "--user-data-dir=C:\\ProgramData\\WonderWall\\chrome-nrk-tv",
+            "Windows profile folders are renamed the same way");
+    require(sourceCommand(settings, SourceKind::Program, "terminal", "xterm", &term, "terminal", &out, &error) &&
+                out == V{"env", "GDK_BACKEND=x11", "dbus-run-session", "--", "xterm", "--wait"},
+            "editing a program keeps its wrappers and arguments");
+    require(sourceCommand(settings, SourceKind::Program, "calc", "C:\\Program Files\\Calc\\calc.exe", nullptr, "", &out, &error) &&
+                out == V{"C:\\Program Files\\Calc\\calc.exe"},
+            "a new program is its path, spaces and all");
+    require(sourceCommand(settings, SourceKind::Feed, "news", "https://a.example/rss  file:///tmp/x.xml", nullptr, "", &out, &error) &&
+                out == V{"wonderwall:rss", "https://a.example/rss", "file:///tmp/x.xml"},
+            "feeds: one or more addresses");
+    require(sourceCommand(settings, SourceKind::Clock, "clock", "", nullptr, "", &out, &error) && out == V{"wonderwall:clock"},
+            "the clock");
+    require(!sourceCommand(settings, SourceKind::Web, "x", "www.vg.no", nullptr, "", &out, &error) &&
+                error.find("https://") != std::string::npos,
+            "a page needs https:// or http://");
+    require(!sourceCommand(settings, SourceKind::Feed, "x", "ftp://x", nullptr, "", &out, &error), "a feed needs a web address");
+    require(!sourceCommand(settings, SourceKind::Program, "x", "  ", nullptr, "", &out, &error), "a program needs a path");
+    require(!sourceCommand(Settings(), SourceKind::Web, "x", "https://vg.no", nullptr, "", &out, &error) &&
+                error.find("settings.json") != std::string::npos,
+            "without a web page in the catalog there is no browser to use");
+    require(formatCommand({"C:\\Program Files\\x.exe", "", "a"}) == "\"C:\\Program Files\\x.exe\" \"\" a",
+            "commands are shown with quotes where needed");
 }
 
 void testAudioFocus()
@@ -822,6 +909,14 @@ AdminView::Action clickButton(AdminView &view, const std::string &id)
 }
 
 
+Rect rectOfButton(const AdminView &view, const std::string &id)
+{
+    for (const auto &b : view.buttons())
+        if (b.id == id)
+            return b.rect;
+    return {};
+}
+
 bool buttonEnabled(const AdminView &view, const std::string &id)
 {
     for (const auto &b : view.buttons())
@@ -834,6 +929,246 @@ void clickCell(AdminView &view, int id)
 {
     const Rect r = view.previewCellRect(id);
     click(view, r.x + r.width / 2, r.y + r.height / 2);
+}
+
+void typeText(AdminView &view, const std::string &text)
+{
+    ui::InputEvent event;
+    event.kind = ui::InputEvent::Kind::Text;
+    event.text = text;
+    view.handle(event);
+}
+
+void pressKey(AdminView &view, ui::Key key, int times = 1)
+{
+    while (times-- > 0)
+        view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, key});
+}
+
+void clickField(AdminView &view, AdminView::Field field)
+{
+    const Rect r = view.fieldRect(field);
+    require(r.width > 0, "the source editor shows the field");
+    click(view, r.x + r.width - 4, r.y + r.height / 2); // past the end: caret at the end
+}
+
+void scrollList(AdminView &view, int rows)
+{
+    Rect any;
+    for (const auto &b : view.buttons())
+        if (b.id.rfind("app:", 0) == 0 || b.id == "src-new")
+            any = b.rect;
+    ui::InputEvent wheel;
+    wheel.kind = ui::InputEvent::Kind::Scroll;
+    wheel.x = any.x + 4;
+    wheel.y = any.y + 4;
+    wheel.rows = rows;
+    view.handle(wheel);
+}
+
+void scrollListToTop(AdminView &view)
+{
+    scrollList(view, -100);
+}
+
+bool buttonShown(const AdminView &view, const std::string &id, bool *active = nullptr)
+{
+    for (const auto &b : view.buttons())
+        if (b.id == id) {
+            if (active)
+                *active = b.active;
+            return true;
+        }
+    return false;
+}
+
+void testSourceEditor()
+{
+    using Kind = AdminView::Action::Kind;
+    Settings settings;
+    settings.allowCustomCommands = false;
+    settings.apps.push_back({"web-1", "NRK", {"chromium", "--user-data-dir=/tmp/w-web-1", "--app=https://www.nrk.no"}, "Web"});
+    for (int i = 1; i <= 30; ++i) // more than the panel has room for
+        settings.apps.push_back({"tv-" + std::to_string(i), "TV " + std::to_string(i), {"wonderwall:clock"}, "TV"});
+    settings.apps.push_back({"clock", "Klokke", {"wonderwall:clock"}, ""});
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    std::string error;
+    require(edit::setApp(&profile, settings, 1, "web-1", &error), "cell 1 runs web-1");
+    const Rect screen{0, 0, 1920, 1080};
+
+    {
+        Settings locked = settings;
+        locked.allowCatalogEdit = false;
+        AdminView view(profile, locked, screen);
+        require(!buttonShown(view, "sources"), "no Edit sources button when settings forbid it");
+    }
+
+    AdminView view(profile, settings, screen);
+    require(buttonShown(view, "app:") && !buttonShown(view, "src-new"), "normally the list starts with (none)");
+    clickButton(view, "sources");
+    require(view.editingSources() && view.editingSource() && view.sourceId() == "web-1",
+            "Edit sources opens the selected cell's source");
+    require(buttonShown(view, "src-new") && !buttonShown(view, "app:") && !buttonEnabled(view, "start"),
+            "while editing, + New source takes the place of (none)");
+    require(buttonShown(view, "src-kind") && !buttonEnabled(view, "src-kind"), "an existing source's type is shown, not changed");
+    const Rect e = view.editorRect();
+    require(e.width > 0 && e.y < view.previewRect().y + view.previewRect().height && e.x + e.width < rectOfButton(view, "sources").x,
+            "the editor lies over the preview, left of the panel");
+
+    const int cellBefore = view.selectedCell();
+    pressKey(view, ui::Key::Right);
+    require(view.selectedCell() == cellBefore, "keys go to the editor while editing");
+
+    // The address of web-1 (it opens at the address) and its name.
+    pressKey(view, ui::Key::Backspace, 6); // "nrk.no"
+    typeText(view, "yr.no");
+    clickField(view, AdminView::Field::Name);
+    pressKey(view, ui::Key::Home);
+    typeText(view, "Vær: ");
+    pressKey(view, ui::Key::End);
+    pressKey(view, ui::Key::Backspace, 3);
+    typeText(view, "Yr");
+    require(view.sourceDirty() && buttonEnabled(view, "src-save"), "an edit marks the source unsaved");
+
+    clickButton(view, "app:clock");
+    require(view.sourceId() == "web-1" && view.message().find("Press again") != std::string::npos,
+            "choosing another source with unsaved edits asks first");
+    require(view.profile().appForCell(1)->appId == "web-1", "while editing, a click in the list does not change the cell");
+
+    auto action = clickButton(view, "src-save");
+    require(action.kind == Kind::SaveSettings, "Save source asks the platform to write settings.json");
+    const CatalogApp *web = action.settings.find("web-1");
+    require(web && web->name == "Vær: Yr" && web->group == "Web" &&
+                web->command == std::vector<std::string>{"chromium", "--user-data-dir=/tmp/w-web-1", "--app=https://www.yr.no"} &&
+                action.settings.apps.size() == settings.apps.size() && action.settings.apps.front().id == "web-1" &&
+                !action.settings.allowCustomCommands,
+            "only the name and the address change; the ID, browser and the other settings stay");
+    view.onSettingsSaved(true, "");
+    require(!view.sourceDirty() && view.settings().find("web-1")->name == "Vær: Yr" && view.sourceId() == "web-1",
+            "the saved source is in the catalog and stays in the editor");
+    require(buttonEnabled(view, "save") && view.profile().appForCell(1)->name == "Vær: Yr",
+            "a running cell's source changed: Save restarts it, and its name follows");
+
+    // Its group decides its tab.
+    clickField(view, AdminView::Field::Group);
+    pressKey(view, ui::Key::Backspace, 3);
+    typeText(view, "TV");
+    clickButton(view, "src-save");
+    view.onSettingsSaved(true, "");
+    bool tvOpen = false;
+    require(buttonShown(view, "tab:TV", &tvOpen) && tvOpen && buttonShown(view, "app:web-1") && !buttonShown(view, "tab:Web"),
+            "a new group moves the source to that tab, and the tab opens");
+
+    // A new web page, in the open tab: ID from the name, command from the catalog's browser.
+    clickButton(view, "src-new");
+    require(view.editingSource() && view.sourceId().empty() && buttonEnabled(view, "src-kind"),
+            "+ New source opens an empty source whose type can be chosen");
+    typeText(view, "TV 2 Nyheter");
+    pressKey(view, ui::Key::Tab); // Address
+    typeText(view, "https://www.tv2.no/nyheter");
+    action = clickButton(view, "src-save");
+    const CatalogApp *tv2 = action.settings.find("tv-2-nyheter");
+    require(action.kind == Kind::SaveSettings && tv2 && action.settings.apps[31].id == "tv-2-nyheter" && tv2->group == "TV" &&
+                tv2->command == std::vector<std::string>{"chromium", "--user-data-dir=/tmp/w-tv-2-nyheter",
+                                                         "--app=https://www.tv2.no/nyheter"},
+            "the new page is saved last in its group, with its own ID and browser profile");
+    view.onSettingsSaved(true, "");
+    require(view.sourceId() == "tv-2-nyheter" && buttonShown(view, "app:tv-2-nyheter"),
+            "the new source stays in the editor, and the list scrolls to it");
+
+    // Type: a new feed; a bad address is refused with the reason.
+    scrollListToTop(view); // + New source is the list's first row
+    clickButton(view, "src-new");
+    clickButton(view, "src-kind");
+    typeText(view, "Nyheter");
+    pressKey(view, ui::Key::Tab);
+    typeText(view, "www.nrk.no/toppsaker.rss");
+    action = clickButton(view, "src-save");
+    require(action.kind == Kind::Nothing && view.message().find("https://") != std::string::npos,
+            "an address without https:// is refused");
+    pressKey(view, ui::Key::Home);
+    typeText(view, "https://");
+    action = clickButton(view, "src-save");
+    require(action.kind == Kind::SaveSettings && action.settings.find("nyheter") &&
+                action.settings.find("nyheter")->command ==
+                    std::vector<std::string>{"wonderwall:rss", "https://www.nrk.no/toppsaker.rss"},
+            "a news feed is made from its address");
+    view.onSettingsSaved(true, "");
+
+    // A clock has nothing to set but its name.
+    scrollListToTop(view);
+    clickButton(view, "src-new");
+    clickButton(view, "src-kind");
+    clickButton(view, "src-kind");
+    clickButton(view, "src-kind");
+    typeText(view, "Klokke 2");
+    pressKey(view, ui::Key::Tab);
+    typeText(view, "TV"); // Tab skipped the address: this is the group
+    action = clickButton(view, "src-save");
+    require(action.kind == Kind::SaveSettings && action.settings.find("klokke-2") &&
+                action.settings.find("klokke-2")->command == std::vector<std::string>{"wonderwall:clock"} &&
+                action.settings.find("klokke-2")->group == "TVTV",
+            "a clock needs no address");
+    view.onSettingsSaved(true, "");
+
+    // A name is needed.
+    scrollListToTop(view);
+    clickButton(view, "src-new");
+    action = clickButton(view, "src-save");
+    require(action.kind == Kind::Nothing && view.message().find("name") != std::string::npos, "a new source needs a name");
+    clickButton(view, "src-delete");
+    require(!view.editingSource(), "Drop new throws a new source away");
+
+    // Delete: twice, and not when a cell uses it.
+    clickButton(view, "tab:TV");
+    scrollList(view, 100); // the end of the TV tab
+    clickButton(view, "app:nyheter");
+    clickButton(view, "src-delete");
+    require(view.message().find("Really") != std::string::npos, "Delete asks first");
+    action = clickButton(view, "src-delete");
+    require(action.kind == Kind::SaveSettings && !action.settings.find("nyheter"), "the second press deletes");
+    view.onSettingsSaved(true, "");
+    require(!view.editingSource() && view.editingSources(), "after a delete nothing is in the editor");
+    clickButton(view, "app:web-1");
+    clickButton(view, "src-delete");
+    action = clickButton(view, "src-delete");
+    require(action.kind == Kind::Nothing && view.message().find("cell 1 uses 'web-1'") != std::string::npos,
+            "a source a cell uses cannot be deleted");
+
+    // Copy as new: runs like the original, with its own browser profile.
+    clickButton(view, "src-copy");
+    require(view.sourceId().empty() && view.sourceDirty(), "a copy is a new, unsaved source");
+    action = clickButton(view, "src-save");
+    const CatalogApp *copy = action.settings.find("vaer-yr-copy");
+    require(action.kind == Kind::SaveSettings && copy && copy->name == "Vær: Yr (copy)" &&
+                copy->command[1] == "--user-data-dir=/tmp/w-vaer-yr-copy" && action.settings.find("web-1"),
+            "Copy as new keeps the original");
+    view.onSettingsSaved(true, "");
+
+    // A failed write keeps the edits.
+    clickField(view, AdminView::Field::Name);
+    typeText(view, "!");
+    clickButton(view, "src-save");
+    view.onSettingsSaved(false, "disk full");
+    require(view.sourceDirty() && view.message().find("disk full") != std::string::npos,
+            "a failed save keeps the edits and says why");
+
+    ui::DisplayList list;
+    view.render(&list);
+    bool drawn = false;
+    for (const auto &cmd : list.commands())
+        drawn = drawn || cmd.text.rfind("Runs: ", 0) == 0;
+    require(drawn, "the editor shows what the source runs");
+
+    // Esc: asks once about unsaved edits, then leaves edit mode.
+    pressKey(view, ui::Key::Escape);
+    require(view.editingSources(), "Esc with unsaved edits asks first");
+    pressKey(view, ui::Key::Escape);
+    require(!view.editingSources() && buttonShown(view, "app:"), "the second Esc leaves edit mode");
+    clickCell(view, 1);
+    pressKey(view, ui::Key::Right);
+    require(view.selectedCell() != 1, "after editing, arrows move the selection again");
 }
 
 void testFitting()
@@ -2155,10 +2490,12 @@ int main()
     testCommandParser();
     testProfileStore();
     testSettingsAndCatalog();
+    testSourceCommands();
     testBrowserLint();
     testBrowserAppUrl();
     testAudioFocus();
     testAdminView();
+    testSourceEditor();
     testFitting();
     testConfigCli();
     testPngDecoder();

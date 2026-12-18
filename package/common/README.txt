@@ -80,6 +80,23 @@ Keys
 Single cells can be scrambled all the time: Admin View, select the cell,
 "Scramble this cell" until it shows the look, Save.
 
+The sources (the app catalog in settings.json) can be edited in Admin View,
+one at a time: "Edit sources..." makes the app list (same tabs, same
+scrolling) choose a source to edit instead of the app for the cell. The
+source opens over the layout with what can be changed: its name, its
+address (the page's URL, the feed's URL, or the program) and its group (the
+tab it is listed under). "+ New source" makes a new one in the open tab and
+asks for its type too: web page, news feed, program or clock. WonderWall
+makes the ID (from the name) and the command: a new web page opens in the
+same browser as the other web pages, with its own browser profile. "Copy as
+new" makes a copy that runs like the original. Save source writes
+settings.json without restarting the wall; cells that already run a changed
+source restart when you press Save. A source that a cell uses cannot be
+deleted. Esc or "Done editing sources" goes back to choosing apps.
+To keep the catalog file-only, put "allowCatalogEdit": false in
+settings.json; a folder the screen user cannot write to (install.sh) has
+the same effect.
+
 
 From a terminal (also over SSH)
 -------------------------------
