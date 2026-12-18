@@ -2067,6 +2067,34 @@ ww::ui::FontMetrics testMeasure(int size)
     return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
 }
 
+void testClockTenths()
+{
+    using namespace ww::ui;
+    require(isClockCommand({"wonderwall:clock", "tenths"}) && clockShowsTenths({"wonderwall:clock", "tenths"}) &&
+                !clockShowsTenths({"wonderwall:clock"}) && !isClockCommand({"wonderwall:clock", "hundredths"}),
+            "clock: tenths are a choice");
+    require(utcClockTenths(1'800'000'003.27).tenth == 2 && utcClockTenths(1'800'000'003.27).second == 3 &&
+                utcClock(1'800'000'003).tenth == -1,
+            "clock: the tenth of the second");
+    const auto width = [](const ClockTime &local, const ClockTime &utc) {
+        DisplayList list;
+        renderClock(&list, Rect{0, 0, 1200, 500}, local, utc, 0, testMeasure(14));
+        int right = 0;
+        for (const auto &c : list.commands())
+            if (c.kind == DrawCommand::Kind::Fill && c.color.r == colors::text.r && c.color.g == colors::text.g)
+                right = std::max(right, c.rect.x + c.rect.width);
+        return right;
+    };
+    ClockTime a{2026, 12, 19, 10, 24, 5}, b = a;
+    b.tenth = 7;
+    require(width(b, b) > 0 && width(b, b) != width(a, a), "clock: tenths add a digit to both times");
+    Settings settings;
+    const std::vector<std::string> tenths{"wonderwall:clock", "tenths"};
+    std::vector<std::string> out;
+    require(sourceCommand(settings, SourceKind::Clock, "klokke", "", &tenths, "klokke", &out) && out == tenths,
+            "clock: an edited clock with tenths keeps them");
+}
+
 void testCountdown()
 {
     using namespace ww::ui;
@@ -2571,6 +2599,7 @@ int main()
     testLogFile();
     testClock();
     testCountdown();
+    testClockTenths();
     testFeedParsing();
     testTicker();
     std::printf("All %d WonderWall core checks passed.\n", checks);

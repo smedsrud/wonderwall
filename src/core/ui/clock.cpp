@@ -85,6 +85,27 @@ ClockTime utcClock(std::time_t when)
     return fromTm(t);
 }
 
+namespace {
+int tenthOf(double when)
+{
+    return std::clamp(static_cast<int>((when - std::floor(when)) * 10), 0, 9);
+}
+}
+
+ClockTime localClockTenths(double when)
+{
+    ClockTime t = localClock(static_cast<std::time_t>(std::floor(when)));
+    t.tenth = tenthOf(when);
+    return t;
+}
+
+ClockTime utcClockTenths(double when)
+{
+    ClockTime t = utcClock(static_cast<std::time_t>(std::floor(when)));
+    t.tenth = tenthOf(when);
+    return t;
+}
+
 int utcOffsetMinutes(std::time_t when)
 {
     const ClockTime l = localClock(when), u = utcClock(when);
@@ -182,8 +203,12 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
     namespace c = colors;
     out->fill(area, c::background);
     const std::string date = two(local.day) + "." + two(local.month) + "." + std::to_string(local.year); // 16.12.2026
-    const std::string localText = two(local.hour) + ":" + two(local.minute) + ":" + two(local.second);
-    const std::string zuluText = two(utc.hour) + ":" + two(utc.minute) + ":" + two(utc.second);
+    std::string localText = two(local.hour) + ":" + two(local.minute) + ":" + two(local.second);
+    std::string zuluText = two(utc.hour) + ":" + two(utc.minute) + ":" + two(utc.second);
+    if (local.tenth >= 0 && utc.tenth >= 0) { // tenths: a point and one digit more
+        localText += "." + std::to_string(local.tenth % 10);
+        zuluText += "." + std::to_string(utc.tenth % 10);
+    }
 
     // One block centred in the cell: the date on top, set apart, and under it
     // local time and Zulu time side by side, each under a quiet label. The
@@ -247,7 +272,13 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
 
 bool isClockCommand(const std::vector<std::string> &command)
 {
-    return command.size() == 1 && command[0] == "wonderwall:clock";
+    return !command.empty() && command[0] == "wonderwall:clock" &&
+           (command.size() == 1 || (command.size() == 2 && command[1] == "tenths"));
+}
+
+bool clockShowsTenths(const std::vector<std::string> &command)
+{
+    return isClockCommand(command) && command.size() == 2;
 }
 
 bool isCountdownCommand(const std::vector<std::string> &command)

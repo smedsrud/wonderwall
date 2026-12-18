@@ -98,6 +98,7 @@ struct Cell {
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
     bool clock = false;            // the built-in clock is shown (no process)
+    bool clockTenths = false;      // ... with tenths of a second
     bool countdown = false;        // the built-in countdown is shown (no process)
     double countdownTarget = 0;    // its target, seconds since 1970
     double countdownWindow = 0;    // seconds over which its digits turn red
@@ -785,6 +786,7 @@ public:
             return false;
         if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(command);
             cell->builtinStopped = false;
             wall.dirty = true;
             log("cell %d: showing the clock", cellId);
@@ -1941,7 +1943,8 @@ void drawWall()
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
         if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
+                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
         else if (cell && cell->countdown)
             ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
@@ -1994,6 +1997,19 @@ bool drawTickers()
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->clock && cell->clockTenths) { // the tenths run: a frame each time
+            any = true;
+            const double precise = ww::ui::epochSeconds();
+            const std::time_t whole = static_cast<std::time_t>(precise);
+            ww::ui::DisplayList list;
+            ww::ui::renderClock(&list, rects[i], ww::ui::localClockTenths(precise), ww::ui::utcClockTenths(precise),
+                                ww::ui::utcOffsetMinutes(whole), admin.metrics);
+            paintList(list, wall.buffer, wall.gc);
+            const ww::Rect &r = rects[i];
+            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                      static_cast<unsigned>(r.height), r.x, r.y);
+            continue;
+        }
         if (cell && cell->countdown) { // the hundredths run: a frame each time, until a little after zero
             const double remaining = cell->countdownTarget - ww::ui::epochSeconds();
             if (remaining < -0.5)

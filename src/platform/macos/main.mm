@@ -106,6 +106,7 @@ struct WallCell {
     NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
     std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    bool clockTenths = false;        // ... with tenths of a second ("wonderwall:clock", "tenths")
     bool countdown = false;          // the built-in countdown ("wonderwall:countdown", TARGET) is shown
     double countdownTarget = 0;      // its target, seconds since 1970
     double countdownWindow = 0;      // seconds over which its digits turn red
@@ -239,6 +240,7 @@ public:
         }
         if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(command);
             cell->builtinExited = false;
             cell->pid = 0;
             cell->placed = true;
@@ -1238,8 +1240,10 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             ww::ui::FontMetrics metrics;
             metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
             metrics.lineHeight = line;
-            ww::ui::renderClock(&list, r, ww::ui::localClock(now), ww::ui::utcClock(now), ww::ui::utcOffsetMinutes(now),
-                                metrics);
+            const double precise = ww::ui::epochSeconds();
+            ww::ui::renderClock(&list, r, wc->clockTenths ? ww::ui::localClockTenths(precise) : ww::ui::localClock(now),
+                                wc->clockTenths ? ww::ui::utcClockTenths(precise) : ww::ui::utcClock(now),
+                                ww::ui::utcOffsetMinutes(now), metrics);
             continue;
         }
         if (const WallCell *wc = findCell(id); wc && wc->countdown) {
@@ -2062,7 +2066,8 @@ void fitVideo(int cellId, double shape)
                         static_cast<int>(self.wallView.bounds.size.height)};
     const double now = wallSeconds();
     for (const auto &cell : cells) {
-        if (cell.countdown && cell.countdownTarget - ww::ui::epochSeconds() > -0.5) { // the hundredths run
+        if ((cell.clock && cell.clockTenths) ||
+            (cell.countdown && cell.countdownTarget - ww::ui::epochSeconds() > -0.5)) { // tenths or hundredths run
             const ww::Rect r = profile.layout.cellRect(cell.id, area);
             [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
             continue;
@@ -2630,9 +2635,10 @@ void fitVideo(int cellId, double shape)
     // The clock: drawn by the wall in its cell, no process.
     {
         std::string error;
-        const bool started = backend.start(2, {"wonderwall:clock"}, &error);
+        const bool started = backend.start(2, {"wonderwall:clock", "tenths"}, &error);
         WallCell *cell = findCell(2);
-        check(started && cell && cell->clock && cell->pid == 0, "the clock starts without a process");
+        check(started && cell && cell->clock && cell->clockTenths && cell->pid == 0,
+              "the clock (with tenths) starts without a process");
         NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
         [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
         if (const char *clockOut = std::getenv("WW_SELFTEST_CLOCK_PNG"))

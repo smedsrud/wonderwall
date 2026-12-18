@@ -89,6 +89,7 @@ struct Cell {
     int regionSets = 0;          // how often the region had to be set (diagnostics)
     ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
     bool clock = false;        // the built-in clock is shown (no process)
+    bool clockTenths = false;    // ... with tenths of a second
     bool countdown = false;      // the built-in countdown is shown (no process)
     double countdownTarget = 0;  // its target, seconds since 1970
     double countdownWindow = 0;  // seconds over which its digits turn red
@@ -1015,6 +1016,9 @@ public:
             return false;
         if (ww::ui::isClockCommand(argv)) { // drawn on the wall, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(argv);
+            if (cell->clockTenths)
+                SetTimer(controlWindow, kTimerFrame, 33, nullptr); // the tenths run
             cell->builtinStopped = false;
             if (wall.window)
                 InvalidateRect(wall.window, nullptr, FALSE);
@@ -1307,8 +1311,8 @@ void animateTickers()
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
-        if (cell && cell->countdown) { // the hundredths run, until a little after zero
-            if (cell->countdownTarget - ww::ui::epochSeconds() < -0.5)
+        if (cell && ((cell->clock && cell->clockTenths) || cell->countdown)) { // tenths or hundredths run
+            if (cell->countdown && cell->countdownTarget - ww::ui::epochSeconds() < -0.5)
                 continue;
             any = true;
             const ww::Rect &r = rects[i];
@@ -2013,7 +2017,8 @@ void paintWall(HDC target)
     for (size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
         if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
+                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
         else if (cell && cell->countdown)
             ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),

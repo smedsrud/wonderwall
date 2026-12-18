@@ -370,8 +370,8 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
                 break;
             }
     switch (kind) {
-    case SourceKind::Clock:
-        *out = {"wonderwall:clock"};
+    case SourceKind::Clock: // a clock with tenths stays one
+        *out = base ? *base : std::vector<std::string>{"wonderwall:clock"};
         return true;
     case SourceKind::Countdown: {
         std::time_t target = 0;

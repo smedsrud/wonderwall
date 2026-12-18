@@ -18,10 +18,14 @@ struct ClockTime
 {
     int year = 1970, month = 1, day = 1;
     int hour = 0, minute = 0, second = 0;
+    int tenth = -1; // 0 .. 9: the clock shows tenths of a second; -1: it does not
 };
 
 ClockTime localClock(std::time_t when);
 ClockTime utcClock(std::time_t when);
+// The same, to the tenth of a second (`when`: seconds since 1970).
+ClockTime localClockTenths(double when);
+ClockTime utcClockTenths(double when);
 // Local time minus UTC, in minutes (e.g. 60 for CET, 120 for CEST).
 int utcOffsetMinutes(std::time_t when);
 // "UTC+01:00", "UTC-03:30", "UTC".
@@ -41,8 +45,10 @@ int segmentsWidth(int height, const std::string &text);
 void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, const ClockTime &utc,
                  int offsetMinutes, const FontMetrics &metrics = FontMetrics());
 
-// True for the built-in clock's catalog command.
+// True for the built-in clock's catalog command: ["wonderwall:clock"], or
+// ["wonderwall:clock", "tenths"] for a clock that shows tenths of a second.
 bool isClockCommand(const std::vector<std::string> &command);
+bool clockShowsTenths(const std::vector<std::string> &command);
 
 // The built-in countdown (catalog command ["wonderwall:countdown", TARGET]):
 // hours, minutes, seconds and hundredths to TARGET, local time, as

@@ -14,6 +14,7 @@
     {"id": "console", "name": "Kommandolinje (cmd)", "command": ["conhost.exe", "cmd.exe", "/k", "echo WonderWall"]},
     {"id": "charmap", "name": "Tegnkart", "command": ["charmap.exe"]},
     {"id": "clock", "name": "Klokke", "command": ["wonderwall:clock"]},
+    {"id": "clock-tenths", "name": "Klokke med tideler", "command": ["wonderwall:clock", "tenths"]},
     {"id": "countdown-christmas", "name": "Nedtelling til jul", "command": ["wonderwall:countdown", "2026-12-24 17:00"]},
     {"id": "news", "name": "Nyheter (NRK)", "command": ["wonderwall:rss", "https://www.nrk.no/toppsaker.rss"]},
     {"id": "cert-eu", "name": "CERT-EU security advisories",
