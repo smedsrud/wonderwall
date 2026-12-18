@@ -2047,6 +2047,7 @@ int main(int argc, char **argv)
         logoWatch.reset(fs);
     }
 
+    log("WonderWall %s", ww::version().c_str()); // first, so it is there even if it cannot start
     dpy = XOpenDisplay(nullptr);
     if (!dpy) {
         log("cannot open display");
@@ -2119,7 +2120,6 @@ int main(int argc, char **argv)
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     updateCellMasks(); // cells scrambled in the profile are covered from the start
-    log("WonderWall %s", ww::version().c_str());
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
 
     if (profileSource != ww::ProfileSource::Profile)
