@@ -49,6 +49,8 @@ foreach ($n in 'one', 'two') { Set-Content -Path (Join-Path $work "pad-$n.txt") 
 $settings = [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
     [ordered]@{ id = 'pad1'; name = 'Notepad one'; command = @('notepad.exe', "$work\pad-one.txt") },
     [ordered]@{ id = 'pad2'; name = 'Notepad two'; command = @('notepad.exe', "$work\pad-two.txt") }) }
+# More apps than the panel has room for: the list must scroll.
+$settings.apps += 1..40 | ForEach-Object { [ordered]@{ id = "filler-$_"; name = "Filler $_"; command = @('notepad.exe') } }
 [IO.File]::WriteAllText((Join-Path $work 'settings.json'), ($settings | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 $layout = [ordered]@{ version = 1; rowWeights = @(1, 1); columnWeights = @(1, 1)
     cells = @(
@@ -68,6 +70,17 @@ try {
     if (Wait-For 'admin open' { Has '^admin open' }) { Pass 'F10 opens Admin View' } else { Fail 'F10 opens Admin View' }
     Start-Sleep -Milliseconds 500
     if ((Probe top) -eq 'WonderWall Admin View') { Pass 'Admin View is on top of the applications' } else { Fail "Admin View is on top (top: $(Probe top))" }
+
+    Write-Host '--- the mouse wheel scrolls a long app list'
+    $listAt = Centre button 'app:pad1'
+    function Wheel([int] $notches) { Probe wheel $listAt[0] $listAt[1] $notches | Out-Null; Start-Sleep -Milliseconds 400 }
+    if ((Has '^button app:pad1 ') -and -not (Has '^button app:filler-40 ')) { Pass 'a long app list shows its top' } else { Fail 'a long app list shows its top' }
+    Wheel 3
+    if (-not (Has '^button app: ') -and -not (Has '^button app:pad1 ') -and (Has '^button app:filler-1 ')) { Pass 'the wheel scrolls the list down' } else { Fail "the wheel scrolls the list down ($(((Lines) -match '^button app:').Count) app rows)" }
+    Wheel 60
+    if (Has '^button app:filler-40 ') { Pass 'the last app can be scrolled to' } else { Fail 'the last app can be scrolled to' }
+    Wheel -60
+    if (Has '^button app: ') { Pass 'the wheel scrolls back to the top' } else { Fail 'the wheel scrolls back to the top' }
 
     Write-Host '--- choose an app for cell 2 and save'
     Click cellrect 2

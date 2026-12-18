@@ -1195,6 +1195,93 @@ void testAdminView()
         require(apart, "tabs and buttons do not overlap");
     }
 
+    // A tab with more apps than the panel has room for scrolls.
+    {
+        Settings many;
+        for (int i = 0; i < 30; ++i)
+            many.apps.push_back({"tv-" + std::to_string(i), "Channel " + std::to_string(i), {"x"}, "TV"});
+        many.apps.push_back({"web", "Page", {"y"}, "Web"});
+        const auto ids = [](const AdminView &v) {
+            std::set<std::string> out;
+            for (const auto &b : v.buttons())
+                out.insert(b.id);
+            return out;
+        };
+        const auto rectOf = [](const AdminView &v, const std::string &id) {
+            for (const auto &b : v.buttons())
+                if (b.id == id)
+                    return b.rect;
+            return Rect{};
+        };
+        for (const Rect size : {Rect{0, 0, 1280, 800}, Rect{0, 0, 1920, 1080}, Rect{0, 0, 1440, 900}}) {
+            AdminView v(profile, many, size);
+            const auto first = ids(v);
+            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("start") &&
+                        first.count("quit"),
+                    "a long list shows its top rows; Start, Stop and Quit stay");
+            const Rect row = rectOf(v, "app:tv-0");
+            const auto wheel = [&](int x, int y, int rows) {
+                ui::InputEvent e;
+                e.kind = ui::InputEvent::Kind::Scroll;
+                e.x = x;
+                e.y = y;
+                e.rows = rows;
+                v.handle(e);
+            };
+            wheel(row.x + 5, row.y + 5, 3);
+            require(!ids(v).count("app:") && ids(v).count("app:tv-3") && rectOf(v, "app:tv-3").y == row.y,
+                    "the wheel over the list scrolls it a row at a time");
+            wheel(row.x + 5, row.y + 5, 1000);
+            require(ids(v).count("app:tv-29") && !ids(v).count("app:tv-0"), "it stops at the end");
+            wheel(row.x + 5, row.y + 5, -1000);
+            require(ids(v).count("app:") && ids(v).count("app:tv-0"), "and at the top");
+            const Rect cell = v.previewCellRect(1);
+            wheel(cell.x + 5, cell.y + 5, 3);
+            require(ids(v).count("app:"), "the wheel elsewhere does not scroll the list");
+            const auto all = v.buttons();
+            bool apart = true;
+            for (const auto &a : all)
+                for (const auto &b : all)
+                    apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
+                                      a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
+            require(apart, "the scrolled list never covers Start, Stop or Quit");
+            ui::DisplayList drawn;
+            v.render(&drawn);
+            bool bar = false;
+            for (const auto &cmd : drawn.commands())
+                bar = bar || (cmd.kind == ui::DrawCommand::Kind::Fill && cmd.color == ui::colors::divider &&
+                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + (rectOf(v, "start").width * 2 + 8));
+            require(bar, "a bar beside the list shows where it is");
+        }
+        AdminView v(profile, many, {0, 0, 1280, 800});
+        clickCell(v, 2);
+        clickButton(v, "app:tv-0");
+        for (int i = 0; i < 30 && !v.profile().appForCell(2)->appId.ends_with("25"); ++i) {
+            ui::InputEvent e;
+            e.kind = ui::InputEvent::Kind::Scroll;
+            const Rect r = v.buttons().back().rect; // any; scroll over the list instead
+            (void)r;
+            for (const auto &b : v.buttons())
+                if (b.id.rfind("app:tv-", 0) == 0) {
+                    e.x = b.rect.x + 2;
+                    e.y = b.rect.y + 2;
+                }
+            e.rows = 1;
+            v.handle(e);
+            for (const auto &b : v.buttons())
+                if (b.id == "app:tv-25")
+                    click(v, b.rect.x + 2, b.rect.y + 2);
+        }
+        require(v.profile().appForCell(2)->appId == "tv-25", "an app further down can be scrolled to and chosen");
+        clickCell(v, 1);
+        clickCell(v, 2);
+        require(ids(v).count("app:tv-25"), "selecting a cell scrolls its app into view");
+        clickButton(v, "tab:Web");
+        clickButton(v, "tab:TV");
+        require(ids(v).count("app:"), "a tab opens at its top");
+    }
+
+
 }
 
 #include "png_samples.inc"

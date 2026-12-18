@@ -1622,6 +1622,22 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             ReleaseCapture();
         sendToAdmin(input);
         return 0;
+    case WM_MOUSEWHEEL: { // the wheel scrolls the app list, a row a notch (120)
+        static int pending = 0;
+        pending += GET_WHEEL_DELTA_WPARAM(wparam);
+        const int rows = -pending / WHEEL_DELTA; // away from the user shows what is further up
+        if (rows == 0)
+            return 0; // a fine wheel: wait for a whole notch
+        pending += rows * WHEEL_DELTA;
+        POINT p{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))}; // screen coordinates
+        ScreenToClient(hwnd, &p);
+        input.kind = ww::ui::InputEvent::Kind::Scroll;
+        input.x = p.x;
+        input.y = p.y;
+        input.rows = rows;
+        sendToAdmin(input);
+        return 0;
+    }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         input.kind = ww::ui::InputEvent::Kind::KeyDown;

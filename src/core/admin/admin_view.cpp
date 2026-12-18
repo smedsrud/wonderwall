@@ -140,11 +140,6 @@ std::vector<AdminView::Button> AdminView::buttons() const
 
     y += metrics_.lineHeight + kGap; // "Application" heading
     const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
-    const auto appButton = [&](std::string id, std::string label, bool active) {
-        Button b{std::move(id), std::move(label), {x, y, fullW, h}, have, active};
-        list.push_back(std::move(b));
-        y += h + 4;
-    };
     // One tab per catalog group (none when there is only one), in rows that
     // wrap; the list below shows the apps of the chosen tab.
     const auto groups = settings_.groups();
@@ -162,23 +157,40 @@ std::vector<AdminView::Button> AdminView::buttons() const
         }
         y += h + kGap;
     }
-    appButton("app:", "(none)", have && !current);
+    // The apps of the open tab, in the space between the tabs and Start /
+    // Stop. When they do not all fit, the list scrolls a row at a time
+    // (mouse wheel or trackpad over it) and a bar at its right shows where.
+    struct Entry
+    {
+        std::string id, label;
+        bool active;
+    };
+    std::vector<Entry> entries{{"app:", "(none)", have && !current}};
     for (const auto &app : settings_.apps)
         if (groups.size() <= 1 || app.group == tab_)
-            appButton("app:" + app.id, app.name.empty() ? app.id : app.name,
-                      current && current->appId == app.id);
+            entries.push_back({"app:" + app.id, app.name.empty() ? app.id : app.name, current && current->appId == app.id});
     if (current && current->appId.empty())
-        appButton("app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
-                  true);
-    y += kGap;
+        entries.push_back({"app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
+                           true});
+    const int bottom = panel_.y + panel_.height - kMargin - h;
+    const int quitY = bottom - h - metrics_.lineHeight - 12;
+    const int rowH = h + 4;
+    const int total = static_cast<int>(entries.size());
+    const int visible = std::clamp((quitY - kGap - h - kGap - y + 4) / rowH, 1, std::max(1, total));
+    const int first = std::clamp(appScroll_, 0, std::max(0, total - visible));
+    const int listW = total > visible ? fullW - 10 : fullW;
+    list_ = {{x, y, fullW, visible * rowH - 4}, first, visible, total};
+    for (int i = first; i < first + visible && i < total; ++i)
+        list.push_back({entries[i].id, entries[i].label, {x, y + (i - first) * rowH, listW, h}, have, entries[i].active});
+    y = std::max(quitY - kGap - h, y + visible * rowH - 4 + kGap);
     pair({"start", "Start", {}, have && current != nullptr},
          {"stop", "Stop", {}, have && current != nullptr});
 
     // Save / Discard / Close sit at the bottom of the panel; Quit above them,
     // with the version line in between.
-    const int bottom = panel_.y + panel_.height - kMargin - h;
     list.push_back({"quit", confirmQuit_ ? "Really quit WonderWall?" : "Quit WonderWall",
-                    {x, bottom - h - metrics_.lineHeight - 12, fullW, h}, true, confirmQuit_});
+                    {x, quitY, fullW, h}, true, confirmQuit_});
+
     const int thirdW = (fullW - 2 * kGap) / 3;
     list.push_back({"save", "Save", {x, bottom, thirdW, h}, dirty(), dirty()});
     list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
@@ -198,14 +210,44 @@ void AdminView::select(int cellId)
 void AdminView::followApp()
 {
     const auto groups = settings_.groups();
-    if (const AppSpec *app = working_.appForCell(selected_))
-        if (const CatalogApp *entry = app->appId.empty() ? nullptr : settings_.find(app->appId)) {
-            tab_ = entry->group;
-            return;
-        }
-    if (std::find(groups.begin(), groups.end(), tab_) == groups.end())
+    const AppSpec *app = working_.appForCell(selected_);
+    const CatalogApp *entry = app && !app->appId.empty() ? settings_.find(app->appId) : nullptr;
+    if (entry)
+        tab_ = entry->group;
+    else if (std::find(groups.begin(), groups.end(), tab_) == groups.end())
         tab_ = groups.empty() ? std::string() : groups.front();
+    showCurrentApp();
 }
+
+void AdminView::showCurrentApp()
+{
+    appScroll_ = 0;
+    const std::string id = [&] {
+        const AppSpec *app = working_.appForCell(selected_);
+        return app ? (app->appId.empty() ? std::string("app-custom") : "app:" + app->appId) : std::string("app:");
+    }();
+    for (int pass = 0; pass < 2; ++pass) { // lay out, then scroll to the row of the cell's app
+        bool shown = false;
+        for (const auto &button : buttons())
+            shown = shown || button.id == id;
+        if (shown)
+            return;
+        int row = 0, found = -1; // its row: "(none)" first, then the tab's apps in catalog order
+        const auto groups = settings_.groups();
+        for (const auto &app : settings_.apps)
+            if (groups.size() <= 1 || app.group == tab_) {
+                ++row;
+                if ("app:" + app.id == id)
+                    found = row;
+            }
+        if (id == "app-custom")
+            found = row + 1; // last
+        if (found < 0)
+            return; // not in this tab: its top
+        appScroll_ = std::max(0, found - list_.visible + 1);
+    }
+}
+
 
 
 void AdminView::moveSelection(int dx, int dy)
@@ -383,6 +425,7 @@ AdminView::Action AdminView::press(const Button &button)
         }
     } else if (button.id.rfind("tab:", 0) == 0) {
         tab_ = button.id.substr(4);
+        appScroll_ = 0;
     } else if (button.id.rfind("app:", 0) == 0) {
         const std::string appId = button.id.substr(4);
         if (edit::setApp(&working_, settings_, sel, appId, &error))
@@ -454,6 +497,11 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
             select(id);
         return {};
     }
+    case Kind::Scroll:
+        buttons(); // where the app list is now
+        if (contains(list_.area, event.x, event.y))
+            appScroll_ = std::clamp(list_.first + event.rows, 0, std::max(0, list_.total - list_.visible));
+        return {};
     case Kind::MouseMove:
         if (drag_.active)
             dragTo(event.x, event.y);
@@ -594,7 +642,18 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
                   fit(button.label, button.rect.width - 16, m));
     }
 
+    // The app list's scroll bar, when it does not all fit.
+    if (list_.total > list_.visible) {
+        const Rect &a = list_.area;
+        const Rect track{a.x + a.width - 6, a.y, 6, a.height};
+        out->fill(track, c::buttonDisabled);
+        const int thumbH = std::max(16, a.height * list_.visible / list_.total);
+        const int thumbY = a.y + (a.height - thumbH) * list_.first / std::max(1, list_.total - list_.visible);
+        out->fill({track.x, thumbY, track.width, thumbH}, c::divider);
+    }
+
     // Message bar.
+
     out->fill(bar_, c::panel);
     const int bx = bar_.x + kMargin, bw = bar_.width - 2 * kMargin;
     out->text(bx, bar_.y + kGap, c::text, fit(message_, bw, m));

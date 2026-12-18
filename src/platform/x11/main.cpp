@@ -2073,6 +2073,15 @@ bool handleAdminEvent(const XEvent &event)
     case ButtonRelease:
         if (event.xbutton.window != admin.window)
             return false;
+        if (event.xbutton.button == Button4 || event.xbutton.button == Button5) { // the wheel: a row a notch
+            if (event.type != ButtonPress)
+                return true;
+            input.kind = ww::ui::InputEvent::Kind::Scroll;
+            input.x = event.xbutton.x;
+            input.y = event.xbutton.y;
+            input.rows = event.xbutton.button == Button4 ? -1 : 1;
+            break;
+        }
         if (event.xbutton.button != Button1)
             return true;
         input.kind = event.type == ButtonPress ? ww::ui::InputEvent::Kind::MouseDown

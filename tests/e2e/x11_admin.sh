@@ -69,7 +69,8 @@ wait_for Xvfb 10 xwininfo -root
 cat > "$WORK/settings.json" <<JSON
 {"version": 1, "allowCustomCommands": false, "apps": [
   {"id": "term1", "name": "Terminal one", "command": ["xterm", "-T", "termOne", "-e", "sleep", "600"]},
-  {"id": "term2", "name": "Terminal two", "command": ["xterm", "-T", "termTwo", "-e", "sleep", "600"]}]}
+  {"id": "term2", "name": "Terminal two", "command": ["xterm", "-T", "termTwo", "-e", "sleep", "600"]}$(
+  for i in $(seq 1 25); do printf ',\n  {"id": "filler-%d", "name": "Filler %d", "command": ["true"]}' "$i" "$i"; done)]}
 JSON
 cat > "$WORK/profile.json" <<JSON
 {"version": 1, "restart": true,
@@ -79,7 +80,6 @@ cat > "$WORK/profile.json" <<JSON
              {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
  "apps": [{"cell": 1, "app": "term1"}]}
 JSON
-
 start_ww "$WORK/profile.json"
 wait_for "termOne" 15 is_viewable termOne
 
@@ -89,6 +89,24 @@ wait_for "admin open" 10 status_has '^admin open' && pass "F10 opens Admin View"
 sleep 0.5
 shot 01-admin-opened
 is_viewable "WonderWall Admin View" && pass "Admin View is on screen" || fail "Admin View is on screen"
+
+echo "--- the mouse wheel scrolls a long app list"
+LIST_AT=$(centre button app:term1) # a point on the app list
+wheel() { # notches (> 0: down) over the app list
+    local button=5 n=$1
+    (( n < 0 )) && { button=4; n=$(( -n )); }
+    xdotool mousemove $LIST_AT click --repeat "$n" --delay 50 "$button"
+    sleep 0.3
+}
+status_has '^button app:term1 ' && ! status_has '^button app:filler-25 ' && pass "a long app list shows its top" \
+    || fail "a long app list shows its top"
+wheel 3
+! status_has '^button app: ' && ! status_has '^button app:term1 ' && status_has '^button app:filler-1 ' && pass "the wheel scrolls the list down" \
+    || fail "the wheel scrolls the list down ($(grep -c '^button app:' "$STATUS") app rows)"
+wheel 40
+status_has '^button app:filler-25 ' && pass "the last app can be scrolled to" || fail "the last app can be scrolled to"
+wheel -40
+status_has '^button app: ' && pass "the wheel scrolls back to the top" || fail "the wheel scrolls back to the top"
 
 echo "--- choose an app for cell 2 and save"
 click cellrect 2

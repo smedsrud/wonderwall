@@ -1406,6 +1406,26 @@ static void makeCrawlText()
     [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseUp]];
 }
 
+// The mouse wheel or a two-finger swipe scrolls the app list a row at a
+// time. A trackpad sends pixels: they add up to rows (about a row's height
+// each); a mouse wheel sends lines. scrollingDeltaY already follows the
+// user's "natural scrolling" setting; positive moves the content down, so
+// the rows go the other way.
+- (void)scrollWheel:(NSEvent *)event
+{
+    static CGFloat pending = 0;
+    if (event.phase == NSEventPhaseBegan)
+        pending = 0;
+    pending -= event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 30.0 : event.scrollingDeltaY;
+    const int rows = static_cast<int>(pending); // toward zero: a part row waits for more
+    if (rows == 0)
+        return;
+    pending -= rows;
+    ww::ui::InputEvent input = [self mouse:event kind:ww::ui::InputEvent::Kind::Scroll];
+    input.rows = rows;
+    [self send:input];
+}
+
 - (void)keyDown:(NSEvent *)event
 {
     ww::ui::InputEvent input;

@@ -83,11 +83,12 @@ enum class Key { Unknown, Left, Right, Up, Down, Enter, Escape, F10, Tab };
 
 struct InputEvent
 {
-    enum class Kind { MouseDown, MouseMove, MouseUp, KeyDown };
+    enum class Kind { MouseDown, MouseMove, MouseUp, KeyDown, Scroll };
     Kind kind = Kind::MouseMove;
     int x = 0;
     int y = 0;
     Key key = Key::Unknown;
+    int rows = 0; // Scroll: rows to move at x,y; positive shows what is further down
 };
 
 // Number of UTF-8 code points, so fixed-width text measures correctly.

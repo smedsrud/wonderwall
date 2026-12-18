@@ -199,6 +199,16 @@ int wmain(int argc, wchar_t **argv)
         mouse(x, y, MOUSEEVENTF_LEFTUP);
         return 0;
     }
+    if (cmd == L"wheel" && argc == 5) { // mouse wheel at screen x y: notches > 0 turn it toward the user (down)
+        SetCursorPos(_wtoi(argv[2]), _wtoi(argv[3]));
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = MOUSEEVENTF_WHEEL;
+        input.mi.mouseData = static_cast<DWORD>(-WHEEL_DELTA * _wtoi(argv[4]));
+        SendInput(1, &input, sizeof(INPUT));
+        Sleep(60);
+        return 0;
+    }
     if (cmd == L"drag" && argc == 6) { // press at x1 y1, move in steps, release at x2 y2
         const int x1 = _wtoi(argv[2]), y1 = _wtoi(argv[3]), x2 = _wtoi(argv[4]), y2 = _wtoi(argv[5]);
         mouse(x1, y1, MOUSEEVENTF_LEFTDOWN);
