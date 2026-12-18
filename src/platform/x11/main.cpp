@@ -98,6 +98,9 @@ struct Cell {
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
     bool clock = false;            // the built-in clock is shown (no process)
+    bool countdown = false;        // the built-in countdown is shown (no process)
+    double countdownTarget = 0;    // its target, seconds since 1970
+    double countdownWindow = 0;    // seconds over which its digits turn red
     bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
 };
@@ -787,6 +790,18 @@ public:
             log("cell %d: showing the clock", cellId);
             return true;
         }
+        if (ww::ui::isCountdownCommand(command)) { // drawn on the wall, no process
+            std::time_t target = 0;
+            if (!ww::ui::parseCountdownTarget(command[1], std::time(nullptr), &target, error))
+                return false;
+            cell->countdown = true;
+            cell->countdownTarget = static_cast<double>(target);
+            cell->countdownWindow = std::clamp(cell->countdownTarget - ww::ui::epochSeconds(), 0.0, 3600.0);
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: counting down to %s", cellId, ww::ui::countdownTargetLabel(target).c_str());
+            return true;
+        }
         if (ww::ui::isTickerCommand(command)) { // drawn on the wall; the feeds are fetched by curl
             cell->ticker = std::make_shared<ww::ui::TickerSource>(ww::ui::tickerUrls(command));
             cell->builtinStopped = false;
@@ -869,9 +884,10 @@ std::unique_ptr<ww::Supervisor> supervisor;
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.ticker)
+    if (!cell.clock && !cell.countdown && !cell.ticker)
         return false;
     cell.clock = false;
+    cell.countdown = false;
     cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
     cell.builtinStopped = true;
     wall.dirty = true;
@@ -1927,6 +1943,11 @@ void drawWall()
         if (cell && cell->clock)
             ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->countdown)
+            ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
+                                    cell->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
+                                    admin.metrics);
         else if (cell && cell->ticker)
             ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
                                  x11Measure);
@@ -1973,6 +1994,21 @@ bool drawTickers()
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->countdown) { // the hundredths run: a frame each time, until a little after zero
+            const double remaining = cell->countdownTarget - ww::ui::epochSeconds();
+            if (remaining < -0.5)
+                continue;
+            any = true;
+            ww::ui::DisplayList list;
+            ww::ui::renderCountdown(&list, rects[i], remaining, cell->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
+                                    admin.metrics);
+            paintList(list, wall.buffer, wall.gc);
+            const ww::Rect &r = rects[i];
+            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                      static_cast<unsigned>(r.height), r.x, r.y);
+            continue;
+        }
         if (!cell || !cell->ticker)
             continue;
         const ww::Rect &r = rects[i];

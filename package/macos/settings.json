@@ -194,6 +194,15 @@
       ]
     },
     {
+      "id": "countdown-christmas",
+      "name": "Nedtelling til jul",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:countdown",
+        "2026-12-24 17:00"
+      ]
+    },
+    {
       "id": "calendar",
       "name": "Kalender",
       "group": "Verktøy",

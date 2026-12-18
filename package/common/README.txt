@@ -115,6 +115,9 @@ Built-in apps
 -------------
 
   wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:countdown TIME hours, minutes, seconds and hundredths to TIME
+                            (2026-12-24 18:00, 24.12.2026 18:00 or 18:00, local
+                            time), turning from white to red over the last hour
   wonderwall:rss URL ...    news from RSS or Atom feeds: a ticker in a low cell,
                             one story at a time in a bigger one
 

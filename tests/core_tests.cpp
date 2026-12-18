@@ -2067,6 +2067,74 @@ ww::ui::FontMetrics testMeasure(int size)
     return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
 }
 
+void testCountdown()
+{
+    using namespace ww::ui;
+    require(isCountdownCommand({"wonderwall:countdown", "18:00"}) && !isCountdownCommand({"wonderwall:countdown"}) &&
+                !isCountdownCommand({"wonderwall:clock"}),
+            "countdown: its command has a target");
+    std::tm noon{};
+    noon.tm_year = 2026 - 1900;
+    noon.tm_mon = 11;
+    noon.tm_mday = 19;
+    noon.tm_hour = 12;
+    noon.tm_isdst = -1;
+    const std::time_t now = std::mktime(&noon); // 19.12.2026 12:00, local time
+    std::time_t t = 0;
+    require(parseCountdownTarget("2026-12-24 18:00", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00",
+            "countdown: ISO date and time");
+    require(parseCountdownTarget(" 24.12.2026 18:00:30 ", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00:30",
+            "countdown: Norwegian date, seconds");
+    require(parseCountdownTarget("2026-12-24T18:00", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00",
+            "countdown: ISO with T");
+    require(parseCountdownTarget("2027-01-01", now, &t) && countdownTargetLabel(t) == "01.01.2027 00:00",
+            "countdown: a date alone is its midnight");
+    require(parseCountdownTarget("18:00", now, &t) && countdownTargetLabel(t) == "19.12.2026 18:00",
+            "countdown: a time later today");
+    require(parseCountdownTarget("09:30", now, &t) && countdownTargetLabel(t) == "20.12.2026 09:30",
+            "countdown: a time that has been today is tomorrow");
+    std::string error;
+    for (const char *bad : {"", "tomorrow", "2026-02-30 10:00", "24.12.2026 25:00", "18:60", "2026-12-24 18:00 x",
+                            "1.1.2027"})
+        require(!parseCountdownTarget(bad, now, &t, &error) && !error.empty(),
+                (std::string("countdown: refuses '") + bad + "'").c_str());
+
+    require(countdownText(3 * 3600 + 4 * 60 + 9.37) == "03:04:09,37", "countdown: hours, minutes, seconds, hundredths");
+    require(countdownText(0.001) == "00:00:00,01" && countdownText(0) == "00:00:00,00" &&
+                countdownText(-5) == "00:00:00,00",
+            "countdown: zero only when it is time, never below");
+    require(countdownText(150 * 3600) == "150:00:00,00", "countdown: more than 99 hours");
+    const Color white = countdownColor(600, 600), half = countdownColor(300, 600), red = countdownColor(0, 600);
+    require(white.r == colors::text.r && white.g == colors::text.g && red.r > 200 && red.g < 60 && red.b < 60,
+            "countdown: white at the start, red at zero");
+    require(half.g < white.g && half.g > red.g && countdownColor(-1, 600).g == red.g && countdownColor(5, 0).g == red.g,
+            "countdown: the digits redden as it runs out");
+
+    DisplayList list;
+    renderCountdown(&list, Rect{0, 0, 800, 400}, 61.5, 3600, "24.12.2026 18:00", testMeasure(14));
+    bool label = false;
+    int lit = 0;
+    for (const auto &c : list.commands()) {
+        label = label || (c.kind == DrawCommand::Kind::Text && c.text == "TO  24.12.2026 18:00");
+        lit += c.kind == DrawCommand::Kind::Fill && c.color.r != colors::background.r ? 1 : 0;
+    }
+    require(label && lit > 20, "countdown: digits and what they count down to");
+    DisplayList tiny;
+    renderCountdown(&tiny, Rect{0, 0, 10, 10}, 5, 10, "x");
+    require(!tiny.commands().empty(), "countdown: a tiny cell gets its background, without crashing");
+
+    Settings settings;
+    std::vector<std::string> out;
+    require(sourceKind({"wonderwall:countdown", "18:00"}) == SourceKind::Countdown &&
+                sourceAddress({"wonderwall:countdown", "18:00"}) == "18:00",
+            "countdown: a source whose address is its target");
+    require(sourceCommand(settings, SourceKind::Countdown, "jul", " 2026-12-24 18:00 ", nullptr, "", &out, &error) &&
+                out == std::vector<std::string>{"wonderwall:countdown", "2026-12-24 18:00"},
+            "countdown: the editor makes its command");
+    require(!sourceCommand(settings, SourceKind::Countdown, "jul", "soon", nullptr, "", &out, &error),
+            "countdown: the editor refuses a target it cannot read");
+}
+
 void testFeedParsing()
 {
     feed::Feed f;
@@ -2502,6 +2570,7 @@ int main()
     testImageScaleAndNoise();
     testLogFile();
     testClock();
+    testCountdown();
     testFeedParsing();
     testTicker();
     std::printf("All %d WonderWall core checks passed.\n", checks);

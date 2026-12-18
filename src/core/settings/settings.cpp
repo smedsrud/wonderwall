@@ -1,6 +1,7 @@
 #include "core/settings/settings.h"
 
 #include "core/json/json.h"
+#include "core/ui/clock.h"
 
 #include <algorithm>
 #include <cctype>
@@ -276,6 +277,7 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Feed: return "News feed";
     case SourceKind::Program: return "Program";
     case SourceKind::Clock: return "Clock";
+    case SourceKind::Countdown: return "Countdown";
     }
     return "?";
 }
@@ -284,6 +286,8 @@ SourceKind sourceKind(const std::vector<std::string> &command)
 {
     if (!command.empty() && command.front() == "wonderwall:clock")
         return SourceKind::Clock;
+    if (!command.empty() && command.front() == "wonderwall:countdown")
+        return SourceKind::Countdown;
     if (!command.empty() && command.front() == "wonderwall:rss")
         return SourceKind::Feed;
     if (!browserAppUrl(command).empty())
@@ -303,6 +307,7 @@ std::string sourceAddress(const std::vector<std::string> &command)
     }
     case SourceKind::Program: return command.empty() ? std::string() : command[programIndex(command)];
     case SourceKind::Clock: break;
+    case SourceKind::Countdown: return command.size() > 1 ? command[1] : std::string();
     }
     return {};
 }
@@ -368,6 +373,13 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     case SourceKind::Clock:
         *out = {"wonderwall:clock"};
         return true;
+    case SourceKind::Countdown: {
+        std::time_t target = 0;
+        if (!ui::parseCountdownTarget(addr, std::time(nullptr), &target, error))
+            return false;
+        *out = {"wonderwall:countdown", addr};
+        return true;
+    }
     case SourceKind::Feed: {
         const auto urls = words(addr);
         if (urls.empty())

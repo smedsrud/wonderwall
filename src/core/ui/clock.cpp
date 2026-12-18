@@ -1,6 +1,8 @@
 #include "core/ui/clock.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -23,7 +25,7 @@ std::string two(int v)
 // (tabular figures), so the time does not jump as it changes.
 int charWidth(int height, char c)
 {
-    if (c == ':' || c == '.')
+    if (c == ':' || c == '.' || c == ',')
         return std::max(2, height * 18 / 100);
     if (c == ' ')
         return std::max(2, height * 30 / 100);
@@ -134,6 +136,9 @@ int drawSegments(DisplayList *out, int x, int y, int height, const std::string &
             out->fill({cx, y + height * 68 / 100 - t / 2, t, t}, color);
         } else if (c == '.') {
             out->fill({x + (w - t) / 2, y + height - t, t, t}, color); // on the baseline
+        } else if (c == ',') { // a point on the baseline with a tail below it
+            out->fill({x + (w - t) / 2, y + height - t, t, t}, color);
+            out->fill({x + (w - t) / 2, y + height, std::max(1, t * 2 / 3), t}, color);
         } else if (const std::uint8_t bits = segmentsFor(c)) {
             const int mid = y + height / 2 - t / 2;
             const int bottom = y + height - t;
@@ -243,6 +248,182 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
 bool isClockCommand(const std::vector<std::string> &command)
 {
     return command.size() == 1 && command[0] == "wonderwall:clock";
+}
+
+bool isCountdownCommand(const std::vector<std::string> &command)
+{
+    return command.size() == 2 && command[0] == "wonderwall:countdown";
+}
+
+namespace {
+// Reads exactly `digits` digits at `*p`.
+bool number(const std::string &s, std::size_t *p, int digits, int *out)
+{
+    int v = 0;
+    for (int i = 0; i < digits; ++i, ++*p) {
+        if (*p >= s.size() || s[*p] < '0' || s[*p] > '9')
+            return false;
+        v = v * 10 + (s[*p] - '0');
+    }
+    *out = v;
+    return true;
+}
+
+bool literal(const std::string &s, std::size_t *p, char c)
+{
+    if (*p >= s.size() || s[*p] != c)
+        return false;
+    ++*p;
+    return true;
+}
+
+// "HH:MM" or "HH:MM:SS" at `*p`.
+bool timeOfDay(const std::string &s, std::size_t *p, int *h, int *m, int *sec)
+{
+    *sec = 0;
+    if (!number(s, p, 2, h) || !literal(s, p, ':') || !number(s, p, 2, m))
+        return false;
+    if (*p < s.size() && s[*p] == ':' && !(++*p, number(s, p, 2, sec)))
+        return false;
+    return *h < 24 && *m < 60 && *sec < 60;
+}
+
+bool localTime(int year, int month, int day, int h, int m, int sec, std::time_t *out)
+{
+    std::tm t{};
+    t.tm_year = year - 1900;
+    t.tm_mon = month - 1;
+    t.tm_mday = day;
+    t.tm_hour = h;
+    t.tm_min = m;
+    t.tm_sec = sec;
+    t.tm_isdst = -1;
+    const std::time_t when = std::mktime(&t);
+    // mktime moves 30.02 to March: such a date is not one.
+    if (when == static_cast<std::time_t>(-1) || t.tm_year != year - 1900 || t.tm_mon != month - 1 || t.tm_mday != day)
+        return false;
+    *out = when;
+    return true;
+}
+}
+
+bool parseCountdownTarget(const std::string &text, std::time_t now, std::time_t *target, std::string *error)
+{
+    std::string s = text;
+    s.erase(0, s.find_first_not_of(" \t"));
+    s.erase(s.find_last_not_of(" \t") + 1);
+    const auto bad = [&] {
+        if (error)
+            *error = "Give the time to count down to, like 2026-12-24 18:00, 24.12.2026 18:00 or 18:00.";
+        return false;
+    };
+    std::size_t p = 0;
+    int year = 0, month = 0, day = 0, h = 0, m = 0, sec = 0;
+    if (s.size() >= 10 && s[4] == '-') { // 2026-12-24
+        if (!number(s, &p, 4, &year) || !literal(s, &p, '-') || !number(s, &p, 2, &month) || !literal(s, &p, '-') ||
+            !number(s, &p, 2, &day))
+            return bad();
+    } else if (s.size() >= 10 && s[2] == '.') { // 24.12.2026
+        if (!number(s, &p, 2, &day) || !literal(s, &p, '.') || !number(s, &p, 2, &month) || !literal(s, &p, '.') ||
+            !number(s, &p, 4, &year))
+            return bad();
+    } else { // a time alone: the next time the clock shows it
+        if (!timeOfDay(s, &p, &h, &m, &sec) || p != s.size())
+            return bad();
+        const ClockTime today = localClock(now);
+        std::time_t when = 0;
+        if (!localTime(today.year, today.month, today.day, h, m, sec, &when))
+            return bad();
+        if (when <= now) { // tomorrow: through mktime, so a month's end is handled
+            std::tm t{};
+            t.tm_year = today.year - 1900;
+            t.tm_mon = today.month - 1;
+            t.tm_mday = today.day + 1;
+            t.tm_hour = h;
+            t.tm_min = m;
+            t.tm_sec = sec;
+            t.tm_isdst = -1;
+            when = std::mktime(&t);
+        }
+        *target = when;
+        return true;
+    }
+    if (p < s.size()) { // the time of day, after a space or a T
+        if (s[p] != ' ' && s[p] != 'T')
+            return bad();
+        while (p < s.size() && (s[p] == ' ' || s[p] == 'T'))
+            ++p;
+        if (!timeOfDay(s, &p, &h, &m, &sec) || p != s.size())
+            return bad();
+    }
+    if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        !localTime(year, month, day, h, m, sec, target))
+        return bad();
+    return true;
+}
+
+std::string countdownTargetLabel(std::time_t target)
+{
+    const ClockTime t = localClock(target);
+    std::string label = two(t.day) + "." + two(t.month) + "." + std::to_string(t.year) + " " + two(t.hour) + ":" +
+                        two(t.minute);
+    if (t.second)
+        label += ":" + two(t.second);
+    return label;
+}
+
+std::string countdownText(double remainingSeconds)
+{
+    const long long hundredths =
+        remainingSeconds > 0 ? static_cast<long long>(std::ceil(remainingSeconds * 100 - 1e-6)) : 0;
+    const long long s = hundredths / 100, hours = s / 3600;
+    return (hours < 10 ? "0" : "") + std::to_string(hours) + ":" + two(static_cast<int>(s / 60 % 60)) + ":" +
+           two(static_cast<int>(s % 60)) + "," + two(static_cast<int>(hundredths % 100));
+}
+
+Color countdownColor(double remainingSeconds, double window)
+{
+    const double f = window > 0 ? std::clamp(1.0 - remainingSeconds / window, 0.0, 1.0) : 1.0;
+    const Color white = colors::text, red{235, 38, 38};
+    const auto mix = [f](std::uint8_t a, std::uint8_t b) {
+        return static_cast<std::uint8_t>(std::lround(a + (b - a) * f));
+    };
+    return {mix(white.r, red.r), mix(white.g, red.g), mix(white.b, red.b)};
+}
+
+double epochSeconds()
+{
+    using namespace std::chrono;
+    return duration<double>(system_clock::now().time_since_epoch()).count();
+}
+
+void renderCountdown(DisplayList *out, const Rect &area, double remainingSeconds, double window,
+                     const std::string &targetLabel, const FontMetrics &metrics)
+{
+    out->fill(area, colors::background);
+    const std::string text = countdownText(remainingSeconds);
+    const int margin = std::max(6, std::min(area.width, area.height) * 10 / 100);
+    const int availW = area.width - 2 * margin, availH = area.height - 2 * margin;
+    if (availW < 20 || availH < 12)
+        return;
+    const std::string label = "TO  " + targetLabel;
+    const int labelW = metrics.charWidth * static_cast<int>(label.size());
+    int height = heightForWidth(text, availW);
+    const int gap = std::max(4, height / 3);
+    bool labelled = labelW <= availW && height + gap + metrics.lineHeight <= availH;
+    if (labelled)
+        height = std::min(height, availH - gap - metrics.lineHeight);
+    else
+        height = std::min(height, availH);
+    if (height < 6)
+        return;
+    labelled = labelled && height >= 3 * metrics.lineHeight / 2; // not under digits smaller than it
+    const int width = segmentsWidth(height, text);
+    const int total = height + (labelled ? gap + metrics.lineHeight : 0);
+    const int y = area.y + (area.height - total) / 2;
+    drawSegments(out, area.x + (area.width - width) / 2, y, height, text, countdownColor(remainingSeconds, window));
+    if (labelled)
+        out->text(area.x + (area.width - labelW) / 2, y + height + gap, colors::textDim, label);
 }
 
 } // namespace ww::ui

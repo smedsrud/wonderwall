@@ -68,6 +68,7 @@ The looks: **static** is TV static; **v1**, **v2** and **v3** show `scramble-v1.
 Built-in apps are drawn by WonderWall itself, with no process to start:
 
 - `["wonderwall:clock"]`: the date and the time here and in UTC (Zulu).
+- `["wonderwall:countdown", "2026-12-24 18:00"]`: hours, minutes, seconds and hundredths to that time (local; also `24.12.2026 18:00`, a date alone for its midnight, or `18:00` for the next time the clock shows it). The digits turn from white to red as the time runs out (over the last hour, or from the start if it is shorter) and stop at `00:00:00,00`. In Admin View's source editor it is the type *Countdown*, its address the time.
 - `["wonderwall:rss", URL, ...]`: news from one or more RSS or Atom feeds (`https://...` or `file://...`). In a low or narrow cell it is a ticker scrolling the headlines; in a bigger cell it is a carousel showing one story at a time (headline, summary, time) and sliding on every 9 seconds. Feeds refresh every 10 minutes; when a fetch fails the stories already shown stay up. Ubuntu fetches with `curl`, Windows with WinHTTP, macOS with NSURLSession.
 
 Two cells with the same browser need separate profile directories (`--user-data-dir=` for Chrome/Edge, `--profile` for Firefox); WonderWall logs a warning otherwise.
