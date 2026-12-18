@@ -2039,6 +2039,13 @@ void handleEvent(XEvent &event)
     case UnmapNotify:
         if (withdrawing.count(event.xunmap.window))
             break; // our own withdrawal from the desktop
+        if (embedMode && clients.count(event.xunmap.window)) {
+            // A late notice of the withdrawal (or of the move into the
+            // stage): the window is shown again, so it stays ours.
+            XWindowAttributes attrs{};
+            if (XGetWindowAttributes(dpy, event.xunmap.window, &attrs) && attrs.map_state == IsViewable)
+                break;
+        }
         if (event.xunmap.event == root || clients.count(event.xunmap.window))
             unmanage(event.xunmap.window);
         break;
@@ -2069,13 +2076,19 @@ void handleEvent(XEvent &event)
             }
         }
         break;
-    case ButtonPress:
+    case ButtonPress: {
+        const auto client = clients.find(event.xbutton.window);
+        if (client == clients.end()) { // not (or no longer) ours: let the click through
+            XAllowEvents(dpy, ReplayPointer, CurrentTime);
+            break;
+        }
         focus(event.xbutton.window);
-        if (!clients[event.xbutton.window].tiled)
+        if (!client->second.tiled)
             XRaiseWindow(dpy, event.xbutton.window);
         raiseStoy();
         XAllowEvents(dpy, ReplayPointer, CurrentTime);
         break;
+    }
     case KeyPress: {
         const KeySym sym = XLookupKeysym(&event.xkey, 0);
         if (sym == XK_F10) {
