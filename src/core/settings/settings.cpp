@@ -231,6 +231,12 @@ std::string browserAppUrl(const std::vector<std::string> &command)
     return {};
 }
 
+bool wantsVideoFullscreen(const std::vector<std::string> &command)
+{
+    return !browserAppUrl(command).empty() &&
+           std::find(command.begin() + 1, command.end(), "--wonderwall-video-fullscreen") != command.end();
+}
+
 std::vector<std::string> lintProfile(const Profile &profile)
 {
     std::vector<std::string> warnings;

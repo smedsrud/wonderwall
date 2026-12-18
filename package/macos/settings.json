@@ -58,6 +58,18 @@
       ]
     },
     {
+      "id": "nrk1",
+      "name": "NRK1 direkte",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-nrk1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://tv.nrk.no/direkte/nrk1",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
       "id": "calendar",
       "name": "Kalender",
       "command": [

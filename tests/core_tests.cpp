@@ -727,6 +727,11 @@ void testBrowserAppUrl()
     require(browserAppUrl({"/usr/bin/xclock", "--app=x"}).empty(), "other programs are never web pages");
     require(browserAppUrl({"firefox", "--app=https://x"}).empty(), "Firefox has no --app mode");
     require(browserAppUrl({}).empty() && browserAppUrl({"chrome", "--app="}).empty(), "empty input gives nothing");
+    require(wantsVideoFullscreen({"chrome", "--app=https://tv.nrk.no/direkte/nrk1", "--wonderwall-video-fullscreen"}),
+            "a web cell can ask for its video in fullscreen");
+    require(!wantsVideoFullscreen({"chrome", "--app=https://tv.nrk.no/direkte/nrk1"}), "without the flag it does not");
+    require(!wantsVideoFullscreen({"/usr/bin/xclock", "--wonderwall-video-fullscreen"}) && !wantsVideoFullscreen({}),
+            "only web cells have videos to fill the cell with");
 }
 
 void testBrowserLint()

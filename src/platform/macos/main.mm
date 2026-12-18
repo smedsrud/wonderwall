@@ -209,7 +209,7 @@ public:
         if (!cell || command.empty())
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
-            return startWeb(*cell, url, error);
+            return startWeb(*cell, url, ww::wantsVideoFullscreen(command), error);
         if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
             cell->clock = true;
             cell->builtinExited = false;
@@ -316,7 +316,7 @@ public:
         return true;
     }
 
-    bool startWeb(WallCell &cell, const std::string &url, std::string *error);
+    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error);
 
     void requestStop(int cellId) override
     {
@@ -476,7 +476,36 @@ const char *const kFullscreenInCell = R"JS((() => {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) exit(); }, true);
 })();)JS";
 
-bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string *error)
+// --wonderwall-video-fullscreen: the page's video fills the cell as soon as
+// it plays. A live page that waits for its play button (NRK's "Se direkte")
+// gets it pressed, once. Leaving fullscreen (Esc or the player's own button)
+// is respected until the page loads again.
+const char *const kVideoFullscreen = R"JS((() => {
+  let entered = null, pressed = false, done = false;
+  const play = /^(se direkte|direkte nå|spill av|play)(?![a-zæøå])/i;
+  const timer = setInterval(() => {
+    if (entered) {
+      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); }
+      return;
+    }
+    if (done || document.fullscreenElement) return;
+    const video = [...document.querySelectorAll('video')].find(
+      (v) => v.readyState > 0 && v.getBoundingClientRect().width > 0);
+    if (video) {
+      video.requestFullscreen();
+      entered = video;
+      return;
+    }
+    const button = pressed ? null : [...document.querySelectorAll('button')].find(
+      (b) => play.test((b.getAttribute('aria-label') || b.innerText || '').trim()));
+    if (button) {
+      pressed = true;
+      button.click();
+    }
+  }, 1000);
+})();)JS";
+
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error)
 {
     NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
     if (!address || !address.scheme) {
@@ -493,6 +522,11 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string 
         addUserScript:[[WKUserScript alloc] initWithSource:@(kFullscreenInCell)
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:NO]];
+    if (videoFullscreen)
+        [config.userContentController
+            addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoFullscreen)
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                              forMainFrameOnly:YES]];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
@@ -508,7 +542,7 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string 
     cell.webExited = false;
     cell.pid = 0;
     cell.placed = true;
-    log("cell %d: showing %s", cell.id, url.c_str());
+    log("cell %d: showing %s%s", cell.id, url.c_str(), videoFullscreen ? " (video fills the cell)" : "");
     return true;
 }
 
