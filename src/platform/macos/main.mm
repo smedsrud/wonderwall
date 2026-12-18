@@ -22,10 +22,12 @@
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
+#include "core/layout/fit.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
@@ -41,6 +43,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -100,6 +103,8 @@ struct WallCell {
     WKWebView *web = nil;            // set for a web cell (browser --app=URL)
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
+    NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
+    std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
@@ -139,6 +144,12 @@ std::string appBundleOf(const std::string &program)
     return {};
 }
 std::vector<WallCell> cells;
+// Which cell may be heard (at most one; at start none).
+ww::ui::AudioFocus audioFocus;
+// Cells fitted to the video they play, while the wall runs; the layout as
+// saved, while the wall shows a fitted one (Admin View offers the change).
+ww::fitting::VideoFit videoFit;
+std::optional<ww::LayoutModel> layoutBeforeFit;
 
 WallCell *findCell(int id)
 {
@@ -209,7 +220,7 @@ public:
         if (!cell || command.empty())
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
-            return startWeb(*cell, url, error);
+            return startWeb(*cell, url, ww::wantsVideoFullscreen(command), error);
         if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
             cell->clock = true;
             cell->builtinExited = false;
@@ -316,7 +327,7 @@ public:
         return true;
     }
 
-    bool startWeb(WallCell &cell, const std::string &url, std::string *error);
+    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error);
 
     void requestStop(int cellId) override
     {
@@ -345,6 +356,10 @@ public:
         [cell.web stopLoading];
         [cell.web removeFromSuperview];
         cell.web = nil;
+        cell.soundButton = nil;
+        cell.soundFrames.clear();
+        audioFocus.forget(cell.id);
+        videoFit.forget(cell.id);
         cell.webDelegate = nil;
         cell.webExited = true; // reported on the next tick, like a process exit
     }
@@ -367,11 +382,27 @@ public:
 
 } // namespace
 
+namespace {
+void showSound(WallCell &cell);
+void showSoundEverywhere();
+void fitVideo(int cellId, double shape);
+bool playsSound(const WallCell &cell)
+{
+    for (const auto &frame : cell.soundFrames)
+        if (frame.second)
+            return true;
+    return false;
+}
+} // namespace
+
 // Follows one web cell: links that open a new window load in the cell,
 // and a crashed page process counts as an exit (the supervisor restarts it).
-@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+// It also hears whether the page plays sound, and takes the speaker's click.
+@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property(nonatomic) int cellId;
+- (void)soundPressed:(id)sender;
 @end
+
 
 @implementation WebCellDelegate
 
@@ -386,6 +417,47 @@ public:
     return nil;
 }
 
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+{
+    (void)controller;
+    WallCell *cell = findCell(self.cellId);
+    if (!cell || cell->web != message.webView || ![message.body isKindOfClass:NSDictionary.class])
+        return;
+    NSDictionary *body = message.body;
+    if ([message.name isEqualToString:@"wwVideo"]) { // the shape of the video filling the cell (0: none)
+        NSNumber *shape = body[@"shape"];
+        if (message.frameInfo.isMainFrame && [shape isKindOfClass:NSNumber.class])
+            fitVideo(self.cellId, shape.doubleValue);
+        return;
+    }
+    NSString *frame = body[@"frame"];
+    NSNumber *sound = body[@"sound"];
+    if (![frame isKindOfClass:NSString.class] || ![sound isKindOfClass:NSNumber.class])
+        return;
+    const std::string key = frame.UTF8String ? frame.UTF8String : "";
+    if (sound.boolValue && cell->soundFrames.size() >= 64 && !cell->soundFrames.count(key))
+        return; // a page cannot make this grow without end
+    const bool before = playsSound(*cell);
+    if (sound.boolValue)
+        cell->soundFrames[key] = true;
+    else
+        cell->soundFrames.erase(key);
+    if (playsSound(*cell) != before)
+        log("cell %d: %s", self.cellId, before ? "no sound any more" : "plays sound");
+    showSound(*cell); // also gives a new frame the cell's mute
+}
+
+- (void)soundPressed:(id)sender
+{
+    (void)sender;
+    audioFocus.toggle(self.cellId);
+    if (audioFocus.heard())
+        log("sound: cell %d is heard, every other cell is muted", audioFocus.heard());
+    else
+        log("sound: every cell is muted");
+    showSoundEverywhere();
+}
+
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
 {
     log("cell %d: the page's web process ended", self.cellId);
@@ -394,8 +466,13 @@ public:
         cell->web = nil;
         cell->webDelegate = nil;
         cell->webExited = true;
+        cell->soundButton = nil;
+        cell->soundFrames.clear();
+        audioFocus.forget(self.cellId);
+        videoFit.forget(self.cellId);
     }
 }
+
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
 {
@@ -419,7 +496,10 @@ const char *const kFullscreenInCell = R"JS((() => {
   const css = document.createElement('style');
   css.textContent = '[data-ww-fullscreen]{position:fixed!important;inset:0!important;width:100vw!important;' +
     'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
-    'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}';
+    'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}' +
+    // The rest of the page is hidden, so its menus and ads cannot cover it.
+    'html[data-ww-fs] body *:not([data-ww-fullscreen]):not(:has([data-ww-fullscreen])):not([data-ww-fullscreen] *)' +
+    '{visibility:hidden!important}';
   const fire = (target) => {
     for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
       (target.isConnected ? target : document).dispatchEvent(new Event(type, {bubbles: true}));
@@ -430,6 +510,7 @@ const char *const kFullscreenInCell = R"JS((() => {
       if (!css.isConnected) (document.head || document.documentElement).appendChild(css);
       current = target;
       target.setAttribute('data-ww-fullscreen', '');
+      document.documentElement.setAttribute('data-ww-fs', '');
       fire(target);
     }
     return Promise.resolve();
@@ -438,6 +519,7 @@ const char *const kFullscreenInCell = R"JS((() => {
     if (current) {
       const target = current;
       current = null;
+      document.documentElement.removeAttribute('data-ww-fs');
       target.removeAttribute('data-ww-fullscreen');
       fire(target);
     }
@@ -457,12 +539,239 @@ const char *const kFullscreenInCell = R"JS((() => {
     getter(doc, name, () => true);
   for (const name of ['fullscreen', 'webkitIsFullScreen'])
     getter(doc, name, () => current !== null);
+  // With fullscreen off, WebKit has no onfullscreenchange either, and pages
+  // that look for it (YouTube) never listen for the change: give them one.
+  for (const proto of [doc, el])
+    for (const type of ['fullscreenchange', 'fullscreenerror', 'webkitfullscreenchange', 'webkitfullscreenerror']) {
+      const name = 'on' + type, handlers = new WeakMap();
+      if (name in proto) continue;
+      Object.defineProperty(proto, name, {configurable: true, enumerable: true,
+        get() { return handlers.get(this) || null; },
+        set(f) {
+          const old = handlers.get(this);
+          if (old) this.removeEventListener(type, old);
+          if (typeof f === 'function') { handlers.set(this, f); this.addEventListener(type, f); } else handlers.delete(this);
+        }});
+    }
   getter(video, 'webkitSupportsFullscreen', () => true);
   getter(video, 'webkitDisplayingFullscreen', function () { return current === this; });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) exit(); }, true);
 })();)JS";
 
-bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string *error)
+// --wonderwall-video-fullscreen: the page's video fills the cell as soon as
+// it plays, in every frame of the page:
+// - A cookie question is answered with its reject button, once (WebKit
+//   remembers the answer); a live page that waits for its play button
+//   (NRK's "Se direkte") gets it pressed, once.
+// - A playing video wins over a paused one, then the biggest (not a
+//   preview or an ad thumbnail).
+// - A player in a frame (YouTube or Dailymotion inside a news site) fills
+//   its frame, and the frame fills the cell.
+// Leaving fullscreen (Esc or the player's own button) is respected until the
+// page loads again.
+const char *const kVideoFullscreen = R"JS((() => {
+  if (window.__wwVideo) return;
+  window.__wwVideo = true;
+  const top = window.top === window;
+  let entered = null, pressed = false, started = false, declined = false, done = false, ticks = 0;
+  const play = /^(se direkte|direkte nå|spill av|play|watch live)(?![a-zæøå])/i;
+  const reject = /^(reject|reject all|deny|decline|refuse|refuse all|avvis|avvis alle|avslå|continue without agreeing|only necessary|necessary only)[^a-zæøå]*$/i;
+  const label = (b) => (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').trim();
+  // Buttons, also inside shadow roots (some cookie questions live there).
+  const buttons = (selector) => {
+    const found = [];
+    const walk = (root) => {
+      found.push(...root.querySelectorAll(selector));
+      for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot);
+    };
+    walk(document);
+    return found;
+  };
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const up = (fill) => { if (!top) try { window.parent.postMessage({wwFill: fill}, '*'); } catch (e) {} };
+  window.addEventListener('message', (e) => { // a frame inside this one has its video in fullscreen
+    if (!e.data || typeof e.data.wwFill !== 'boolean') return;
+    const frame = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
+    if (!frame) return;
+    if (e.data.wwFill && !done && !document.fullscreenElement) {
+      frame.requestFullscreen();
+      entered = frame;
+      up(true);
+    } else if (!e.data.wwFill && document.fullscreenElement === frame) {
+      document.exitFullscreen();
+    }
+  });
+  const timer = setInterval(() => {
+    ++ticks;
+    if (!declined && ticks <= 30) {
+      const button = buttons('button, [role=button], a').find((b) => reject.test(label(b)) && shown(b));
+      if (button) {
+        declined = true;
+        button.click();
+        return;
+      }
+    }
+    if (entered && !entered.isConnected) { // the page replaced it (an ad ended)
+      document.exitFullscreen();
+      entered = null;
+    }
+    if (entered) {
+      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); up(false); }
+      return;
+    }
+    if (done || document.fullscreenElement) return;
+    // A playing video before a paused one, then the biggest.
+    let video = null, best = -1;
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect(), area = r.width * r.height;
+      const score = area < 40 * 30 ? -1 : area + (v.paused ? 0 : 1e9);
+      if (v.readyState > 0 && score > best) { video = v; best = score; }
+    }
+    if (video && best >= 0) {
+      video.requestFullscreen();
+      entered = video;
+      up(true);
+      return;
+    }
+    const button = pressed ? null : buttons('button').find((b) => play.test(label(b)) && shown(b));
+    if (button) {
+      pressed = true;
+      button.click();
+    } else if (!started && ticks > 5) { // no button started it: start the biggest video
+      let still = null, most = 0;
+      for (const v of document.querySelectorAll('video')) {
+        const r = v.getBoundingClientRect();
+        if (r.width * r.height > most) { still = v; most = r.width * r.height; }
+      }
+      if (still) { started = true; still.play().catch(() => {}); }
+    }
+  }, 1000);
+})();)JS";
+
+// Sound in a web cell, in every frame of the page. Video and audio stay
+// muted until WonderWall lets the cell be heard: the page may mute and unmute
+// as it likes (its player shows what it asked for), but while the cell is
+// muted nothing is heard. Each frame tells WonderWall whether it plays sound
+// (a playing video or audio with an audio track); the cell's speaker shows
+// then. __wwSetMuted(m) is called in the main frame and passed to the frames
+// inside it.
+const char *const kSoundInCell = R"JS((() => {
+  if (window.__wwSound) return;
+  window.__wwSound = true;
+  let muted = true, last = null;
+  const frame = Math.random().toString(36).slice(2);
+  const wished = new WeakMap();
+  const proto = HTMLMediaElement.prototype;
+  const own = Object.getOwnPropertyDescriptor(proto, 'muted');
+  const apply = (media) => own.set.call(media, muted || (wished.get(media) ?? false));
+  Object.defineProperty(proto, 'muted', {configurable: true, enumerable: true,
+    get() { return wished.has(this) ? wished.get(this) : own.get.call(this); },
+    set(value) { wished.set(this, !!value); apply(this); }});
+  for (const type of ['loadstart', 'play', 'playing'])
+    document.addEventListener(type, (e) => { if (e.target instanceof HTMLMediaElement) apply(e.target); }, true);
+  const media = () => document.querySelectorAll('video, audio');
+  const tell = (sound) => {
+    if (sound === last) return;
+    last = sound;
+    try { window.webkit.messageHandlers.wwAudio.postMessage({frame, sound}); } catch (e) {}
+  };
+  setInterval(() => tell([...media()].some((m) => !m.paused && !m.ended && m.readyState > 2 &&
+                                                  (!m.audioTracks || m.audioTracks.length > 0))), 1000);
+  window.addEventListener('pagehide', () => tell(false));
+  const set = (m) => {
+    muted = m;
+    media().forEach(apply);
+    for (let i = 0; i < window.frames.length; i++)
+      try { window.frames[i].postMessage({wwMuted: m}, '*'); } catch (e) {}
+  };
+  window.addEventListener('message', (e) => {
+    if (e.source === window.parent && e.data && typeof e.data.wwMuted === 'boolean') set(e.data.wwMuted);
+  });
+  if (window.top === window) window.__wwSetMuted = set;
+})();)JS";
+
+// Measures the video that fills the cell: a playing video covering most of
+// its page, or a frame that does while a video covers most of that frame
+// (frames tell their parent; the main frame tells WonderWall). Its shape
+// (width / height) goes to "wwVideo" every two seconds, and 0 once when
+// there is none any more; the wall fits the cell to it if it is a little off.
+const char *const kVideoShape = R"JS((() => {
+  if (window.__wwShape) return;
+  window.__wwShape = true;
+  const top = window.top === window;
+  const frames = new Map(); // a child frame's window -> the shape it reports
+  const fills = (r) => r.width >= innerWidth * 0.8 && r.height >= innerHeight * 0.8;
+  const shape = () => {
+    for (const v of document.querySelectorAll('video'))
+      if (!v.paused && !v.ended && v.readyState > 1 && v.videoWidth > 0 && v.videoHeight > 0 &&
+          fills(v.getBoundingClientRect()))
+        return v.videoWidth / v.videoHeight;
+    for (const f of document.querySelectorAll('iframe')) {
+      const s = frames.get(f.contentWindow);
+      if (s > 0 && fills(f.getBoundingClientRect())) return s;
+    }
+    return 0;
+  };
+  window.addEventListener('message', (e) => {
+    if (e.source && e.data && typeof e.data.wwShape === 'number') frames.set(e.source, e.data.wwShape);
+  });
+  let last = 0;
+  setInterval(() => {
+    const s = shape();
+    if (!top) { try { window.parent.postMessage({wwShape: s}, '*'); } catch (e) {} return; }
+    if (s === 0 && last === 0) return;
+    last = s;
+    try { window.webkit.messageHandlers.wwVideo.postMessage({shape: s}); } catch (e) {}
+  }, 2000);
+})();)JS";
+
+// The speaker in a web cell's top left corner (players keep their controls
+// at the bottom). It shows while the page
+// plays sound, or while the cell is the one heard: crossed out when muted.
+// A click lets the cell be heard (and mutes the others), or mutes it again.
+NSButton *makeSoundButton(WKWebView *web, id target)
+{
+    const CGFloat size = 40, margin = 12;
+    NSButton *button = [NSButton buttonWithImage:[[NSImage alloc] init] target:target action:@selector(soundPressed:)];
+    button.bordered = NO;
+    button.wantsLayer = YES;
+    button.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+    button.layer.cornerRadius = size / 2;
+    button.contentTintColor = NSColor.whiteColor;
+    button.imageScaling = NSImageScaleProportionallyDown;
+    const NSRect bounds = web.bounds;
+    button.frame = NSMakeRect(margin, web.isFlipped ? margin : bounds.size.height - size - margin, size, size);
+    button.autoresizingMask = NSViewMaxXMargin | (web.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    button.hidden = YES;
+    [web addSubview:button positioned:NSWindowAbove relativeTo:nil];
+    return button;
+}
+
+void showSound(WallCell &cell)
+{
+    if (!cell.web)
+        return;
+    const bool muted = audioFocus.muted(cell.id);
+    if (NSButton *button = cell.soundButton) {
+        NSImage *image = [NSImage imageWithSystemSymbolName:muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill"
+                                   accessibilityDescription:muted ? @"Muted: click to hear this cell" : @"Heard: click to mute"];
+        button.image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17
+                                                                                                         weight:NSFontWeightSemibold]];
+        button.toolTip = muted ? @"Click to hear this cell (the others are muted)" : @"Click to mute";
+        button.hidden = muted && !playsSound(cell);
+    }
+    [cell.web evaluateJavaScript:muted ? @"window.__wwSetMuted && window.__wwSetMuted(true)"
+                                       : @"window.__wwSetMuted && window.__wwSetMuted(false)"
+               completionHandler:nil];
+}
+
+void showSoundEverywhere()
+{
+    for (auto &cell : cells)
+        showSound(cell);
+}
+
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error)
 {
     NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
     if (!address || !address.scheme) {
@@ -479,11 +788,26 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string 
         addUserScript:[[WKUserScript alloc] initWithSource:@(kFullscreenInCell)
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:NO]];
+    if (videoFullscreen)
+        [config.userContentController
+            addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoFullscreen)
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                              forMainFrameOnly:NO]];
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kSoundInCell)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:NO]];
+    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
+    delegate.cellId = cell.id;
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoShape)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                          forMainFrameOnly:NO]];
+    [config.userContentController addScriptMessageHandler:delegate name:@"wwAudio"];
+    [config.userContentController addScriptMessageHandler:delegate name:@"wwVideo"];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
-    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
-    delegate.cellId = cell.id;
     web.navigationDelegate = delegate;
     web.UIDelegate = delegate;
     web.allowsBackForwardNavigationGestures = YES;
@@ -494,7 +818,11 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, std::string 
     cell.webExited = false;
     cell.pid = 0;
     cell.placed = true;
-    log("cell %d: showing %s", cell.id, url.c_str());
+    cell.soundFrames.clear();
+    cell.soundButton = makeSoundButton(web, delegate);
+    audioFocus.forget(cell.id); // a page that starts is muted
+    showSound(cell);
+    log("cell %d: showing %s%s", cell.id, url.c_str(), videoFullscreen ? " (video fills the cell)" : "");
     return true;
 }
 
@@ -695,6 +1023,8 @@ void loadEverything()
     logoWatch.reset(fs);
     ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
     profile = std::move(loaded.profile);
+    videoFit.reset(); // a profile as saved: nothing fitted yet
+    layoutBeforeFit.reset();
     profileSource = loaded.source;
     profileProblem.clear();
     for (const auto &problem : loaded.problems)
@@ -1242,6 +1572,7 @@ static void makeCrawlText()
     input.kind = kind;
     input.x = static_cast<int>(p.x);
     input.y = static_cast<int>(p.y);
+    input.shift = (event.modifierFlags & NSEventModifierFlagShift) != 0; // a dragged line does not snap
     return input;
 }
 
@@ -1289,6 +1620,26 @@ static void makeCrawlText()
 - (void)mouseUp:(NSEvent *)event
 {
     [self send:[self mouse:event kind:ww::ui::InputEvent::Kind::MouseUp]];
+}
+
+// The mouse wheel or a two-finger swipe scrolls the app list a row at a
+// time. A trackpad sends pixels: they add up to rows (about a row's height
+// each); a mouse wheel sends lines. scrollingDeltaY already follows the
+// user's "natural scrolling" setting; positive moves the content down, so
+// the rows go the other way.
+- (void)scrollWheel:(NSEvent *)event
+{
+    static CGFloat pending = 0;
+    if (event.phase == NSEventPhaseBegan)
+        pending = 0;
+    pending -= event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 30.0 : event.scrollingDeltaY;
+    const int rows = static_cast<int>(pending); // toward zero: a part row waits for more
+    if (rows == 0)
+        return;
+    pending -= rows;
+    ww::ui::InputEvent input = [self mouse:event kind:ww::ui::InputEvent::Kind::Scroll];
+    input.rows = rows;
+    [self send:input];
 }
 
 - (void)keyDown:(NSEvent *)event
@@ -1339,6 +1690,115 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     });
     return noErr;
 }
+
+namespace {
+
+// Puts every web cell where the layout says (during a fit: every frame).
+void placeWebCells()
+{
+    const ww::Rect area{0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)};
+    for (const auto &cell : cells)
+        if (cell.web) {
+            const ww::Rect r = profile.layout.cellRect(cell.id, area);
+            cell.web.frame = NSMakeRect(r.x, r.y, r.width, r.height);
+        }
+    [wallHost setNeedsDisplay:YES]; // clocks, news and empty cells are drawn by the wall
+}
+
+// A note at the bottom of the wall for a few seconds, fading in and out.
+void showWallNote(NSString *text)
+{
+    static NSView *note = nil;
+    [note removeFromSuperview];
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:16 weight:NSFontWeightMedium];
+    label.textColor = NSColor.whiteColor;
+    [label sizeToFit];
+    const NSSize size = NSMakeSize(label.frame.size.width + 36, label.frame.size.height + 20);
+    const NSRect bounds = wallHost.bounds;
+    const CGFloat y = wallHost.isFlipped ? bounds.size.height - size.height - 28 : 28;
+    note = [[NSView alloc] initWithFrame:NSMakeRect((bounds.size.width - size.width) / 2, y, size.width, size.height)];
+    note.wantsLayer = YES;
+    note.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.85].CGColor;
+    note.layer.cornerRadius = 12;
+    label.frame = NSMakeRect(18, 10, label.frame.size.width, label.frame.size.height);
+    [note addSubview:label];
+    note.alphaValue = 0;
+    [wallHost addSubview:note positioned:NSWindowAbove relativeTo:nil];
+    NSView *shown = note;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.3;
+        shown.animator.alphaValue = 1;
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [NSAnimationContext
+            runAnimationGroup:^(NSAnimationContext *context) {
+                context.duration = 0.6;
+                shown.animator.alphaValue = 0;
+            }
+            completionHandler:^{
+                [shown removeFromSuperview];
+            }];
+    });
+}
+
+bool fitting = false; // a fit is being animated
+
+// A web cell plays a video of this shape filling it (0: none). When the
+// cell is a little off, the rows or columns glide to where it fits, the cell
+// lights up and a note says what happened. Not while Admin View is open.
+void fitVideo(int cellId, double shape)
+{
+    if (fitting || stoyOn || !wallHost || (appDelegate.adminWindow.visible && adminView))
+        return;
+    const ww::Rect area{0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)};
+    ww::fitting::VideoFit::Change change;
+    if (!videoFit.videoShown(profile.layout, area, cellId, shape, &change))
+        return;
+    log("cell %d: its %s video fits the cells again: %s", cellId, ww::fitting::aspectName(shape).c_str(),
+        change.message.c_str());
+    if (!layoutBeforeFit)
+        layoutBeforeFit = profile.layout;
+    fitting = true;
+    const ww::LayoutModel from = profile.layout, to = change.layout;
+    NSMutableArray<WKWebView *> *lit = [NSMutableArray array]; // the cells that change shape light up
+    for (const int id : change.cells)
+        if (const WallCell *c = findCell(id); c && c->web) {
+            c->web.wantsLayer = YES;
+            c->web.layer.borderColor = NSColor.systemGreenColor.CGColor;
+            c->web.layer.borderWidth = 3;
+            [lit addObject:c->web];
+        }
+    showWallNote([NSString stringWithUTF8String:change.message.c_str()]);
+    const CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), duration = selfTest ? 0.2 : 0.8;
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 60
+                                    repeats:YES
+                                      block:^(NSTimer *timer) {
+                                          const double t = std::min(1.0, (CFAbsoluteTimeGetCurrent() - start) / duration);
+                                          if (!layoutBeforeFit) { // the profile was loaded again meanwhile
+                                              [timer invalidate];
+                                              fitting = false;
+                                              return;
+                                          }
+                                          const double eased = t * t * (3 - 2 * t);
+                                          profile.layout = t < 1 ? ww::fitting::blend(from, to, eased) : to;
+                                          placeWebCells();
+                                          if (t < 1)
+                                              return;
+                                          [timer invalidate];
+                                          fitting = false;
+                                          [appDelegate updateCellMasks];
+                                          placeWindows();
+                                          dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                                       static_cast<int64_t>(1.5 * NSEC_PER_SEC)),
+                                                         dispatch_get_main_queue(), ^{
+                                                             for (WKWebView *web in lit)
+                                                                 web.layer.borderWidth = 0;
+                                                         });
+                                      }];
+}
+
+} // namespace
 
 @implementation WonderWallDelegate
 
@@ -1623,7 +2083,12 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     }
     const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                           static_cast<int>(self.adminWidget.bounds.size.height)};
-    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+    ww::Profile saved = profile;
+    if (layoutBeforeFit)
+        saved.layout = *layoutBeforeFit; // the wall fitted cells to their video: offered below
+    adminView = std::make_unique<ww::AdminView>(saved, loadedSettings, bounds, [self adminMetrics]);
+    if (layoutBeforeFit)
+        adminView->offerLayout(profile.layout, "The wall fitted cells to their video. Save keeps it, Discard goes back.");
     if (stoyBeforeAdmin)
         adminView->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     self.adminWidget.admin = adminView.get();
@@ -2027,6 +2492,54 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             green = c && c.greenComponent > 0.6 && c.redComponent < 0.3 && c.blueComponent < 0.3;
         }
         check(green, "the web cell shows the page, edge to edge");
+        NSButton *speaker = cell ? cell->soundButton : nil;
+        check(speaker && speaker.superview == cell->web && speaker.hidden && audioFocus.muted(1),
+              "a web cell starts muted, its speaker hidden until the page plays sound");
+        if (speaker) {
+            const NSRect s = speaker.frame, b = cell->web.bounds;
+            const bool top = cell->web.isFlipped ? s.origin.y < 60 : NSMaxY(s) > b.size.height - 60;
+            check(s.origin.x < 60 && top, "the speaker sits in the top left corner");
+            [speaker performClick:nil];
+            check(!audioFocus.muted(1) && !speaker.hidden, "a click on the speaker lets the cell be heard");
+            [speaker performClick:nil];
+            check(audioFocus.muted(1) && speaker.hidden, "a second click mutes it again");
+        }
+        // A video a little off the cell's shape: the cell glides to fit it,
+        // and Admin View offers the change for Save.
+        if (cell && cell->web) {
+            const bool adminShown = self.adminWindow.visible;
+            [self.adminWindow orderOut:nil];
+            const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
+                                static_cast<int>(self.wallView.bounds.size.height)};
+            const ww::LayoutModel before = profile.layout;
+            const ww::Rect r = profile.layout.cellRect(1, area);
+            const double shape = static_cast<double>(r.width) / r.height * 1.15;
+            fitVideo(1, shape); // reported twice: a shape that stays
+            fitVideo(1, shape);
+            const bool started = fitting;
+            const auto until = Clock::now() + std::chrono::seconds(2);
+            while (fitting && Clock::now() < until)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            const ww::Rect fitted = profile.layout.cellRect(1, area);
+            const NSRect frame = cell->web ? cell->web.frame : NSZeroRect;
+            check(started && !fitting && std::fabs(ww::fitting::mismatch(fitted, shape)) < 0.02 &&
+                      std::fabs(frame.size.width - fitted.width) < 1 && std::fabs(frame.size.height - fitted.height) < 1,
+                  "a cell playing a video a little off its shape glides to fit it");
+            fitVideo(1, shape);
+            check(!fitting, "it fits once");
+            ww::Profile saved = profile;
+            saved.layout = before;
+            ww::AdminView offered(saved, loadedSettings, area);
+            offered.offerLayout(profile.layout, "fitted");
+            check(offered.dirty() && layoutBeforeFit && layoutBeforeFit->toJson() == before.toJson(),
+                  "Admin View offers the fitted layout for Save");
+            profile.layout = before; // back as it was for the checks below
+            layoutBeforeFit.reset();
+            videoFit.reset();
+            placeWebCells();
+            if (adminShown)
+                [self.adminWindow orderFront:nil];
+        }
         backend.requestStop(1);
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
     }

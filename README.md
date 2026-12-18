@@ -1,5 +1,7 @@
 # WonderWall
 
+[![Shamelessly Vibe Coded](https://img.shields.io/badge/shamelessly-vibe%20coded-ff69b4)](https://vibecoded.fyi/)
+
 WonderWall is a native, fullscreen multi-window workspace. It shows selected external applications (browsers, programs) in configurable screen cells, with a built-in clock, news, a logo and a privacy scramble, and an administration view for the layout.
 
 ## Project status
@@ -12,7 +14,7 @@ What the user sees and can do is in the delivered [README.txt](package/common/RE
 
 - Native desktop application; no browser-based UI, iframe, or embedded web engine.
 - One shared C++ codebase for Windows and Ubuntu Linux. macOS is used for development and feasibility testing, not as a production target.
-- Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers.
+- Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers that snap to even parts of the screen and to 16:9 cells; one button makes a cell 16:9.
 - Per-cell application selection, launch, and a dedicated stop action.
 - JSON files for profiles and settings; no database.
 - Fullscreen kiosk operation with a global visual-noise privacy mask and an F10 recovery path to Admin View.
@@ -42,9 +44,11 @@ Holding another program's window inside WonderWall's window works on Windows (`S
 
 ```json
 { "version": 1, "allowCustomCommands": false,
-  "apps": [ { "id": "browser", "name": "Browser",
+  "apps": [ { "id": "browser", "name": "Browser", "group": "Web",
               "command": ["firefox", "--kiosk", "--profile", "/var/lib/wonderwall/ff-cell1"] } ] }
 ```
+
+`"group"` is optional: with groups, Admin View shows a tab per group above its app list (apps without a group under *Other*). A list longer than the panel scrolls with the mouse wheel (or two fingers on a Mac trackpad); selecting a cell scrolls to its app.
 
 **Scramble** (privacy mask), two ways:
 
@@ -65,6 +69,13 @@ Built-in apps are drawn by WonderWall itself, with no process to start:
 - `["wonderwall:rss", URL, ...]`: news from one or more RSS or Atom feeds (`https://...` or `file://...`). In a low or narrow cell it is a ticker scrolling the headlines; in a bigger cell it is a carousel showing one story at a time (headline, summary, time) and sliding on every 9 seconds. Feeds refresh every 10 minutes; when a fetch fails the stories already shown stay up. Ubuntu fetches with `curl`, Windows with WinHTTP, macOS with NSURLSession.
 
 Two cells with the same browser need separate profile directories (`--user-data-dir=` for Chrome/Edge, `--profile` for Firefox); WonderWall logs a warning otherwise.
+
+**TV and sound (macOS for now).** On the Mac a browser `--app=URL` cell is shown by WonderWall itself (WebKit). There:
+
+- A video's fullscreen button fills its cell, not the screen; Esc (in the cell last clicked) or the button again leaves it.
+- `--wonderwall-video-fullscreen` in the command makes the page's video fill the cell by itself: a cookie question is answered with its reject button, a live page's play button is pressed, and a player inside a frame of the page fills the cell too. The Mac catalog has TV news this way (NRK1, NRK2, Al Jazeera, Sky News, DW, Euronews, Bloomberg, CGTN, NHK World), each from its own live page. Chrome on Ubuntu and Windows ignores the flag.
+- Every web cell starts muted and only one cell can be heard: a cell playing sound shows a speaker in its top left corner; click it to hear that cell (the others are muted), click again to mute it. The page cannot unmute itself.
+- A cell a little off the shape of the video that fills it glides until it fits (the rows or columns move, the cell lights up, a note says so). The saved profile stays as it is: Admin View (F10) shows the fitted layout as an unsaved change for Save or Discard.
 
 ## Build
 

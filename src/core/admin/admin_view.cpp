@@ -1,9 +1,11 @@
 #include "core/admin/admin_view.h"
 
 #include "core/admin/profile_edit.h"
+#include "core/layout/fit.h"
 #include "core/version.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iterator>
 
@@ -14,6 +16,7 @@ constexpr int kMargin = 16;
 constexpr int kGap = 8;
 constexpr int kDividerTolerance = 6;
 constexpr int kMinTrackPixels = 24;
+constexpr int kSnapPixels = 8; // a dragged grid line this close to a snap point jumps to it
 
 bool contains(const Rect &r, int x, int y)
 {
@@ -46,6 +49,9 @@ AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMe
     setScreen(screen);
     if (!working_.layout.cells().empty())
         selected_ = working_.layout.cells().front().id;
+    if (const auto groups = settings_.groups(); !groups.empty())
+        tab_ = groups.front();
+    followApp();
 }
 
 void AdminView::setScreen(Rect screen)
@@ -64,6 +70,21 @@ void AdminView::setScreen(Rect screen)
         w = availH * screen.width / std::max(1, screen.height);
     }
     preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
+}
+
+void AdminView::offerLayout(const LayoutModel &layout, std::string why)
+{
+    const auto &have = working_.layout;
+    if (layout.rows() != have.rows() || layout.columns() != have.columns() || layout.cells().size() != have.cells().size())
+        return;
+    for (std::size_t i = 0; i < layout.cells().size(); ++i) {
+        const LayoutCell &a = layout.cells()[i], &b = have.cells()[i];
+        if (a.id != b.id || a.row != b.row || a.column != b.column || a.rowSpan != b.rowSpan || a.columnSpan != b.columnSpan)
+            return;
+    }
+    if (!working_.layout.setRowWeights(layout.rowWeights()) || !working_.layout.setColumnWeights(layout.columnWeights()))
+        return;
+    message_ = std::move(why);
 }
 
 bool AdminView::dirty() const
@@ -134,30 +155,71 @@ std::vector<AdminView::Button> AdminView::buttons() const
                         !look.empty()});
         y += h + kGap;
     }
+    {
+        // The cell gets a video's shape. Lit when it has it already.
+        bool fits = false, possible = false;
+        if (have) {
+            fits = std::abs(fitting::mismatch(working_.layout.cellRect(selected_, screen_), fitting::kVideo)) < 0.005;
+            LayoutModel trial = working_.layout;
+            possible = !fits && fitting::fitCell(&trial, selected_, screen_, fitting::kVideo);
+        }
+        list.push_back({"fit-video", fits ? "Cell is 16:9" : "Fit cell to 16:9 video", {x, y, fullW, h}, fits || possible, fits});
+        y += h + kGap;
+    }
 
     y += metrics_.lineHeight + kGap; // "Application" heading
     const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
-    const auto appButton = [&](std::string id, std::string label, bool active) {
-        Button b{std::move(id), std::move(label), {x, y, fullW, h}, have, active};
-        list.push_back(std::move(b));
-        y += h + 4;
+    // One tab per catalog group (none when there is only one), in rows that
+    // wrap; the list below shows the apps of the chosen tab.
+    const auto groups = settings_.groups();
+    if (groups.size() > 1) {
+        int tx = x;
+        for (const auto &group : groups) {
+            const std::string label = group.empty() ? "Other" : group;
+            const int w = std::min(fullW, ui::textLength(label) * metrics_.charWidth + 20);
+            if (tx > x && tx + w > x + fullW) {
+                tx = x;
+                y += h + 4;
+            }
+            list.push_back({"tab:" + group, label, {tx, y, w, h}, true, group == tab_});
+            tx += w + 4;
+        }
+        y += h + kGap;
+    }
+    // The apps of the open tab, in the space between the tabs and Start /
+    // Stop. When they do not all fit, the list scrolls a row at a time
+    // (mouse wheel or trackpad over it) and a bar at its right shows where.
+    struct Entry
+    {
+        std::string id, label;
+        bool active;
     };
-    appButton("app:", "(none)", have && !current);
+    std::vector<Entry> entries{{"app:", "(none)", have && !current}};
     for (const auto &app : settings_.apps)
-        appButton("app:" + app.id, app.name.empty() ? app.id : app.name,
-                  current && current->appId == app.id);
+        if (groups.size() <= 1 || app.group == tab_)
+            entries.push_back({"app:" + app.id, app.name.empty() ? app.id : app.name, current && current->appId == app.id});
     if (current && current->appId.empty())
-        appButton("app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
-                  true);
-    y += kGap;
+        entries.push_back({"app-custom", "custom: " + (current->command.empty() ? std::string("?") : current->command.front()),
+                           true});
+    const int bottom = panel_.y + panel_.height - kMargin - h;
+    const int quitY = bottom - h - metrics_.lineHeight - 12;
+    const int rowH = h + 4;
+    const int total = static_cast<int>(entries.size());
+    const int visible = std::clamp((quitY - kGap - h - kGap - y + 4) / rowH, 1, std::max(1, total));
+    const int first = std::clamp(appScroll_, 0, std::max(0, total - visible));
+    const int listW = total > visible ? fullW - 10 : fullW;
+    list_ = {{x, y, fullW, visible * rowH - 4}, first, visible, total};
+    for (int i = first; i < first + visible && i < total; ++i)
+        list.push_back({entries[i].id, entries[i].label, {x, y + (i - first) * rowH, listW, h}, have, entries[i].active});
+    y = std::max(quitY - kGap - h, y + visible * rowH - 4 + kGap);
     pair({"start", "Start", {}, have && current != nullptr},
          {"stop", "Stop", {}, have && current != nullptr});
 
     // Save / Discard / Close sit at the bottom of the panel; Quit above them,
     // with the version line in between.
-    const int bottom = panel_.y + panel_.height - kMargin - h;
     list.push_back({"quit", confirmQuit_ ? "Really quit WonderWall?" : "Quit WonderWall",
-                    {x, bottom - h - metrics_.lineHeight - 12, fullW, h}, true, confirmQuit_});
+                    {x, quitY, fullW, h}, true, confirmQuit_});
+
     const int thirdW = (fullW - 2 * kGap) / 3;
     list.push_back({"save", "Save", {x, bottom, thirdW, h}, dirty(), dirty()});
     list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
@@ -170,8 +232,52 @@ void AdminView::select(int cellId)
     if (working_.layout.findCell(cellId)) {
         selected_ = cellId;
         confirmClose_ = false;
+        followApp();
     }
 }
+
+void AdminView::followApp()
+{
+    const auto groups = settings_.groups();
+    const AppSpec *app = working_.appForCell(selected_);
+    const CatalogApp *entry = app && !app->appId.empty() ? settings_.find(app->appId) : nullptr;
+    if (entry)
+        tab_ = entry->group;
+    else if (std::find(groups.begin(), groups.end(), tab_) == groups.end())
+        tab_ = groups.empty() ? std::string() : groups.front();
+    showCurrentApp();
+}
+
+void AdminView::showCurrentApp()
+{
+    appScroll_ = 0;
+    const std::string id = [&] {
+        const AppSpec *app = working_.appForCell(selected_);
+        return app ? (app->appId.empty() ? std::string("app-custom") : "app:" + app->appId) : std::string("app:");
+    }();
+    for (int pass = 0; pass < 2; ++pass) { // lay out, then scroll to the row of the cell's app
+        bool shown = false;
+        for (const auto &button : buttons())
+            shown = shown || button.id == id;
+        if (shown)
+            return;
+        int row = 0, found = -1; // its row: "(none)" first, then the tab's apps in catalog order
+        const auto groups = settings_.groups();
+        for (const auto &app : settings_.apps)
+            if (groups.size() <= 1 || app.group == tab_) {
+                ++row;
+                if ("app:" + app.id == id)
+                    found = row;
+            }
+        if (id == "app-custom")
+            found = row + 1; // last
+        if (found < 0)
+            return; // not in this tab: its top
+        appScroll_ = std::max(0, found - list_.visible + 1);
+    }
+}
+
+
 
 void AdminView::moveSelection(int dx, int dy)
 {
@@ -205,7 +311,7 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
         const int left = cellAt(xs[i] - 1, y);
         const LayoutCell *cell = working_.layout.findCell(left);
         if (cell && cell->column + cell->columnSpan == static_cast<int>(i)) {
-            *drag = {true, true, static_cast<int>(i)};
+            *drag = {true, true, static_cast<int>(i), -1, {}};
             return true;
         }
     }
@@ -216,14 +322,14 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
         const int above = cellAt(x, ys[i] - 1);
         const LayoutCell *cell = working_.layout.findCell(above);
         if (cell && cell->row + cell->rowSpan == static_cast<int>(i)) {
-            *drag = {true, false, static_cast<int>(i)};
+            *drag = {true, false, static_cast<int>(i), -1, {}};
             return true;
         }
     }
     return false;
 }
 
-void AdminView::dragTo(int x, int y)
+void AdminView::dragTo(int x, int y, bool free)
 {
     const auto edges = drag_.columns ? working_.layout.columnEdges(preview_)
                                      : working_.layout.rowEdges(preview_);
@@ -236,7 +342,49 @@ void AdminView::dragTo(int x, int y)
     const int hi = edges[i + 1] - kMinTrackPixels;
     if (lo >= hi)
         return;
-    const int pos = std::clamp(drag_.columns ? x : y, lo, hi);
+    int pos = std::clamp(drag_.columns ? x : y, lo, hi);
+    drag_.snapped = -1;
+    drag_.why.clear();
+    if (!free) {
+        // Snap points near the pointer: simple parts of the screen, and where
+        // a cell beside the line would be 16:9 (the line moves only that one
+        // edge of it, so its other side stays put).
+        struct Target
+        {
+            double at;
+            std::string why;
+        };
+        std::vector<Target> targets;
+        const double from = edges.front(), length = edges.back() - edges.front();
+        for (const auto &[n, d] : {std::pair{1, 2}, {1, 3}, {2, 3}, {1, 4}, {3, 4}})
+            targets.push_back({from + length * n / d, std::to_string(n) + "/" + std::to_string(d)});
+        const auto rects = working_.layout.cellRects(preview_);
+        const auto &cells = working_.layout.cells();
+        for (std::size_t c = 0; c < cells.size(); ++c) {
+            const LayoutCell &cell = cells[c];
+            const Rect &r = rects[c];
+            const int start = drag_.columns ? cell.column : cell.row;
+            const int end = start + (drag_.columns ? cell.columnSpan : cell.rowSpan);
+            const double size = drag_.columns ? r.width : r.height;
+            const double want = drag_.columns ? r.height * fitting::kVideo : r.width / fitting::kVideo;
+            const std::string why = "Cell " + std::to_string(cell.id) + " 16:9";
+            if (end == drag_.edge)
+                targets.push_back({edges[i] + want - size, why}); // the cell before the line
+            else if (start == drag_.edge)
+                targets.push_back({edges[i] - (want - size), why}); // the cell after it
+        }
+        double best = kSnapPixels + 1;
+        for (const auto &target : targets) {
+            const int at = static_cast<int>(std::lround(target.at));
+            const int raw = drag_.columns ? x : y;
+            if (at < lo || at > hi || std::abs(at - raw) >= best)
+                continue;
+            best = std::abs(at - raw);
+            pos = at;
+            drag_.snapped = at;
+            drag_.why = target.why;
+        }
+    }
     const double first = pos - edges[i - 1];
     const double second = edges[i + 1] - pos;
     if (drag_.columns)
@@ -290,6 +438,13 @@ AdminView::Action AdminView::press(const Button &button)
             layoutChanged("Cell " + std::to_string(sel) + " split.");
         else
             message_ = error;
+    } else if (button.id == "fit-video") {
+        if (button.active)
+            message_ = "Cell " + std::to_string(sel) + " is 16:9 already.";
+        else if (fitting::fitCell(&working_.layout, sel, screen_, fitting::kVideo))
+            layoutChanged("Cell " + std::to_string(sel) + " is 16:9 now: a video fills it with no bars.");
+        else
+            message_ = "Cell " + std::to_string(sel) + " cannot be 16:9: the cells around it would get too small.";
     } else if (button.id == "merge-right" || button.id == "merge-down") {
         const int other = edit::neighbour(working_, sel, button.id == "merge-right" ? 1 : 0,
                                           button.id == "merge-down" ? 1 : 0);
@@ -346,6 +501,9 @@ AdminView::Action AdminView::press(const Button &button)
         } else {
             message_ = error;
         }
+    } else if (button.id.rfind("tab:", 0) == 0) {
+        tab_ = button.id.substr(4);
+        appScroll_ = 0;
     } else if (button.id.rfind("app:", 0) == 0) {
         const std::string appId = button.id.substr(4);
         if (edit::setApp(&working_, settings_, sel, appId, &error))
@@ -417,15 +575,20 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
             select(id);
         return {};
     }
+    case Kind::Scroll:
+        buttons(); // where the app list is now
+        if (contains(list_.area, event.x, event.y))
+            appScroll_ = std::clamp(list_.first + event.rows, 0, std::max(0, list_.total - list_.visible));
+        return {};
     case Kind::MouseMove:
         if (drag_.active)
-            dragTo(event.x, event.y);
+            dragTo(event.x, event.y, event.shift);
         return {};
     case Kind::MouseUp:
         if (drag_.active) {
-            dragTo(event.x, event.y);
+            dragTo(event.x, event.y, event.shift);
             drag_.active = false;
-            layoutChanged("Size changed.");
+            layoutChanged(drag_.why.empty() ? "Size changed." : "Size changed: snapped to " + drag_.why + ".");
         }
         return {};
     case Kind::KeyDown:
@@ -508,7 +671,10 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         }
         if (r.height >= 2 * m.lineHeight + kGap) {
             std::string name = "(no app)";
-            if (app)
+            const CatalogApp *entry = app && !app->appId.empty() ? settings_.find(app->appId) : nullptr;
+            if (entry && !entry->name.empty())
+                name = entry->name;
+            else if (app)
                 name = !app->name.empty() ? app->name : !app->appId.empty() ? app->appId
                                                          : app->command.empty() ? "?" : app->command.front();
             out->text(tx, ty, app ? c::text : c::textDim, fit(name, tw, m));
@@ -520,6 +686,20 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     if (const LayoutCell *sel = working_.layout.findCell(selected_)) {
         (void)sel;
         out->frame(previewCellRect(selected_), c::selection, 3);
+    }
+    // A dragged grid line that snapped: a guide across the preview, and why.
+    if (drag_.active && drag_.snapped >= 0) {
+        const Rect line = drag_.columns ? Rect{drag_.snapped - 1, preview_.y, 3, preview_.height}
+                                        : Rect{preview_.x, drag_.snapped - 1, preview_.width, 3};
+        out->fill(line, c::guide);
+        const int w = (ui::textLength(drag_.why) + 2) * m.charWidth;
+        const Rect tag = drag_.columns ? Rect{std::min(drag_.snapped + 6, preview_.x + preview_.width - w), preview_.y + 6, w,
+                                              m.lineHeight + 4}
+                                       : Rect{preview_.x + 6, std::max(preview_.y, drag_.snapped - m.lineHeight - 10), w,
+                                              m.lineHeight + 4};
+        out->fill(tag, c::panel);
+        out->frame(tag, c::guide, 1);
+        out->text(tag.x + m.charWidth, tag.y + 2, c::guide, drag_.why);
     }
 
     // Side panel.
@@ -542,7 +722,7 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
               fit("Version " + version(), pw, m));
     bool headingDone = false;
     for (const auto &button : buttons()) {
-        if (!headingDone && button.id.rfind("app", 0) == 0) {
+        if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0)) {
             out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, "Application");
             headingDone = true;
         }
@@ -554,12 +734,23 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
                   fit(button.label, button.rect.width - 16, m));
     }
 
+    // The app list's scroll bar, when it does not all fit.
+    if (list_.total > list_.visible) {
+        const Rect &a = list_.area;
+        const Rect track{a.x + a.width - 6, a.y, 6, a.height};
+        out->fill(track, c::buttonDisabled);
+        const int thumbH = std::max(16, a.height * list_.visible / list_.total);
+        const int thumbY = a.y + (a.height - thumbH) * list_.first / std::max(1, list_.total - list_.visible);
+        out->fill({track.x, thumbY, track.width, thumbH}, c::divider);
+    }
+
     // Message bar.
+
     out->fill(bar_, c::panel);
     const int bx = bar_.x + kMargin, bw = bar_.width - 2 * kMargin;
     out->text(bx, bar_.y + kGap, c::text, fit(message_, bw, m));
     out->text(bx, bar_.y + kGap + m.lineHeight, c::textDim,
-              fit("Click a cell to select it. Drag grid lines to resize. Arrows move. Esc or F10 closes.", bw, m));
+              fit("Click a cell to select it. Drag grid lines to resize (they snap; Shift: freely). Arrows move. Esc or F10 closes.", bw, m));
 }
 
 } // namespace ww

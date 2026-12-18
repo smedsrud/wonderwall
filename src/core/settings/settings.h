@@ -27,6 +27,7 @@ struct CatalogApp
     std::string id;
     std::string name;
     std::vector<std::string> command;
+    std::string group; // a heading in Admin View's app list, e.g. "TV"; may be empty
 };
 
 struct Settings
@@ -35,6 +36,9 @@ struct Settings
     std::vector<CatalogApp> apps;
 
     const CatalogApp *find(const std::string &id) const noexcept;
+    // The groups in catalog order, each once; apps without a group come last,
+    // under "".
+    std::vector<std::string> groups() const;
     bool validate(std::string *error = nullptr) const;
     std::string toJson() const;
     static bool fromJson(const std::string &text, Settings *out, std::string *error = nullptr);
@@ -65,6 +69,11 @@ std::vector<std::string> lintProfile(const Profile &profile);
 // Chromium family: Chrome, Chromium, Edge, Brave), or empty for anything
 // else. The macOS shell shows such cells itself, without a frame.
 std::string browserAppUrl(const std::vector<std::string> &command);
+// "--wonderwall-video-fullscreen" in a web cell's command: once the page has
+// a video, it fills the cell (the play button of a live page is pressed
+// first). Leaving fullscreen keeps it out until the page loads again. Only
+// the macOS shell acts on it; Chrome ignores the flag.
+bool wantsVideoFullscreen(const std::vector<std::string> &command);
 
 bool isValidAppId(const std::string &id) noexcept;
 

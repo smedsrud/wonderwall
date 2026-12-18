@@ -8,6 +8,30 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   is not started on the Mac; on Ubuntu and Windows the same entry runs real
   Chrome. Links that would open a new window load in the cell. A video's
   fullscreen button fills the cell, not the screen (Esc leaves it).
+  With `--wonderwall-video-fullscreen` in the command, the video fills the
+  cell by itself once it plays, also a player inside a frame of the page. A
+  cookie question is answered with its reject button, and a live page's play
+  button ("Se direkte" on tv.nrk.no) is pressed. Leaving fullscreen keeps it
+  out until the page loads again. Chrome on Ubuntu and Windows ignores the
+  flag.
+- **Sound:** every web cell starts muted, and only one cell can be heard. A
+  cell whose page plays sound shows a speaker in its top left corner
+  (players keep their controls at the bottom):
+  click it to hear that cell (the others are muted), click again to mute it.
+  The page cannot unmute itself. Other programs and Ubuntu/Windows are not
+  covered yet.
+- **Cells fit their video:** when a web cell plays a video that fills it
+  (fullscreen in the cell, or `--wonderwall-video-fullscreen`) and the cell
+  is off the video's shape (more than 3 %), the rows or columns glide
+  until it fits, the cell lights up and a note at the bottom of the wall says
+  so. The shape must be seen twice, two seconds apart (not a short ad). All
+  video cells are fitted together, since cells in a row share its height and
+  cells in a column its width: the rows, the columns or both move, whichever
+  is simplest, and where not all can fit (two videos corner to corner on a
+  16:10 screen) they share what is off. A video already counted changes
+  nothing again, so the cells settle. A standing (9:16) video
+  far off its cell is taken for an ad and not counted. The saved profile is not changed: Admin View (F10) shows the fitted
+  layout as an unsaved change, Save keeps it, Discard goes back.
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
   does not let one app take over another app's windows.
@@ -51,9 +75,9 @@ Admin View saves over the profile.
 | Action | How |
 |---|---|
 | Select a cell | Click it, or use the arrow keys |
-| Resize | Drag a grid line |
+| Resize | Drag a grid line. It snaps to 1/2, 1/3, 2/3, 1/4, 3/4 of the screen and to where a cell beside it is 16:9 (a blue line says which); hold Shift to place it freely. *Fit cell to 16:9 video* changes the rows (or columns) so the selected cell is 16:9 |
 | Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
-| Choose an app | Click it in the *Application* list (from `settings.json`) |
+| Choose an app | Click it in the *Application* list (from `settings.json`); with groups in the catalog, a tab per group above the list. A long list scrolls with the mouse wheel or two fingers on the trackpad |
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** or *Quit WonderWall* (pressed twice) quits and stops all apps |
@@ -96,6 +120,9 @@ the first Chrome (Admin View refuses to save that):
  "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-chrome-1",
              "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
 ```
+
+An entry may have a `"group"` (e.g. `"TV"`): Admin View lists the apps by
+group.
 
 Firefox works the same way with `--profile DIR --no-remote` (the folder must
 exist). Safari cannot run several independent instances, so it is not

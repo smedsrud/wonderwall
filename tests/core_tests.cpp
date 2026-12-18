@@ -6,12 +6,14 @@
 #include "core/json/json.h"
 #include "core/log/log_file.h"
 #include "core/layout/layout_model.h"
+#include "core/layout/fit.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
+#include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
 #include "core/ui/truetype.h"
@@ -650,10 +652,15 @@ void testSettingsAndCatalog()
     std::string error;
     Settings settings;
     require(Settings::fromJson(R"({"version":1,"allowCustomCommands":false,"apps":[
-        {"id":"browser","name":"Browser","command":["firefox","--kiosk"]},
+        {"id":"browser","name":"Browser","group":"Web","command":["firefox","--kiosk"]},
         {"id":"clock","command":["xclock"]}]})", &settings, &error), "settings parse");
     require(!settings.allowCustomCommands && settings.find("browser") && !settings.find("nope"),
             "catalog lookup");
+    require(settings.find("browser")->group == "Web" && settings.find("clock")->group.empty(), "a catalog app may name its group");
+    settings.apps.push_back({"tv", "TV", {"x"}, "TV"});
+    settings.apps.push_back({"web2", "Web 2", {"y"}, "Web"});
+    require(settings.groups() == std::vector<std::string>{"Web", "TV", ""}, "groups in catalog order, ungrouped last");
+    settings.apps.resize(2);
     Settings again;
     require(Settings::fromJson(settings.toJson(), &again, &error) && again.toJson() == settings.toJson(),
             "settings round trip");
@@ -666,6 +673,7 @@ void testSettingsAndCatalog()
     rejectSettings(R"({"version":1,"apps":[{"id":"a","command":["x"]},{"id":"a","command":["y"]}]})", "duplicate app id");
     rejectSettings(R"({"version":1,"apps":[{"id":"a","command":[]}]})", "empty catalog command");
     rejectSettings(R"({"version":1,"allowCustom":true})", "misspelled settings field");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","group":3,"command":["x"]}]})", "a group is text");
 
     // Profile refers to the catalog by id.
     const std::string layout = LayoutModel::standardThreeCell().toJson();
@@ -716,6 +724,23 @@ void testSettingsAndCatalog()
             "broken settings fail closed");
 }
 
+void testAudioFocus()
+{
+    ui::AudioFocus focus;
+    require(focus.muted(1) && focus.muted(2) && focus.heard() == 0, "every cell starts muted");
+    focus.toggle(2);
+    require(!focus.muted(2) && focus.muted(1), "the sound button lets that cell be heard");
+    focus.toggle(1);
+    require(!focus.muted(1) && focus.muted(2), "another cell's button mutes the one heard before");
+    focus.toggle(1);
+    require(focus.muted(1) && focus.muted(2) && focus.heard() == 0, "the heard cell's button mutes it: none is heard");
+    focus.toggle(3);
+    focus.forget(2);
+    require(!focus.muted(3), "forgetting another cell changes nothing");
+    focus.forget(3);
+    require(focus.muted(3) && focus.heard() == 0, "a stopped cell comes back muted");
+}
+
 void testBrowserAppUrl()
 {
     require(browserAppUrl({"/Applications/Google Chrome.app", "--user-data-dir=/tmp/a", "--app=https://www.yr.no"}) ==
@@ -727,6 +752,11 @@ void testBrowserAppUrl()
     require(browserAppUrl({"/usr/bin/xclock", "--app=x"}).empty(), "other programs are never web pages");
     require(browserAppUrl({"firefox", "--app=https://x"}).empty(), "Firefox has no --app mode");
     require(browserAppUrl({}).empty() && browserAppUrl({"chrome", "--app="}).empty(), "empty input gives nothing");
+    require(wantsVideoFullscreen({"chrome", "--app=https://tv.nrk.no/direkte/nrk1", "--wonderwall-video-fullscreen"}),
+            "a web cell can ask for its video in fullscreen");
+    require(!wantsVideoFullscreen({"chrome", "--app=https://tv.nrk.no/direkte/nrk1"}), "without the flag it does not");
+    require(!wantsVideoFullscreen({"/usr/bin/xclock", "--wonderwall-video-fullscreen"}) && !wantsVideoFullscreen({}),
+            "only web cells have videos to fill the cell with");
 }
 
 void testBrowserLint()
@@ -762,15 +792,35 @@ AdminView::Action click(AdminView &view, int x, int y)
 
 AdminView::Action clickButton(AdminView &view, const std::string &id)
 {
-    for (const auto &b : view.buttons()) {
-        if (b.id == id) {
-            require(b.enabled, ("button is enabled: " + id).c_str());
-            return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
+    const auto find = [&](AdminView::Button *out) {
+        for (const auto &b : view.buttons())
+            if (b.id == id) {
+                *out = b;
+                return true;
+            }
+        return false;
+    };
+    AdminView::Button b;
+    bool found = find(&b);
+    if (!found && id.rfind("app:", 0) == 0) { // the app may be on another tab
+        std::vector<AdminView::Button> tabs;
+        for (const auto &t : view.buttons())
+            if (t.id.rfind("tab:", 0) == 0)
+                tabs.push_back(t);
+        for (const auto &t : tabs) {
+            click(view, t.rect.x + t.rect.width / 2, t.rect.y + t.rect.height / 2);
+            if ((found = find(&b)))
+                break;
         }
+    }
+    if (found) {
+        require(b.enabled, ("button is enabled: " + id).c_str());
+        return click(view, b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
     }
     require(false, ("button exists: " + id).c_str());
     return {};
 }
+
 
 bool buttonEnabled(const AdminView &view, const std::string &id)
 {
@@ -784,6 +834,170 @@ void clickCell(AdminView &view, int id)
 {
     const Rect r = view.previewCellRect(id);
     click(view, r.x + r.width / 2, r.y + r.height / 2);
+}
+
+void testFitting()
+{
+    using namespace ww::fitting;
+    require(std::abs(mismatch({0, 0, 1920, 1080}, kVideo)) < 1e-9 && mismatch({0, 0, 960, 1080}, kVideo) < -0.4 &&
+                mismatch({0, 0, 1920, 600}, kVideo) > 0.5,
+            "fit: mismatch says how far off a cell is, and which way");
+    require(aspectName(kVideo) == "16:9" && aspectName(4.0 / 3) == "4:3" && aspectName(2.39) == "2.39:1",
+            "fit: shapes have names");
+
+    // 2 x 2 on a 16:10 screen: every cell is 960 x 600, a little too tall for 16:9.
+    const Rect area{0, 0, 1920, 1200};
+    LayoutModel grid(2, 2);
+    const int topLeft = grid.cells()[0].id, topRight = grid.cells()[1].id, bottomLeft = grid.cells()[2].id;
+    LayoutModel fitted = grid;
+    require(fitCell(&fitted, topLeft, area, kVideo), "fit: a cell can be made 16:9");
+    require(std::abs(mismatch(fitted.cellRect(topLeft, area), kVideo)) < 0.01, "fit: the cell is 16:9");
+    require(fitted.columnWeights() == grid.columnWeights() && fitted.cellRect(topLeft, area).width == 960,
+            "fit: the cheaper way is taken (the rows here; the columns stay)");
+    LayoutModel tall = LayoutModel::standardThreeCell();
+    require(!fitCell(&tall, tall.cells()[0].id, {0, 0, 1920, 1080}, kVideo) &&
+                tall.toJson() == LayoutModel::standardThreeCell().toJson(),
+            "fit: a cell that cannot be 16:9 leaves the layout as it was");
+
+    // Blending, for the animation.
+    const LayoutModel half = blend(grid, fitted, 0.5);
+    const int h0 = grid.cellRect(topLeft, area).height, h1 = fitted.cellRect(topLeft, area).height;
+    require(blend(grid, fitted, 0).cellRect(topLeft, area) == grid.cellRect(topLeft, area) &&
+                blend(grid, fitted, 1).cellRect(topLeft, area) == fitted.cellRect(topLeft, area) &&
+                std::abs(half.cellRect(topLeft, area).height - (h0 + h1) / 2) <= 1,
+            "fit: blend goes from one layout to the other");
+
+    // The wall: every video cell is fitted, together.
+    VideoFit wall;
+    VideoFit::Change change;
+    // The page reports every two seconds: a shape counts the second time.
+    const auto shown = [&](const LayoutModel &layout, int cell, double shape) {
+        wall.videoShown(layout, area, cell, shape, &change);
+        return wall.videoShown(layout, area, cell, shape, &change);
+    };
+    const auto off = [&](const LayoutModel &layout, int cell) { return std::abs(mismatch(layout.cellRect(cell, area), kVideo)); };
+    require(!VideoFit().videoShown(grid, area, topLeft, kVideo, &change), "fit: one report is not enough (an ad?)");
+    require(shown(grid, topLeft, kVideo) && off(change.layout, topLeft) < 0.01 &&
+                change.message.find("Cell " + std::to_string(topLeft) + " now fits its 16:9 video") == 0,
+            "fit: a video in a cell that is a little off fits it");
+    const LayoutModel now = change.layout;
+    require(!shown(now, topLeft, kVideo), "fit: once is enough");
+    require(!shown(now, topRight, kVideo), "fit: a video beside it, in the same row, fits already");
+    // A third video, below the first: all three cannot be 16:9 on 16:10, so
+    // they share what is off, every one closer than the new one was.
+    require(shown(now, bottomLeft, kVideo) &&
+                std::max({off(change.layout, topLeft), off(change.layout, topRight), off(change.layout, bottomLeft)}) <
+                    off(now, bottomLeft) - 0.05 &&
+                change.message.find("as well as the grid allows") != std::string::npos,
+            "fit: a third video is fitted together with the other two");
+    {
+        VideoFit column;
+        VideoFit::Change c;
+        const auto twice = [&](const LayoutModel &l, int cell) {
+            column.videoShown(l, area, cell, kVideo, &c);
+            return column.videoShown(l, area, cell, kVideo, &c);
+        };
+        require(twice(grid, topLeft), "fit: column: the first video fits");
+        const LayoutModel first = c.layout;
+        require(twice(first, bottomLeft) && off(c.layout, topLeft) < 0.01 && off(c.layout, bottomLeft) < 0.01 &&
+                    c.message.find("now fits") != std::string::npos,
+                "fit: two videos in one column both fit (the first does not win)");
+        // Corner to corner on 16:10 both cannot be 16:9: they share what is off.
+        VideoFit corner;
+        const int bottomRight = grid.cells()[3].id;
+        corner.videoShown(grid, area, topLeft, kVideo, &c);
+        corner.videoShown(grid, area, topLeft, kVideo, &c);
+        const LayoutModel one = c.layout;
+        corner.videoShown(one, area, bottomRight, kVideo, &c);
+        require(corner.videoShown(one, area, bottomRight, kVideo, &c) &&
+                    std::abs(off(c.layout, topLeft) - off(c.layout, bottomRight)) < 0.03 &&
+                    std::max(off(c.layout, topLeft), off(c.layout, bottomRight)) < off(one, bottomRight) - 0.01 &&
+                    c.message.find("as well as the grid allows") != std::string::npos,
+                "fit: videos corner to corner get the same treatment");
+    }
+    require(!shown(grid, bottomLeft, 9.0 / 16) && !shown(grid, bottomLeft, 0),
+            "fit: a shape far off, or no video, changes nothing");
+    wall.reset();
+    require(shown(now, bottomLeft, kVideo), "fit: after a reset every cell can fit again");
+    {
+        // Video | clock | a narrow video, over a row of web pages (1512 x 982):
+        // the narrow one is far off 16:9, and fitted with the first all the same.
+        const Rect mac{0, 0, 1512, 982};
+        LayoutModel row(2, 4);
+        require(row.setColumnWeights({636, 306, 291, 278}) && row.setRowWeights({1, 1.4}) &&
+                    row.mergeCells(row.cells()[1].id, row.cells()[2].id),
+                "fit: the row of three is laid out");
+        int first = 0, narrow = 0;
+        for (const auto &cell : row.cells())
+            if (cell.row == 0 && cell.column == 0)
+                first = cell.id;
+            else if (cell.row == 0 && cell.column == 3)
+                narrow = cell.id;
+        require(mismatch(row.cellRect(narrow, mac), kVideo) < -0.5, "fit: the narrow cell is far off");
+        VideoFit both;
+        VideoFit::Change c;
+        both.videoShown(row, mac, first, kVideo, &c);
+        require(both.videoShown(row, mac, first, kVideo, &c), "fit: the first video fits");
+        const LayoutModel one = c.layout;
+        both.videoShown(one, mac, narrow, kVideo, &c);
+        require(both.videoShown(one, mac, narrow, kVideo, &c) &&
+                    std::abs(mismatch(c.layout.cellRect(first, mac), kVideo)) < 0.02 &&
+                    std::abs(mismatch(c.layout.cellRect(narrow, mac), kVideo)) < 0.02,
+                "fit: a narrow video in the same row is fitted too, with the first");
+    }
+
+    // Admin View: "Fit cell to 16:9 video", and grid lines that snap.
+    Settings settings;
+    Profile profile;
+    profile.layout = LayoutModel(2, 2);
+    const Rect screen{0, 0, 1920, 1200};
+    AdminView view(profile, settings, screen);
+    const int left = profile.layout.cells()[0].id;
+    clickCell(view, left);
+    clickButton(view, "fit-video");
+    require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), kVideo)) < 0.01 && view.dirty(),
+            "admin: Fit 16:9 makes the selected cell 16:9");
+    bool lit = false;
+    for (const auto &b : view.buttons())
+        lit = lit || (b.id == "fit-video" && b.active);
+    require(lit, "admin: the button shows the cell is 16:9 already");
+
+    // What the wall fitted while it ran shows as an unsaved change.
+    AdminView offered(profile, settings, screen);
+    offered.offerLayout(now, "fitted");
+    require(offered.dirty() && offered.message() == "fitted" &&
+                offered.profile().layout.cellRect(topLeft, area) == now.cellRect(topLeft, area),
+            "admin: a layout the wall fitted is offered for Save");
+    clickButton(offered, "discard");
+    require(!offered.dirty(), "admin: Discard goes back to the saved layout");
+    AdminView other(profile, settings, screen);
+    other.offerLayout(LayoutModel(3, 1), "x");
+    require(!other.dirty(), "admin: another layout's sizes are not offered");
+
+    AdminView drag(profile, settings, screen);
+    const Rect p = drag.previewRect();
+    const auto xs = drag.profile().layout.columnEdges(p);
+    const int third = p.x + p.width / 3, y = p.y + p.height / 2;
+    drag.handle({ui::InputEvent::Kind::MouseDown, xs[1], y});
+    drag.handle({ui::InputEvent::Kind::MouseMove, third + 5, y});
+    ui::DisplayList guide;
+    drag.render(&guide);
+    drag.handle({ui::InputEvent::Kind::MouseUp, third + 5, y});
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - third) <= 1 &&
+                drag.message().find("1/3") != std::string::npos,
+            "admin: a grid line near a third snaps to it");
+    drag.handle({ui::InputEvent::Kind::MouseDown, third, y});
+    ui::InputEvent freeUp{ui::InputEvent::Kind::MouseUp, third + 5, y};
+    freeUp.shift = true;
+    drag.handle(freeUp);
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - (third + 5)) <= 1, "admin: with Shift it does not snap");
+    // A cell beside the line snaps to 16:9: a left cell half as tall as the preview.
+    const int video = p.x + static_cast<int>(std::lround(drag.previewCellRect(left).height * kVideo));
+    drag.handle({ui::InputEvent::Kind::MouseDown, third + 5, y});
+    drag.handle({ui::InputEvent::Kind::MouseUp, video - 4, y});
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - video) <= 1 &&
+                drag.message().find("16:9") != std::string::npos,
+            "admin: a grid line snaps to where the cell beside it is 16:9");
 }
 
 void testConfigCli()
@@ -966,8 +1180,8 @@ void testAdminView()
             "the pointer becomes a resize arrow over a grid line, only there");
     const double before = view.profile().layout.columnWeights()[0];
     view.handle({ui::InputEvent::Kind::MouseDown, lineX, lineY});
-    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY});
-    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY});
+    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY, ui::Key::Unknown, 0, true}); // Shift: no snapping
+    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY, ui::Key::Unknown, 0, true}); // Shift: no snapping
     const auto after = view.profile().layout.columnEdges(p);
     require(std::abs(after[1] - (lineX + 200)) <= 1, "dragging a grid line moves it with the mouse");
     require(view.profile().layout.columnWeights()[0] > before, "the left column grew");
@@ -1109,10 +1323,148 @@ void testAdminView()
         if (b.id == "discard") // back to two columns, mouse still held
             dragging.handle({ui::InputEvent::Kind::MouseDown, b.rect.x + 2, b.rect.y + 2});
     }
-    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy});
-    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy});
+    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy, ui::Key::Unknown, 0, true}); // Shift: no snapping
+    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy, ui::Key::Unknown, 0, true}); // Shift: no snapping
     require(dragging.profile().layout.columns() == 2 && dragging.profile().layout.validate(),
             "a layout change during a drag cancels the drag safely");
+
+    // Catalog groups as tabs: the app list shows one group at a time.
+    {
+        Settings tv;
+        for (int i = 0; i < 6; ++i)
+            tv.apps.push_back({"tv-" + std::to_string(i), "Channel " + std::to_string(i), {"x"}, "TV"});
+        tv.apps.push_back({"web", "Page", {"y"}, "Web"});
+        tv.apps.push_back({"clock", "Clock", {"xclock"}});
+        const auto has = [](const AdminView &v, const std::string &id) {
+            for (const auto &b : v.buttons())
+                if (b.id == id)
+                    return true;
+            return false;
+        };
+        const auto activeTab = [](const AdminView &v) {
+            for (const auto &b : v.buttons())
+                if (b.id.rfind("tab:", 0) == 0 && b.active)
+                    return b.id;
+            return std::string();
+        };
+        AdminView v(profile, tv, {0, 0, 1280, 800});
+        require(has(v, "tab:TV") && has(v, "tab:Web") && has(v, "tab:") && activeTab(v) == "tab:TV",
+                "one tab per group (ungrouped last), the first one open");
+        require(has(v, "app:tv-5") && !has(v, "app:web") && !has(v, "app:clock") && has(v, "app:"),
+                "the list shows the open tab's apps and (none)");
+        clickButton(v, "tab:");
+        require(has(v, "app:clock") && !has(v, "app:tv-0"), "a tab click shows that group");
+        clickCell(v, 2);
+        clickButton(v, "app:web");
+        require(activeTab(v) == "tab:Web" && v.profile().appForCell(2)->appId == "web", "choosing switches to its tab");
+        clickCell(v, 1);
+        clickButton(v, "app:tv-2");
+        clickCell(v, 2);
+        require(activeTab(v) == "tab:Web", "selecting a cell opens the tab of its app");
+        clickCell(v, 1);
+        require(activeTab(v) == "tab:TV", "... for every cell");
+        bool heading = false;
+        ui::DisplayList drawn;
+        v.render(&drawn);
+        for (const auto &cmd : drawn.commands())
+            heading = heading || cmd.text == "Other";
+        require(heading, "apps without a group are under Other");
+        const auto all = v.buttons();
+        bool apart = true;
+        for (const auto &a : all)
+            for (const auto &b : all)
+                apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
+                                  a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
+        require(apart, "tabs and buttons do not overlap");
+    }
+
+    // A tab with more apps than the panel has room for scrolls.
+    {
+        Settings many;
+        for (int i = 0; i < 30; ++i)
+            many.apps.push_back({"tv-" + std::to_string(i), "Channel " + std::to_string(i), {"x"}, "TV"});
+        many.apps.push_back({"web", "Page", {"y"}, "Web"});
+        const auto ids = [](const AdminView &v) {
+            std::set<std::string> out;
+            for (const auto &b : v.buttons())
+                out.insert(b.id);
+            return out;
+        };
+        const auto rectOf = [](const AdminView &v, const std::string &id) {
+            for (const auto &b : v.buttons())
+                if (b.id == id)
+                    return b.rect;
+            return Rect{};
+        };
+        for (const Rect size : {Rect{0, 0, 1280, 800}, Rect{0, 0, 1920, 1080}, Rect{0, 0, 1440, 900}}) {
+            AdminView v(profile, many, size);
+            const auto first = ids(v);
+            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("start") &&
+                        first.count("quit"),
+                    "a long list shows its top rows; Start, Stop and Quit stay");
+            const Rect row = rectOf(v, "app:tv-0");
+            const auto wheel = [&](int x, int y, int rows) {
+                ui::InputEvent e;
+                e.kind = ui::InputEvent::Kind::Scroll;
+                e.x = x;
+                e.y = y;
+                e.rows = rows;
+                v.handle(e);
+            };
+            wheel(row.x + 5, row.y + 5, 3);
+            require(!ids(v).count("app:") && ids(v).count("app:tv-3") && rectOf(v, "app:tv-3").y == row.y,
+                    "the wheel over the list scrolls it a row at a time");
+            wheel(row.x + 5, row.y + 5, 1000);
+            require(ids(v).count("app:tv-29") && !ids(v).count("app:tv-0"), "it stops at the end");
+            wheel(row.x + 5, row.y + 5, -1000);
+            require(ids(v).count("app:") && ids(v).count("app:tv-0"), "and at the top");
+            const Rect cell = v.previewCellRect(1);
+            wheel(cell.x + 5, cell.y + 5, 3);
+            require(ids(v).count("app:"), "the wheel elsewhere does not scroll the list");
+            const auto all = v.buttons();
+            bool apart = true;
+            for (const auto &a : all)
+                for (const auto &b : all)
+                    apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
+                                      a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
+            require(apart, "the scrolled list never covers Start, Stop or Quit");
+            ui::DisplayList drawn;
+            v.render(&drawn);
+            bool bar = false;
+            for (const auto &cmd : drawn.commands())
+                bar = bar || (cmd.kind == ui::DrawCommand::Kind::Fill && cmd.color == ui::colors::divider &&
+                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + (rectOf(v, "start").width * 2 + 8));
+            require(bar, "a bar beside the list shows where it is");
+        }
+        AdminView v(profile, many, {0, 0, 1280, 800});
+        clickCell(v, 2);
+        clickButton(v, "app:tv-0");
+        for (int i = 0; i < 30 && !v.profile().appForCell(2)->appId.ends_with("25"); ++i) {
+            ui::InputEvent e;
+            e.kind = ui::InputEvent::Kind::Scroll;
+            const Rect r = v.buttons().back().rect; // any; scroll over the list instead
+            (void)r;
+            for (const auto &b : v.buttons())
+                if (b.id.rfind("app:tv-", 0) == 0) {
+                    e.x = b.rect.x + 2;
+                    e.y = b.rect.y + 2;
+                }
+            e.rows = 1;
+            v.handle(e);
+            for (const auto &b : v.buttons())
+                if (b.id == "app:tv-25")
+                    click(v, b.rect.x + 2, b.rect.y + 2);
+        }
+        require(v.profile().appForCell(2)->appId == "tv-25", "an app further down can be scrolled to and chosen");
+        clickCell(v, 1);
+        clickCell(v, 2);
+        require(ids(v).count("app:tv-25"), "selecting a cell scrolls its app into view");
+        clickButton(v, "tab:Web");
+        clickButton(v, "tab:TV");
+        require(ids(v).count("app:"), "a tab opens at its top");
+    }
+
+
 }
 
 #include "png_samples.inc"
@@ -1805,7 +2157,9 @@ int main()
     testSettingsAndCatalog();
     testBrowserLint();
     testBrowserAppUrl();
+    testAudioFocus();
     testAdminView();
+    testFitting();
     testConfigCli();
     testPngDecoder();
     testImageScaleAndNoise();

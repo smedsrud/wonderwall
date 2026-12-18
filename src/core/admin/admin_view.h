@@ -7,9 +7,14 @@
 //
 // Operation:
 //   click a cell          select it
-//   drag a grid line      resize the neighbouring rows/columns
+//   drag a grid line      resize the neighbouring rows/columns; the line snaps to
+//                         1/2, 1/3, 1/4 ... of the screen and to where a cell next
+//                         to it is 16:9 (hold Shift to place it freely)
+//   Fit 16:9              rows or columns change so the selected cell is 16:9
 //   arrow keys            move the selection
 //   side panel buttons    split, merge, insert row/column, delete, borders, app, start/stop
+//   group tabs            the app list shows one catalog group at a time
+//   mouse wheel           scrolls the app list when it is longer than the panel
 //   Save                  validate and hand the profile to the platform
 //   Esc / F10 / Close     leave Admin View (asks once if there are unsaved changes)
 
@@ -66,6 +71,11 @@ public:
     bool awaitingConfirmation() const noexcept { return !gate_.empty(); }
     // A notice from the platform, shown in the message bar (e.g. a missing permission).
     void setMessage(std::string message) { message_ = std::move(message); }
+    // The wall changed the sizes of rows and columns while it ran (a cell
+    // fitted to its video): they show here as an unsaved change, so Save
+    // keeps them and Discard goes back. Ignored unless the cells are the
+    // same as in the saved layout.
+    void offerLayout(const LayoutModel &layout, std::string why);
 
     const Profile &profile() const noexcept { return working_; }
     int selectedCell() const noexcept { return selected_; }
@@ -86,14 +96,20 @@ private:
         bool active = false;
         bool columns = true; // dragging a column edge (vertical line)
         int edge = 0;        // edge index: 1 .. tracks-1
+        int snapped = -1;    // where the line snapped (preview pixels), -1: it did not
+        std::string why;     // what it snapped to: "1/2", "Cell 3 16:9"
     };
 
     Action press(const Button &button);
+    // The tab that holds the app of the selected cell, if it has one.
+    void followApp();
+    // Scroll the app list so the selected cell's app shows.
+    void showCurrentApp();
     void select(int cellId);
     void moveSelection(int dx, int dy);
     int cellAt(int x, int y) const;
     bool hitDivider(int x, int y, Drag *drag) const;
-    void dragTo(int x, int y);
+    void dragTo(int x, int y, bool free);
     const LayoutCell *neighbour(int dx, int dy) const;
     void layoutChanged(const std::string &what);
 
@@ -109,6 +125,14 @@ private:
     Drag drag_;
     bool confirmClose_ = false;
     bool confirmQuit_ = false;
+    std::string tab_; // the catalog group whose apps the panel lists
+    int appScroll_ = 0; // the first row of that list shown, when it does not fit
+    struct ListArea
+    {
+        Rect area;
+        int first = 0, visible = 0, total = 0;
+    };
+    mutable ListArea list_; // where the app list was laid out last, for the wheel and its bar
     std::string gate_; // the question asked before Admin View opens; empty: open
     std::string message_;
 };

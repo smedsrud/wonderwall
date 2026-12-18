@@ -2073,12 +2073,22 @@ bool handleAdminEvent(const XEvent &event)
     case ButtonRelease:
         if (event.xbutton.window != admin.window)
             return false;
+        if (event.xbutton.button == Button4 || event.xbutton.button == Button5) { // the wheel: a row a notch
+            if (event.type != ButtonPress)
+                return true;
+            input.kind = ww::ui::InputEvent::Kind::Scroll;
+            input.x = event.xbutton.x;
+            input.y = event.xbutton.y;
+            input.rows = event.xbutton.button == Button4 ? -1 : 1;
+            break;
+        }
         if (event.xbutton.button != Button1)
             return true;
         input.kind = event.type == ButtonPress ? ww::ui::InputEvent::Kind::MouseDown
                                                : ww::ui::InputEvent::Kind::MouseUp;
         input.x = event.xbutton.x;
         input.y = event.xbutton.y;
+        input.shift = (event.xbutton.state & ShiftMask) != 0; // a dragged line does not snap
         break;
     case MotionNotify:
         if (event.xmotion.window != admin.window)
@@ -2098,6 +2108,7 @@ bool handleAdminEvent(const XEvent &event)
         input.kind = ww::ui::InputEvent::Kind::MouseMove;
         input.x = event.xmotion.x;
         input.y = event.xmotion.y;
+        input.shift = (event.xmotion.state & ShiftMask) != 0;
         break;
     case KeyPress:
         input.kind = ww::ui::InputEvent::Kind::KeyDown;

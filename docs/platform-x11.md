@@ -72,7 +72,8 @@ it was opened in; Save restarts WonderWall with `--scrambled LOOK` then.
 painted from the core's `ww::AdminView` display list with core X fonts
 (`xfonts-base`; the Unicode fixed font if present, else Latin-1). Save writes
 the profile atomically, stops every cell and restarts WonderWall with the new
-layout. `tests/e2e/x11_admin.sh` drives it with real clicks and keys.
+layout. The mouse wheel (buttons 4 and 5) scrolls a long app list.
+`tests/e2e/x11_admin.sh` drives it with real clicks, keys and wheel turns.
 
 ## Runtime dependencies
 
