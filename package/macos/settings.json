@@ -120,19 +120,6 @@
       ]
     },
     {
-      "id": "trtworld",
-      "name": "TRT World",
-      "group": "TV",
-      "command": [
-        "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-trtworld",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--app=https://www.trtworld.com/live",
-        "--wonderwall-video-fullscreen"
-      ]
-    },
-    {
       "id": "chrome-1",
       "name": "VG",
       "group": "Nett",
