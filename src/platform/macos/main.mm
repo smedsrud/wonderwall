@@ -26,6 +26,7 @@
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
@@ -100,6 +101,8 @@ struct WallCell {
     WKWebView *web = nil;            // set for a web cell (browser --app=URL)
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
+    NSButton *soundButton = nil;     // web cell: the speaker in its bottom right corner
+    std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
@@ -139,6 +142,8 @@ std::string appBundleOf(const std::string &program)
     return {};
 }
 std::vector<WallCell> cells;
+// Which cell may be heard (at most one; at start none).
+ww::ui::AudioFocus audioFocus;
 
 WallCell *findCell(int id)
 {
@@ -345,6 +350,9 @@ public:
         [cell.web stopLoading];
         [cell.web removeFromSuperview];
         cell.web = nil;
+        cell.soundButton = nil;
+        cell.soundFrames.clear();
+        audioFocus.forget(cell.id);
         cell.webDelegate = nil;
         cell.webExited = true; // reported on the next tick, like a process exit
     }
@@ -367,11 +375,26 @@ public:
 
 } // namespace
 
+namespace {
+void showSound(WallCell &cell);
+void showSoundEverywhere();
+bool playsSound(const WallCell &cell)
+{
+    for (const auto &frame : cell.soundFrames)
+        if (frame.second)
+            return true;
+    return false;
+}
+} // namespace
+
 // Follows one web cell: links that open a new window load in the cell,
 // and a crashed page process counts as an exit (the supervisor restarts it).
-@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+// It also hears whether the page plays sound, and takes the speaker's click.
+@interface WebCellDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property(nonatomic) int cellId;
+- (void)soundPressed:(id)sender;
 @end
+
 
 @implementation WebCellDelegate
 
@@ -386,6 +409,41 @@ public:
     return nil;
 }
 
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+{
+    (void)controller;
+    WallCell *cell = findCell(self.cellId);
+    if (!cell || cell->web != message.webView || ![message.body isKindOfClass:NSDictionary.class])
+        return;
+    NSDictionary *body = message.body;
+    NSString *frame = body[@"frame"];
+    NSNumber *sound = body[@"sound"];
+    if (![frame isKindOfClass:NSString.class] || ![sound isKindOfClass:NSNumber.class])
+        return;
+    const std::string key = frame.UTF8String ? frame.UTF8String : "";
+    if (sound.boolValue && cell->soundFrames.size() >= 64 && !cell->soundFrames.count(key))
+        return; // a page cannot make this grow without end
+    const bool before = playsSound(*cell);
+    if (sound.boolValue)
+        cell->soundFrames[key] = true;
+    else
+        cell->soundFrames.erase(key);
+    if (playsSound(*cell) != before)
+        log("cell %d: %s", self.cellId, before ? "no sound any more" : "plays sound");
+    showSound(*cell); // also gives a new frame the cell's mute
+}
+
+- (void)soundPressed:(id)sender
+{
+    (void)sender;
+    audioFocus.toggle(self.cellId);
+    if (audioFocus.heard())
+        log("sound: cell %d is heard, every other cell is muted", audioFocus.heard());
+    else
+        log("sound: every cell is muted");
+    showSoundEverywhere();
+}
+
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
 {
     log("cell %d: the page's web process ended", self.cellId);
@@ -394,8 +452,12 @@ public:
         cell->web = nil;
         cell->webDelegate = nil;
         cell->webExited = true;
+        cell->soundButton = nil;
+        cell->soundFrames.clear();
+        audioFocus.forget(self.cellId);
     }
 }
+
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
 {
@@ -571,6 +633,93 @@ const char *const kVideoFullscreen = R"JS((() => {
   }, 1000);
 })();)JS";
 
+// Sound in a web cell, in every frame of the page. Video and audio stay
+// muted until WonderWall lets the cell be heard: the page may mute and unmute
+// as it likes (its player shows what it asked for), but while the cell is
+// muted nothing is heard. Each frame tells WonderWall whether it plays sound
+// (a playing video or audio with an audio track); the cell's speaker shows
+// then. __wwSetMuted(m) is called in the main frame and passed to the frames
+// inside it.
+const char *const kSoundInCell = R"JS((() => {
+  if (window.__wwSound) return;
+  window.__wwSound = true;
+  let muted = true, last = null;
+  const frame = Math.random().toString(36).slice(2);
+  const wished = new WeakMap();
+  const proto = HTMLMediaElement.prototype;
+  const own = Object.getOwnPropertyDescriptor(proto, 'muted');
+  const apply = (media) => own.set.call(media, muted || (wished.get(media) ?? false));
+  Object.defineProperty(proto, 'muted', {configurable: true, enumerable: true,
+    get() { return wished.has(this) ? wished.get(this) : own.get.call(this); },
+    set(value) { wished.set(this, !!value); apply(this); }});
+  for (const type of ['loadstart', 'play', 'playing'])
+    document.addEventListener(type, (e) => { if (e.target instanceof HTMLMediaElement) apply(e.target); }, true);
+  const media = () => document.querySelectorAll('video, audio');
+  const tell = (sound) => {
+    if (sound === last) return;
+    last = sound;
+    try { window.webkit.messageHandlers.wwAudio.postMessage({frame, sound}); } catch (e) {}
+  };
+  setInterval(() => tell([...media()].some((m) => !m.paused && !m.ended && m.readyState > 2 &&
+                                                  (!m.audioTracks || m.audioTracks.length > 0))), 1000);
+  window.addEventListener('pagehide', () => tell(false));
+  const set = (m) => {
+    muted = m;
+    media().forEach(apply);
+    for (let i = 0; i < window.frames.length; i++)
+      try { window.frames[i].postMessage({wwMuted: m}, '*'); } catch (e) {}
+  };
+  window.addEventListener('message', (e) => {
+    if (e.source === window.parent && e.data && typeof e.data.wwMuted === 'boolean') set(e.data.wwMuted);
+  });
+  if (window.top === window) window.__wwSetMuted = set;
+})();)JS";
+
+// The speaker in a web cell's bottom right corner. It shows while the page
+// plays sound, or while the cell is the one heard: crossed out when muted.
+// A click lets the cell be heard (and mutes the others), or mutes it again.
+NSButton *makeSoundButton(WKWebView *web, id target)
+{
+    const CGFloat size = 40, margin = 12;
+    NSButton *button = [NSButton buttonWithImage:[[NSImage alloc] init] target:target action:@selector(soundPressed:)];
+    button.bordered = NO;
+    button.wantsLayer = YES;
+    button.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+    button.layer.cornerRadius = size / 2;
+    button.contentTintColor = NSColor.whiteColor;
+    button.imageScaling = NSImageScaleProportionallyDown;
+    const NSRect bounds = web.bounds;
+    button.frame = NSMakeRect(bounds.size.width - size - margin,
+                              web.isFlipped ? bounds.size.height - size - margin : margin, size, size);
+    button.autoresizingMask = NSViewMinXMargin | (web.isFlipped ? NSViewMinYMargin : NSViewMaxYMargin);
+    button.hidden = YES;
+    [web addSubview:button positioned:NSWindowAbove relativeTo:nil];
+    return button;
+}
+
+void showSound(WallCell &cell)
+{
+    if (!cell.web)
+        return;
+    const bool muted = audioFocus.muted(cell.id);
+    if (NSButton *button = cell.soundButton) {
+        NSImage *image = [NSImage imageWithSystemSymbolName:muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill"
+                                   accessibilityDescription:muted ? @"Muted: click to hear this cell" : @"Heard: click to mute"];
+        button.image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17
+                                                                                                         weight:NSFontWeightSemibold]];
+        button.toolTip = muted ? @"Click to hear this cell (the others are muted)" : @"Click to mute";
+        button.hidden = muted && !playsSound(cell);
+    }
+    [cell.web evaluateJavaScript:muted ? @"window.__wwSetMuted && window.__wwSetMuted(true)"
+                                       : @"window.__wwSetMuted && window.__wwSetMuted(false)"
+               completionHandler:nil];
+}
+
+void showSoundEverywhere()
+{
+    for (auto &cell : cells)
+        showSound(cell);
+}
 
 bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error)
 {
@@ -594,11 +743,16 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
             addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoFullscreen)
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                               forMainFrameOnly:NO]];
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kSoundInCell)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:NO]];
+    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
+    delegate.cellId = cell.id;
+    [config.userContentController addScriptMessageHandler:delegate name:@"wwAudio"];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
-    WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
-    delegate.cellId = cell.id;
     web.navigationDelegate = delegate;
     web.UIDelegate = delegate;
     web.allowsBackForwardNavigationGestures = YES;
@@ -609,6 +763,10 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
     cell.webExited = false;
     cell.pid = 0;
     cell.placed = true;
+    cell.soundFrames.clear();
+    cell.soundButton = makeSoundButton(web, delegate);
+    audioFocus.forget(cell.id); // a page that starts is muted
+    showSound(cell);
     log("cell %d: showing %s%s", cell.id, url.c_str(), videoFullscreen ? " (video fills the cell)" : "");
     return true;
 }
@@ -2162,6 +2320,18 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             green = c && c.greenComponent > 0.6 && c.redComponent < 0.3 && c.blueComponent < 0.3;
         }
         check(green, "the web cell shows the page, edge to edge");
+        NSButton *speaker = cell ? cell->soundButton : nil;
+        check(speaker && speaker.superview == cell->web && speaker.hidden && audioFocus.muted(1),
+              "a web cell starts muted, its speaker hidden until the page plays sound");
+        if (speaker) {
+            const NSRect s = speaker.frame, b = cell->web.bounds;
+            const bool bottom = cell->web.isFlipped ? NSMaxY(s) > b.size.height - 60 : s.origin.y < 60;
+            check(NSMaxX(s) > b.size.width - 60 && bottom, "the speaker sits in the bottom right corner");
+            [speaker performClick:nil];
+            check(!audioFocus.muted(1) && !speaker.hidden, "a click on the speaker lets the cell be heard");
+            [speaker performClick:nil];
+            check(audioFocus.muted(1) && speaker.hidden, "a second click mutes it again");
+        }
         backend.requestStop(1);
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
     }

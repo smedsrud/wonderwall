@@ -14,6 +14,11 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   button ("Se direkte" on tv.nrk.no) is pressed. Leaving fullscreen keeps it
   out until the page loads again. Chrome on Ubuntu and Windows ignores the
   flag.
+- **Sound:** every web cell starts muted, and only one cell can be heard. A
+  cell whose page plays sound shows a speaker in its bottom right corner:
+  click it to hear that cell (the others are muted), click again to mute it.
+  The page cannot unmute itself. Other programs and Ubuntu/Windows are not
+  covered yet.
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
   does not let one app take over another app's windows.

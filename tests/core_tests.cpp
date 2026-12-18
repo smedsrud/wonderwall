@@ -12,6 +12,7 @@
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
+#include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
 #include "core/ui/truetype.h"
@@ -720,6 +721,23 @@ void testSettingsAndCatalog()
     require(broken.found && !broken.problem.empty() && !broken.settings.allowCustomCommands &&
                 broken.settings.apps.empty(),
             "broken settings fail closed");
+}
+
+void testAudioFocus()
+{
+    ui::AudioFocus focus;
+    require(focus.muted(1) && focus.muted(2) && focus.heard() == 0, "every cell starts muted");
+    focus.toggle(2);
+    require(!focus.muted(2) && focus.muted(1), "the sound button lets that cell be heard");
+    focus.toggle(1);
+    require(!focus.muted(1) && focus.muted(2), "another cell's button mutes the one heard before");
+    focus.toggle(1);
+    require(focus.muted(1) && focus.muted(2) && focus.heard() == 0, "the heard cell's button mutes it: none is heard");
+    focus.toggle(3);
+    focus.forget(2);
+    require(!focus.muted(3), "forgetting another cell changes nothing");
+    focus.forget(3);
+    require(focus.muted(3) && focus.heard() == 0, "a stopped cell comes back muted");
 }
 
 void testBrowserAppUrl()
@@ -1974,6 +1992,7 @@ int main()
     testSettingsAndCatalog();
     testBrowserLint();
     testBrowserAppUrl();
+    testAudioFocus();
     testAdminView();
     testConfigCli();
     testPngDecoder();
