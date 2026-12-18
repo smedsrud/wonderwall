@@ -101,6 +101,9 @@ the first Chrome (Admin View refuses to save that):
              "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
 ```
 
+An entry may have a `"group"` (e.g. `"TV"`): Admin View lists the apps by
+group.
+
 Firefox works the same way with `--profile DIR --no-remote` (the folder must
 exist). Safari cannot run several independent instances, so it is not
 suitable for more than one cell.

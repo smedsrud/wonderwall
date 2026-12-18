@@ -650,10 +650,11 @@ void testSettingsAndCatalog()
     std::string error;
     Settings settings;
     require(Settings::fromJson(R"({"version":1,"allowCustomCommands":false,"apps":[
-        {"id":"browser","name":"Browser","command":["firefox","--kiosk"]},
+        {"id":"browser","name":"Browser","group":"Web","command":["firefox","--kiosk"]},
         {"id":"clock","command":["xclock"]}]})", &settings, &error), "settings parse");
     require(!settings.allowCustomCommands && settings.find("browser") && !settings.find("nope"),
             "catalog lookup");
+    require(settings.find("browser")->group == "Web" && settings.find("clock")->group.empty(), "a catalog app may name its group");
     Settings again;
     require(Settings::fromJson(settings.toJson(), &again, &error) && again.toJson() == settings.toJson(),
             "settings round trip");
@@ -666,6 +667,7 @@ void testSettingsAndCatalog()
     rejectSettings(R"({"version":1,"apps":[{"id":"a","command":["x"]},{"id":"a","command":["y"]}]})", "duplicate app id");
     rejectSettings(R"({"version":1,"apps":[{"id":"a","command":[]}]})", "empty catalog command");
     rejectSettings(R"({"version":1,"allowCustom":true})", "misspelled settings field");
+    rejectSettings(R"({"version":1,"apps":[{"id":"a","group":3,"command":["x"]}]})", "a group is text");
 
     // Profile refers to the catalog by id.
     const std::string layout = LayoutModel::standardThreeCell().toJson();

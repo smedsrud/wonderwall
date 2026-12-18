@@ -27,6 +27,7 @@ struct CatalogApp
     std::string id;
     std::string name;
     std::vector<std::string> command;
+    std::string group; // a heading in Admin View's app list, e.g. "TV"; may be empty
 };
 
 struct Settings

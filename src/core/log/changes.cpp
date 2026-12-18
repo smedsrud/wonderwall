@@ -109,6 +109,8 @@ std::vector<std::string> describeSettingsChanges(const Settings &before, const S
         }
         if (o.name != n->name)
             out.push_back("catalog " + o.id + ": name \"" + o.name + "\" -> \"" + n->name + "\"");
+        if (o.group != n->group)
+            out.push_back("catalog " + o.id + ": group \"" + o.group + "\" -> \"" + n->group + "\"");
         if (o.command != n->command)
             out.push_back("catalog " + o.id + ": " + argv(o.command) + " -> " + argv(n->command));
     }

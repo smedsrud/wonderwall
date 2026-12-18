@@ -3,8 +3,152 @@
   "allowCustomCommands": false,
   "apps": [
     {
+      "id": "nrk1",
+      "name": "NRK1 direkte",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-nrk1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://tv.nrk.no/direkte/nrk1",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "nrk2",
+      "name": "NRK2 direkte",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-nrk2",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://tv.nrk.no/direkte/nrk2",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "aljazeera",
+      "name": "Al Jazeera English",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-aljazeera",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@aljazeeraenglish/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "skynews",
+      "name": "Sky News",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-skynews",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@SkyNews/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "dwnews",
+      "name": "DW News",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-dwnews",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@dwnews/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "euronews",
+      "name": "Euronews",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-euronews",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@euronews/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "bloomberg",
+      "name": "Bloomberg",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-bloomberg",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@markets/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "france24",
+      "name": "France 24",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-france24",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@France24_en/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "cgtn",
+      "name": "CGTN",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-cgtn",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.cgtn.com/tv",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "nhkworld",
+      "name": "NHK World",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-nhkworld",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@NHKWORLDJAPAN/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
+      "id": "trtworld",
+      "name": "TRT World",
+      "group": "TV",
+      "command": [
+        "/Applications/Google Chrome.app",
+        "--user-data-dir=/tmp/wonderwall-trtworld",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://www.youtube.com/@trtworld/live",
+        "--wonderwall-video-fullscreen"
+      ]
+    },
+    {
       "id": "chrome-1",
       "name": "VG",
+      "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
         "--user-data-dir=/tmp/wonderwall-chrome-1",
@@ -16,6 +160,7 @@
     {
       "id": "chrome-2",
       "name": "NRK",
+      "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
         "--user-data-dir=/tmp/wonderwall-chrome-2",
@@ -25,19 +170,9 @@
       ]
     },
     {
-      "id": "chrome-3",
-      "name": "Yr",
-      "command": [
-        "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-chrome-3",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--app=https://www.yr.no"
-      ]
-    },
-    {
       "id": "chrome-4",
       "name": "E24",
+      "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
         "--user-data-dir=/tmp/wonderwall-chrome-4",
@@ -49,6 +184,7 @@
     {
       "id": "youtube",
       "name": "YouTube",
+      "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
         "--user-data-dir=/tmp/wonderwall-youtube",
@@ -58,34 +194,9 @@
       ]
     },
     {
-      "id": "nrk1",
-      "name": "NRK1 direkte",
-      "command": [
-        "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-nrk1",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--app=https://tv.nrk.no/direkte/nrk1",
-        "--wonderwall-video-fullscreen"
-      ]
-    },
-    {
-      "id": "calendar",
-      "name": "Kalender",
-      "command": [
-        "/System/Applications/Calendar.app"
-      ]
-    },
-    {
-      "id": "clock",
-      "name": "Klokke",
-      "command": [
-        "wonderwall:clock"
-      ]
-    },
-    {
       "id": "news",
       "name": "Nyheter (NRK)",
+      "group": "Tekst",
       "command": [
         "wonderwall:rss",
         "https://www.nrk.no/toppsaker.rss"
@@ -94,9 +205,26 @@
     {
       "id": "cert-eu",
       "name": "CERT-EU security advisories",
+      "group": "Tekst",
       "command": [
         "wonderwall:rss",
         "https://cert.europa.eu/publications/security-advisories-rss"
+      ]
+    },
+    {
+      "id": "clock",
+      "name": "Klokke",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:clock"
+      ]
+    },
+    {
+      "id": "calendar",
+      "name": "Kalender",
+      "group": "Verktøy",
+      "command": [
+        "/System/Applications/Calendar.app"
       ]
     }
   ]

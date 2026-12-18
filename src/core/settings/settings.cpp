@@ -62,6 +62,8 @@ bool Settings::validate(std::string *error) const
             return fail(error, "Catalog app '" + app.id + "' is defined more than once.");
         if (app.name.size() > 200)
             return fail(error, "Catalog app '" + app.id + "' has a name that is too long.");
+        if (app.group.size() > 64)
+            return fail(error, "Catalog app '" + app.id + "' has a group that is too long.");
         if (app.command.empty() || app.command.front().empty() || app.command.size() > 64)
             return fail(error, "Catalog app '" + app.id + "' needs a command of 1-64 arguments.");
     }
@@ -79,6 +81,8 @@ std::string Settings::toJson() const
         item.set("id", json::Value::string(app.id));
         if (!app.name.empty())
             item.set("name", json::Value::string(app.name));
+        if (!app.group.empty())
+            item.set("group", json::Value::string(app.group));
         json::Value command = json::Value::array();
         for (const auto &arg : app.command)
             command.push(json::Value::string(arg));
@@ -123,6 +127,11 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
                 if (!name->isString())
                     return fail(error, "Catalog 'name' must be a string.");
                 app.name = name->asString();
+            }
+            if (const json::Value *group = item.find("group")) {
+                if (!group->isString())
+                    return fail(error, "Catalog 'group' must be a string.");
+                app.group = group->asString();
             }
             if (!readCommand(item.find("command"), &app.command, error, "Catalog app '" + app.id + "'"))
                 return false;
