@@ -326,8 +326,8 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
     const auto known = shapes_.find(cellId);
     if (known != shapes_.end() && std::abs(known->second / aspect - 1) < 0.01)
         return false; // this video is counted already: nothing new
-    if (std::abs(mismatch(layout.cellRect(cellId, area), aspect)) > kReach) {
-        shapes_.erase(cellId); // far off: the cell is meant that way, and not counted
+    if (aspect < 1 && std::abs(mismatch(layout.cellRect(cellId, area), aspect)) > kReach) {
+        shapes_.erase(cellId); // a standing video far off its cell: an ad or a short, not counted
         return false;
     }
     shapes_[cellId] = aspect;

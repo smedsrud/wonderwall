@@ -42,7 +42,8 @@ LayoutModel blend(const LayoutModel &from, const LayoutModel &to, double t);
 bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack = 48);
 
 // The wall's side: a web cell reports the shape of the video that fills it.
-// A new video a little off its cell (more than 3 %, less than 50 %) makes
+// A new video off its cell by more than 3 % (however far, unless it
+// stands: a 9:16 video 50 % off is taken for an ad or a short) makes
 // every video cell be fitted again, together (fitAll): each video gets the
 // same treatment, none wins over the others. Nothing happens again for a
 // video already counted, so the cells settle.
@@ -50,7 +51,7 @@ class VideoFit
 {
 public:
     static constexpr double kTolerance = 0.03; // closer than this is a fit
-    static constexpr double kReach = 0.5;      // further off than this: the cell is meant that way
+    static constexpr double kReach = 0.5;      // a standing video (an ad?) further off than this is not counted
 
     struct Change
     {

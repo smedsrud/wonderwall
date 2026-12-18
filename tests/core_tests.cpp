@@ -919,6 +919,32 @@ void testFitting()
             "fit: a shape far off, or no video, changes nothing");
     wall.reset();
     require(shown(now, bottomLeft, kVideo), "fit: after a reset every cell can fit again");
+    {
+        // Video | clock | a narrow video, over a row of web pages (1512 x 982):
+        // the narrow one is far off 16:9, and fitted with the first all the same.
+        const Rect mac{0, 0, 1512, 982};
+        LayoutModel row(2, 4);
+        require(row.setColumnWeights({636, 306, 291, 278}) && row.setRowWeights({1, 1.4}) &&
+                    row.mergeCells(row.cells()[1].id, row.cells()[2].id),
+                "fit: the row of three is laid out");
+        int first = 0, narrow = 0;
+        for (const auto &cell : row.cells())
+            if (cell.row == 0 && cell.column == 0)
+                first = cell.id;
+            else if (cell.row == 0 && cell.column == 3)
+                narrow = cell.id;
+        require(mismatch(row.cellRect(narrow, mac), kVideo) < -0.5, "fit: the narrow cell is far off");
+        VideoFit both;
+        VideoFit::Change c;
+        both.videoShown(row, mac, first, kVideo, &c);
+        require(both.videoShown(row, mac, first, kVideo, &c), "fit: the first video fits");
+        const LayoutModel one = c.layout;
+        both.videoShown(one, mac, narrow, kVideo, &c);
+        require(both.videoShown(one, mac, narrow, kVideo, &c) &&
+                    std::abs(mismatch(c.layout.cellRect(first, mac), kVideo)) < 0.02 &&
+                    std::abs(mismatch(c.layout.cellRect(narrow, mac), kVideo)) < 0.02,
+                "fit: a narrow video in the same row is fitted too, with the first");
+    }
 
     // Admin View: "Fit cell to 16:9 video", and grid lines that snap.
     Settings settings;

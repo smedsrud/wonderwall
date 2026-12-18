@@ -22,14 +22,15 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   covered yet.
 - **Cells fit their video:** when a web cell plays a video that fills it
   (fullscreen in the cell, or `--wonderwall-video-fullscreen`) and the cell
-  is a little off the video's shape (3 to 50 %), the rows or columns glide
+  is off the video's shape (more than 3 %), the rows or columns glide
   until it fits, the cell lights up and a note at the bottom of the wall says
   so. The shape must be seen twice, two seconds apart (not a short ad). All
   video cells are fitted together, since cells in a row share its height and
   cells in a column its width: the rows, the columns or both move, whichever
   is simplest, and where not all can fit (two videos corner to corner on a
   16:10 screen) they share what is off. A video already counted changes
-  nothing again, so the cells settle. The saved profile is not changed: Admin View (F10) shows the fitted
+  nothing again, so the cells settle. A standing (9:16) video
+  far off its cell is taken for an ad and not counted. The saved profile is not changed: Admin View (F10) shows the fitted
   layout as an unsaved change, Save keeps it, Discard goes back.
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
