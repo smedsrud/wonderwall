@@ -1290,6 +1290,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 - (void)layoutWall;
 - (void)closeAdmin;
 - (void)setStoy:(BOOL)on;
+- (void)releaseStoyMemory;
 - (void)apply:(const ww::AdminView::Action &)action;
 - (void)writeStatus;
 - (void)readControl;
@@ -2157,6 +2158,18 @@ void fitVideo(int cellId, double shape)
 }
 
 // F9: the whole screen, whatever the cells are set to.
+// Once no mask runs the crawl, its text goes back to the system (the
+// pictures are released by setRunning:NO).
+- (void)releaseStoyMemory
+{
+    if (stoyOn && stoyStyle == ww::image::StoyStyle::Crawl)
+        return;
+    for (NSWindow *mask in self.cellMasks)
+        if (static_cast<StoyView *>(mask.contentView).look == ww::image::StoyStyle::Crawl)
+            return;
+    crawlText = {};
+}
+
 - (void)setStoy:(BOOL)on
 {
     stoyOn = on;
@@ -2172,6 +2185,7 @@ void fitVideo(int cellId, double shape)
     } else {
         [self.stoyWindow orderOut:nil];
         [view setRunning:NO];
+        [self releaseStoyMemory];
         log("scramble off");
     }
 }
@@ -2216,6 +2230,7 @@ void fitVideo(int cellId, double shape)
         [self.cellMasks addObject:mask];
         list += (list.empty() ? "" : ", ") + std::to_string(cell.id) + " (" + cell.scramble + ")";
     }
+    [self releaseStoyMemory]; // the masks that went away
     if (!list.empty())
         log("scrambled cells: %s", list.c_str());
 }

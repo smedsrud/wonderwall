@@ -632,6 +632,8 @@ void updateStoyTimer()
         KillTimer(controlWindow, kTimerStoy);
 }
 
+void releaseStoyMemory(); // below, with the crawl's text
+
 // F9: the whole screen, whatever the cells are set to.
 void setStoy(bool on)
 {
@@ -658,7 +660,8 @@ void setStoy(bool on)
         log(L"scramble on %ls", widen(ww::image::stoyStyleName(stoyStyle)).c_str());
     } else {
         ShowWindow(stoyWindow, SW_HIDE);
-        screenMask.picture.clear();
+        std::vector<std::uint8_t>().swap(screenMask.picture); // clear() would keep the memory
+        releaseStoyMemory();
         log(L"scramble off");
     }
     updateStoyTimer();
@@ -693,6 +696,7 @@ void updateCellMasks()
     }
     raiseStoy();
     updateStoyTimer();
+    releaseStoyMemory(); // the masks that went away
     if (!list.empty())
         log(L"scrambled cells: %ls", list.c_str());
 }
@@ -1843,6 +1847,14 @@ void loadCrawlText()
     crawlStart = GetTickCount64();
 }
 
+// Once no mask runs the crawl, its text goes back to the system too.
+void releaseStoyMemory()
+{
+    const auto crawls = [](const Mask &m) { return m.look == ww::image::StoyStyle::Crawl; };
+    if (!(stoyOn && crawls(screenMask)) && std::none_of(cellMasks.begin(), cellMasks.end(), crawls))
+        crawlText = {};
+}
+
 void crawlFrameFor(Mask &m)
 {
     ww::image::crawlFrame(crawlText, m.w, m.h, static_cast<double>(GetTickCount64() - crawlStart) / 1000.0, &m.picture);
@@ -1850,7 +1862,7 @@ void crawlFrameFor(Mask &m)
 
 void planMask(Mask &m)
 {
-    m.picture.clear();
+    std::vector<std::uint8_t>().swap(m.picture);
     if (m.look == ww::image::StoyStyle::Static)
         return;
     if (m.look == ww::image::StoyStyle::Crawl) {
