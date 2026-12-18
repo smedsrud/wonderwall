@@ -75,9 +75,11 @@ Two cells with the same browser need separate profile directories (`--user-data-
 **TV and sound (macOS for now).** On the Mac a browser `--app=URL` cell is shown by WonderWall itself (WebKit). There:
 
 - A video's fullscreen button fills its cell, not the screen; Esc (in the cell last clicked) or the button again leaves it.
-- `--wonderwall-video-fullscreen` in the command makes the page's video fill the cell by itself: a cookie question is answered with its reject button, a live page's play button is pressed, and a player inside a frame of the page fills the cell too. The Mac catalog has TV news this way (NRK1, NRK2, Al Jazeera, Sky News, DW, Euronews, Bloomberg, CGTN, NHK World), each from its own live page. Chrome on Ubuntu and Windows ignores the flag.
+- `--wonderwall-video-fullscreen` in the command makes the page's video fill the cell by itself, with the player around it, so the player's own controls stay: a cookie question is answered with its reject button, a live page's play button is pressed, and a player inside a frame of the page fills the cell too. The Mac catalog has TV news this way (NRK1, NRK2, Al Jazeera, Sky News, DW, Euronews, Bloomberg, CGTN, NHK World), each from its own live page. Chrome on Ubuntu and Windows ignores the flag.
 - Every web cell starts muted and only one cell can be heard: a cell playing sound shows a speaker in its top left corner; click it to hear that cell (the others are muted), click again to mute it. The page cannot unmute itself.
 - A cell a little off the shape of the video that fills it glides until it fits (the rows or columns move, the cell lights up, a note says so). The saved profile stays as it is: Admin View (F10) shows the fitted layout as an unsaved change for Save or Discard.
+- A video goes on where it was when its page loads again: after a crash, with WonderWall started again, or with the source back in a cell later. Where each source's video is (not live streams, not videos under two minutes) is kept in `video-places.json` next to the profile, for 30 days.
+- **Save** restarts only the cells whose source changed; the others keep running and only move, so a video is not interrupted.
 
 ## Build
 

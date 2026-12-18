@@ -30,6 +30,7 @@
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
+#include "core/ui/video_places.h"
 #include "platform/fs/native_file_system.h"
 
 #include <cerrno>
@@ -43,6 +44,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <map>
+#include <set>
 #include <optional>
 #include <memory>
 #include <string>
@@ -109,6 +111,7 @@ struct WallCell {
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
     std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
+    std::string webAddress;            // web cell: the source's address (where its video was is kept by it)
 };
 
 // The wall's content view: web cells are its subviews.
@@ -150,6 +153,35 @@ ww::ui::AudioFocus audioFocus;
 // saved, while the wall shows a fitted one (Admin View offers the change).
 ww::fitting::VideoFit videoFit;
 std::optional<ww::LayoutModel> layoutBeforeFit;
+// Where the videos in web cells were, by source address: a page that loads
+// again goes on from there. Kept in video-places.json next to the profile.
+ww::ui::VideoPlaces videoPlaces;
+bool videoPlacesDirty = false;
+
+std::string videoPlacesPath()
+{
+    const auto slash = profilePath.find_last_of('/');
+    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "video-places.json";
+}
+
+void loadVideoPlaces()
+{
+    ww::NativeFileSystem fs;
+    std::string text, error;
+    if (fs.read(videoPlacesPath(), &text, &error))
+        videoPlaces.fromJson(text, static_cast<std::int64_t>(std::time(nullptr)));
+}
+
+void saveVideoPlaces()
+{
+    if (!videoPlacesDirty)
+        return;
+    videoPlacesDirty = false;
+    ww::NativeFileSystem fs;
+    std::string error;
+    if (!fs.writeAtomic(videoPlacesPath(), videoPlaces.toJson(), &error))
+        log("video places: %s", error.c_str());
+}
 
 WallCell *findCell(int id)
 {
@@ -430,6 +462,14 @@ bool playsSound(const WallCell &cell)
             fitVideo(self.cellId, shape.doubleValue);
         return;
     }
+    if ([message.name isEqualToString:@"wwPlace"]) { // where the page's video is now
+        NSNumber *time = body[@"t"], *duration = body[@"d"];
+        if ([time isKindOfClass:NSNumber.class] && [duration isKindOfClass:NSNumber.class] &&
+            videoPlaces.remember(cell->webAddress, time.doubleValue, duration.doubleValue,
+                                 static_cast<std::int64_t>(std::time(nullptr))))
+            videoPlacesDirty = true;
+        return;
+    }
     NSString *frame = body[@"frame"];
     NSNumber *sound = body[@"sound"];
     if (![frame isKindOfClass:NSString.class] || ![sound isKindOfClass:NSNumber.class])
@@ -497,6 +537,9 @@ const char *const kFullscreenInCell = R"JS((() => {
   css.textContent = '[data-ww-fullscreen]{position:fixed!important;inset:0!important;width:100vw!important;' +
     'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
     'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}' +
+    // A player filling the cell: the video and what lies between them fill it too.
+    '[data-ww-fill]{width:100%!important;height:100%!important;max-width:none!important;' +
+    'max-height:none!important;transform:none!important}video[data-ww-fill]{object-fit:contain!important}' +
     // The rest of the page is hidden, so its menus and ads cannot cover it.
     'html[data-ww-fs] body *:not([data-ww-fullscreen]):not(:has([data-ww-fullscreen])):not([data-ww-fullscreen] *)' +
     '{visibility:hidden!important}';
@@ -589,6 +632,26 @@ const char *const kVideoFullscreen = R"JS((() => {
   };
   const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const up = (fill) => { if (!top) try { window.parent.postMessage({wwFill: fill}, '*'); } catch (e) {} };
+  // The player around a video: the outermost element about the video's size.
+  // Its controls lie over the video, so they come along into fullscreen (with
+  // the video alone they were hidden, and a click reached no player). The
+  // video and the elements in between are marked to fill it.
+  let filled = [];
+  const unfill = () => { for (const e of filled) e.removeAttribute('data-ww-fill'); filled = []; };
+  const player = (v) => {
+    const r = v.getBoundingClientRect(), near = (a, b) => Math.abs(a - b) <= 8;
+    const chain = [v];
+    for (let e = v.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      const p = e.getBoundingClientRect();
+      if (!near(p.left, r.left) || !near(p.top, r.top) || !near(p.width, r.width) || !near(p.height, r.height)) break;
+      chain.push(e);
+    }
+    const outer = chain.pop();
+    unfill();
+    for (const e of chain) e.setAttribute('data-ww-fill', '');
+    filled = chain;
+    return outer;
+  };
   window.addEventListener('message', (e) => { // a frame inside this one has its video in fullscreen
     if (!e.data || typeof e.data.wwFill !== 'boolean') return;
     const frame = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
@@ -611,12 +674,14 @@ const char *const kVideoFullscreen = R"JS((() => {
         return;
       }
     }
-    if (entered && !entered.isConnected) { // the page replaced it (an ad ended)
+    if (entered && (!entered.isConnected || (filled.length && !filled[0].isConnected))) {
+      // The page replaced the player or its video (an ad ended): find it again.
       document.exitFullscreen();
       entered = null;
+      unfill();
     }
     if (entered) {
-      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); up(false); }
+      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); unfill(); up(false); }
       return;
     }
     if (done || document.fullscreenElement) return;
@@ -628,8 +693,8 @@ const char *const kVideoFullscreen = R"JS((() => {
       if (v.readyState > 0 && score > best) { video = v; best = score; }
     }
     if (video && best >= 0) {
-      video.requestFullscreen();
-      entered = video;
+      entered = player(video);
+      entered.requestFullscreen();
       up(true);
       return;
     }
@@ -725,6 +790,56 @@ const char *const kVideoShape = R"JS((() => {
   }, 2000);
 })();)JS";
 
+// Where the page's video is, in every frame: the biggest video with a length
+// (a live stream has none; a short one is an ad) goes to "wwPlace" every two
+// seconds and when it is paused or moved. window.__wwResumeAt ({t, d}, set
+// before the page when WonderWall knows where this source's video was)
+// moves the video of that length there once it can, and checks for ten
+// seconds that the player keeps it there; until then nothing is told, so a
+// page that starts from the beginning does not overwrite the place.
+const char *const kVideoPlace = R"JS((() => {
+  if (window.__wwPlace) return;
+  window.__wwPlace = true;
+  const want = window.__wwResumeAt;
+  let waiting = !!(want && want.t > 0 && want.d > 0);
+  let last = -1;
+  const pick = () => {
+    let best = null, most = -1;
+    for (const v of document.querySelectorAll('video')) {
+      if (!isFinite(v.duration) || v.duration < 120 || v.readyState < 1) continue;
+      const r = v.getBoundingClientRect(), area = r.width * r.height;
+      if (area > most) { best = v; most = area; }
+    }
+    return best;
+  };
+  const tell = () => {
+    if (waiting) return;
+    const v = pick();
+    if (!v || Math.abs(v.currentTime - last) < 0.5) return;
+    last = v.currentTime;
+    try { window.webkit.messageHandlers.wwPlace.postMessage({t: v.currentTime, d: v.duration}); } catch (e) {}
+  };
+  setInterval(tell, 2000);
+  for (const type of ['pause', 'seeked']) document.addEventListener(type, () => setTimeout(tell, 0), true);
+  if (!waiting) return;
+  let ticks = 0, seeks = 0, held = 0, target = null;
+  const seek = setInterval(() => {
+    const stop = () => { clearInterval(seek); waiting = false; };
+    if (++ticks > 240) return stop(); // two minutes: not this page's video
+    if (!target)
+      for (const v of document.querySelectorAll('video'))
+        if (isFinite(v.duration) && Math.abs(v.duration - want.d) < 3 && v.readyState >= 1) { target = v; break; }
+    if (!target) return;
+    if (target.currentTime < want.t - 3) {
+      if (seeks++ >= 3) return stop(); // the player will not have it
+      target.currentTime = want.t;
+      held = ticks;
+    } else if (ticks - held >= 20) {
+      stop();
+    }
+  }, 500);
+})();)JS";
+
 // The speaker in a web cell's top left corner (players keep their controls
 // at the bottom). It shows while the page
 // plays sound, or while the cell is the one heard: crossed out when muted.
@@ -805,6 +920,21 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
                                           forMainFrameOnly:NO]];
     [config.userContentController addScriptMessageHandler:delegate name:@"wwAudio"];
     [config.userContentController addScriptMessageHandler:delegate name:@"wwVideo"];
+    if (const auto place = videoPlaces.placeFor(url)) { // the video goes on where it was
+        [config.userContentController
+            addUserScript:[[WKUserScript alloc]
+                                initWithSource:[NSString stringWithFormat:@"window.__wwResumeAt={t:%.1f,d:%.1f};",
+                                                                          place->time, place->duration]
+                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                              forMainFrameOnly:NO]];
+        log("cell %d: its video goes on at %d:%02d", cell.id, static_cast<int>(place->time) / 60,
+            static_cast<int>(place->time) % 60);
+    }
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoPlace)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                          forMainFrameOnly:NO]];
+    [config.userContentController addScriptMessageHandler:delegate name:@"wwPlace"];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
@@ -815,6 +945,7 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
     [web loadRequest:[NSURLRequest requestWithURL:address]];
     cell.web = web;
     cell.webDelegate = delegate;
+    cell.webAddress = url;
     cell.webExited = false;
     cell.pid = 0;
     cell.placed = true;
@@ -1295,6 +1426,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 - (void)writeStatus;
 - (void)readControl;
 - (void)stopAllCells;
+- (void)stopCellsExcept:(const std::set<int> &)keep;
 - (void)applySavedProfile;
 - (void)updateCellMasks;
 - (void)applyProfileFromDisk:(const std::string &)message;
@@ -2058,6 +2190,11 @@ void fitVideo(int cellId, double shape)
     [self readControl];
     if (++watchTicks >= 4) { // once a second: did someone change the profile or catalog?
         watchTicks = 0;
+        static int placeSeconds = 0;
+        if (++placeSeconds >= 15) { // where the videos are, to the file at most every 15 s
+            placeSeconds = 0;
+            saveVideoPlaces();
+        }
         ww::NativeFileSystem fs;
         if (logoWatch.changed(fs)) {
             wallLogo = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:logoPath().c_str()]];
@@ -2282,14 +2419,32 @@ void fitVideo(int cellId, double shape)
 
 - (void)stopAllCells
 {
-    supervisor->stopAll(Clock::now());
+    [self stopCellsExcept:std::set<int>()];
+}
+
+// Stops every cell but those in `keep`, waits up to four seconds for them to
+// go and kills what is left.
+- (void)stopCellsExcept:(const std::set<int> &)keep
+{
+    const auto down = [&] {
+        for (const auto &status : supervisor->cells())
+            if (!keep.count(status.id) &&
+                (status.state == ww::CellState::Running || status.state == ww::CellState::Stopping))
+                return false;
+        return true;
+    };
+    for (const auto &status : supervisor->cells())
+        if (!keep.count(status.id))
+            supervisor->stop(status.id, Clock::now());
     const auto deadline = Clock::now() + std::chrono::seconds(4);
-    while (Clock::now() < deadline && !supervisor->allDown()) {
+    while (Clock::now() < deadline && !down()) {
         reapChildren();
         supervisor->tick(Clock::now());
         usleep(50000);
     }
     for (auto &cell : cells) {
+        if (keep.count(cell.id))
+            continue;
         if (cell.app)
             [cell.app forceTerminate];
         else if (cell.pid > 0)
@@ -2297,23 +2452,48 @@ void fitVideo(int cellId, double shape)
     }
 }
 
-// After Save: stop the apps, load the saved profile and start them again,
-// in this process. Admin View stays open with the new profile, so the
-// operator sees the result (re-executing WonderWall closed it, which looked
-// like a crash).
+// After Save: load the saved profile and restart the cells it changed, in
+// this process; a cell that shows the same source as before keeps running
+// (a video goes on where it was) and only moves. Admin View stays open with
+// the new profile, so the operator sees the result (re-executing WonderWall
+// closed it, which looked like a crash).
 - (void)applySavedProfile
 {
-    log("profile saved; restarting the apps with the new layout");
-    [self applyProfileFromDisk:"Saved. The apps restart with the new layout; Close to see them."];
+    log("profile saved; restarting the cells it changed");
+    [self applyProfileFromDisk:"Saved. Changed cells restart, the others keep running; Close to see them."];
 }
 
-// Stop the apps, load profile and catalog from disk, start them again.
+// Load profile and catalog from disk; restart the cells whose source
+// changed, keep the others running where the new layout puts them.
 - (void)applyProfileFromDisk:(const std::string &)message
 {
-    [self stopAllCells];
+    // What runs now, by cell: its command.
+    std::map<int, std::vector<std::string>> running;
+    for (const auto &status : supervisor->cells())
+        if (status.state == ww::CellState::Running)
+            if (const ww::AppSpec *app = profile.appForCell(status.id); app && findCell(status.id))
+                running[status.id] = app->command;
     loadEverything();
+    std::set<int> keep;
+    for (const auto &[id, command] : running)
+        if (const ww::AppSpec *app = profile.appForCell(id); app && app->problem.empty() && app->command == command)
+            keep.insert(id);
+    [self stopCellsExcept:keep];
+    std::vector<WallCell> kept;
+    for (auto &cell : cells)
+        if (keep.count(cell.id))
+            kept.push_back(std::move(cell));
     buildCells();
+    for (auto &cell : kept)
+        if (WallCell *slot = findCell(cell.id))
+            *slot = std::move(cell);
+    for (const int id : keep) {
+        supervisor->adopt(id, Clock::now());
+        log("cell %d: same source as before, keeps running", id);
+    }
     [self layoutWall];
+    placeWebCells();
+    placeWindows();
     supervisor->startAll(Clock::now());
     if (adminView && self.adminWindow.visible) {
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
@@ -2331,6 +2511,7 @@ void fitVideo(int cellId, double shape)
 - (void)applicationWillTerminate:(NSNotification *)note
 {
     (void)note;
+    saveVideoPlaces();
     [self stopAllCells];
     if (!controlPath.empty())
         unlink(controlPath.c_str());
@@ -2597,6 +2778,55 @@ void fitVideo(int cellId, double shape)
         backend.requestStop(1);
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
     }
+    // Where a video was: a page that loads again goes on there, and a page
+    // that plays tells where it is. The page's video is an hour long (faked).
+    {
+        const std::string page =
+            "data:text/html,<video></video><script>const%20v=document.querySelector('video');let%20t=TIME;"
+            "Object.defineProperty(v,'duration',{get:()=>3600});Object.defineProperty(v,'readyState',{get:()=>4});"
+            "Object.defineProperty(v,'currentTime',{get:()=>t,set:(x)=>{t=x;}});</script>";
+        const auto at = [&](const std::string &time) {
+            std::string p = page;
+            p.replace(p.find("TIME"), 4, time);
+            return p;
+        };
+        const auto currentTime = [&](WallCell *cell) {
+            __block double value = -1;
+            __block bool done = false;
+            [cell->web evaluateJavaScript:@"document.querySelector('video').currentTime"
+                        completionHandler:^(id result, NSError *) {
+                            if ([result isKindOfClass:NSNumber.class])
+                                value = [result doubleValue];
+                            done = true;
+                        }];
+            const auto until = Clock::now() + std::chrono::seconds(2);
+            while (!done && Clock::now() < until)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            return value;
+        };
+        const std::string resumed = at("0");
+        videoPlaces.remember(resumed, 600, 3600, static_cast<std::int64_t>(std::time(nullptr)));
+        std::string error;
+        backend.start(1, {"/Applications/Google Chrome.app", "--app=" + resumed}, &error);
+        WallCell *cell = findCell(1);
+        double t = -1;
+        for (auto until = Clock::now() + std::chrono::seconds(8); cell && cell->web && Clock::now() < until && t != 600;) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+            t = currentTime(cell);
+        }
+        check(t == 600, "a page that loads again goes on where its video was");
+        backend.requestStop(1);
+        const std::string told = at("700");
+        backend.start(1, {"/Applications/Google Chrome.app", "--app=" + told}, &error);
+        cell = findCell(1);
+        for (auto until = Clock::now() + std::chrono::seconds(8); Clock::now() < until && !videoPlaces.placeFor(told);)
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+        const auto place = videoPlaces.placeFor(told);
+        check(place && place->time == 700 && place->duration == 3600, "a page that plays tells where its video is");
+        backend.requestStop(1);
+        videoPlaces = {};
+        videoPlacesDirty = false; // nothing of this in the file
+    }
     // The clock: drawn by the wall in its cell, no process.
     {
         std::string error;
@@ -2853,6 +3083,7 @@ int main(int argc, char **argv)
     }
     std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     loadEverything();
+    loadVideoPlaces();
     buildCells();
     signal(SIGPIPE, SIG_IGN);
 
