@@ -8,6 +8,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 namespace ww::fitting {
 
@@ -32,10 +33,19 @@ bool fitCell(LayoutModel *layout, int cellId, const Rect &area, double aspect, i
 // t = 0 is `from`, 1 is `to`. For animating a change.
 LayoutModel blend(const LayoutModel &from, const LayoutModel &to, double t);
 
+// Track sizes that fit every cell in `shapes` (cell -> shape) as well as
+// the grid allows, all at once: cells in a row share its height and cells
+// in a column its width, so they are solved together. The lines move no
+// more than they must, and no track gets below `minTrack` pixels. Where
+// not every cell can fit (two videos corner to corner on a 16:10 screen),
+// they share what is off. false: no layout without too small tracks.
+bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack = 48);
+
 // The wall's side: a web cell reports the shape of the video that fills it.
-// When the cell is a little off (more than 3 %, less than 50 %), the layout
-// changes so it fits, once per cell and shape: a cell fitted before keeps
-// its fit, and a change that would spoil another fitted cell is not made.
+// A new video a little off its cell (more than 3 %, less than 50 %) makes
+// every video cell be fitted again, together (fitAll): each video gets the
+// same treatment, none wins over the others. Nothing happens again for a
+// video already counted, so the cells settle.
 class VideoFit
 {
 public:
@@ -45,7 +55,8 @@ public:
     struct Change
     {
         LayoutModel layout;
-        std::string message; // for the person at the wall
+        std::string message;    // for the person at the wall
+        std::vector<int> cells; // the cells that change shape (they light up)
     };
 
     // Cell `cellId` shows a video of shape `aspect` filling it (0: none).
@@ -55,17 +66,17 @@ public:
     // The cell's page stopped, or a new profile came: fit again next time.
     void forget(int cellId)
     {
-        fitted_.erase(cellId);
+        shapes_.erase(cellId);
         seen_.erase(cellId);
     }
     void reset()
     {
-        fitted_.clear();
+        shapes_.clear();
         seen_.clear();
     }
 
 private:
-    std::map<int, double> fitted_; // cell -> the shape it fits
+    std::map<int, double> shapes_; // cell -> the shape of the video it plays (counted in the fit)
     std::map<int, double> seen_;   // cell -> the shape it reported last
 };
 

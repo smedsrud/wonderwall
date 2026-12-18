@@ -1755,15 +1755,20 @@ void fitVideo(int cellId, double shape)
     ww::fitting::VideoFit::Change change;
     if (!videoFit.videoShown(profile.layout, area, cellId, shape, &change))
         return;
-    log("cell %d: fitted to its %s video", cellId, ww::fitting::aspectName(shape).c_str());
+    log("cell %d: its %s video fits the cells again: %s", cellId, ww::fitting::aspectName(shape).c_str(),
+        change.message.c_str());
     if (!layoutBeforeFit)
         layoutBeforeFit = profile.layout;
     fitting = true;
     const ww::LayoutModel from = profile.layout, to = change.layout;
-    WKWebView *lit = findCell(cellId) ? findCell(cellId)->web : nil;
-    lit.wantsLayer = YES;
-    lit.layer.borderColor = NSColor.systemGreenColor.CGColor;
-    lit.layer.borderWidth = 3;
+    NSMutableArray<WKWebView *> *lit = [NSMutableArray array]; // the cells that change shape light up
+    for (const int id : change.cells)
+        if (const WallCell *c = findCell(id); c && c->web) {
+            c->web.wantsLayer = YES;
+            c->web.layer.borderColor = NSColor.systemGreenColor.CGColor;
+            c->web.layer.borderWidth = 3;
+            [lit addObject:c->web];
+        }
     showWallNote([NSString stringWithUTF8String:change.message.c_str()]);
     const CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), duration = selfTest ? 0.2 : 0.8;
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 60
@@ -1787,7 +1792,8 @@ void fitVideo(int cellId, double shape)
                                           dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                                                        static_cast<int64_t>(1.5 * NSEC_PER_SEC)),
                                                          dispatch_get_main_queue(), ^{
-                                                             lit.layer.borderWidth = 0;
+                                                             for (WKWebView *web in lit)
+                                                                 web.layer.borderWidth = 0;
                                                          });
                                       }];
 }

@@ -867,7 +867,7 @@ void testFitting()
                 std::abs(half.cellRect(topLeft, area).height - (h0 + h1) / 2) <= 1,
             "fit: blend goes from one layout to the other");
 
-    // The wall: a cell playing video is fitted once; other fitted cells are kept.
+    // The wall: every video cell is fitted, together.
     VideoFit wall;
     VideoFit::Change change;
     // The page reports every two seconds: a shape counts the second time.
@@ -875,16 +875,46 @@ void testFitting()
         wall.videoShown(layout, area, cell, shape, &change);
         return wall.videoShown(layout, area, cell, shape, &change);
     };
+    const auto off = [&](const LayoutModel &layout, int cell) { return std::abs(mismatch(layout.cellRect(cell, area), kVideo)); };
     require(!VideoFit().videoShown(grid, area, topLeft, kVideo, &change), "fit: one report is not enough (an ad?)");
-    require(shown(grid, topLeft, kVideo) &&
-                std::abs(mismatch(change.layout.cellRect(topLeft, area), kVideo)) < 0.01 &&
-                change.message.find("16:9") != std::string::npos,
+    require(shown(grid, topLeft, kVideo) && off(change.layout, topLeft) < 0.01 &&
+                change.message.find("Cell " + std::to_string(topLeft) + " now fits its 16:9 video") == 0,
             "fit: a video in a cell that is a little off fits it");
     const LayoutModel now = change.layout;
     require(!shown(now, topLeft, kVideo), "fit: once is enough");
-    require(!shown(now, topRight, kVideo), "fit: a neighbour that fits now is left alone");
-    require(!shown(now, bottomLeft, kVideo),
-            "fit: no change that would spoil a cell fitted before");
+    require(!shown(now, topRight, kVideo), "fit: a video beside it, in the same row, fits already");
+    // A third video, below the first: all three cannot be 16:9 on 16:10, so
+    // they share what is off, every one closer than the new one was.
+    require(shown(now, bottomLeft, kVideo) &&
+                std::max({off(change.layout, topLeft), off(change.layout, topRight), off(change.layout, bottomLeft)}) <
+                    off(now, bottomLeft) - 0.05 &&
+                change.message.find("as well as the grid allows") != std::string::npos,
+            "fit: a third video is fitted together with the other two");
+    {
+        VideoFit column;
+        VideoFit::Change c;
+        const auto twice = [&](const LayoutModel &l, int cell) {
+            column.videoShown(l, area, cell, kVideo, &c);
+            return column.videoShown(l, area, cell, kVideo, &c);
+        };
+        require(twice(grid, topLeft), "fit: column: the first video fits");
+        const LayoutModel first = c.layout;
+        require(twice(first, bottomLeft) && off(c.layout, topLeft) < 0.01 && off(c.layout, bottomLeft) < 0.01 &&
+                    c.message.find("now fits") != std::string::npos,
+                "fit: two videos in one column both fit (the first does not win)");
+        // Corner to corner on 16:10 both cannot be 16:9: they share what is off.
+        VideoFit corner;
+        const int bottomRight = grid.cells()[3].id;
+        corner.videoShown(grid, area, topLeft, kVideo, &c);
+        corner.videoShown(grid, area, topLeft, kVideo, &c);
+        const LayoutModel one = c.layout;
+        corner.videoShown(one, area, bottomRight, kVideo, &c);
+        require(corner.videoShown(one, area, bottomRight, kVideo, &c) &&
+                    std::abs(off(c.layout, topLeft) - off(c.layout, bottomRight)) < 0.03 &&
+                    std::max(off(c.layout, topLeft), off(c.layout, bottomRight)) < off(one, bottomRight) - 0.01 &&
+                    c.message.find("as well as the grid allows") != std::string::npos,
+                "fit: videos corner to corner get the same treatment");
+    }
     require(!shown(grid, bottomLeft, 9.0 / 16) && !shown(grid, bottomLeft, 0),
             "fit: a shape far off, or no video, changes nothing");
     wall.reset();

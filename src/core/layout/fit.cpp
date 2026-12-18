@@ -121,6 +121,196 @@ LayoutModel blend(const LayoutModel &from, const LayoutModel &to, double t)
     return out;
 }
 
+namespace {
+
+// The cells to fit, as the solver sees them: which tracks they span, the
+// border pixels inside those, and the shape wanted (as a logarithm).
+struct Target
+{
+    std::size_t c0, c1, r0, r1;
+    double gapW, gapH, logShape;
+};
+
+double worstMismatch(const LayoutModel &layout, const Rect &area, const std::map<int, double> &shapes)
+{
+    double worst = 0;
+    for (const auto &[id, shape] : shapes)
+        if (layout.findCell(id))
+            worst = std::max(worst, std::abs(mismatch(layout.cellRect(id, area), shape)));
+    return worst;
+}
+
+std::string cellList(const std::vector<int> &ids)
+{
+    std::string text = ids.size() == 1 ? "Cell " : "Cells ";
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        text += (i == 0 ? "" : i + 1 == ids.size() ? " and " : ", ") + std::to_string(ids[i]);
+    return text;
+}
+
+} // namespace
+
+namespace {
+// fitAll with only the columns, only the rows, or both allowed to move.
+bool solve(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack, bool moveColumns,
+           bool moveRows)
+{
+    const auto xe = layout->columnEdges(area), ye = layout->rowEdges(area);
+    const std::size_t nx = xe.size() - 1, ny = ye.size() - 1;
+    const double W = xe.back() - xe.front(), H = ye.back() - ye.front();
+    if (W <= 0 || H <= 0)
+        return false;
+    std::vector<double> x0(nx), y0(ny);
+    for (std::size_t i = 0; i < nx; ++i)
+        x0[i] = std::max(1, xe[i + 1] - xe[i]);
+    for (std::size_t i = 0; i < ny; ++i)
+        y0[i] = std::max(1, ye[i + 1] - ye[i]);
+    std::vector<Target> targets;
+    for (const auto &[id, shape] : shapes) {
+        const LayoutCell *cell = layout->findCell(id);
+        if (!cell || !(shape > 0))
+            continue;
+        Target t{static_cast<std::size_t>(cell->column), static_cast<std::size_t>(cell->column + cell->columnSpan),
+                 static_cast<std::size_t>(cell->row), static_cast<std::size_t>(cell->row + cell->rowSpan), 0, 0,
+                 std::log(shape)};
+        const Rect r = layout->cellRect(id, area);
+        t.gapW = (xe[t.c1] - xe[t.c0]) - r.width;
+        t.gapH = (ye[t.r1] - ye[t.r0]) - r.height;
+        targets.push_back(t);
+    }
+    if (targets.empty())
+        return false;
+
+    // Unknowns: the logarithms of the track sizes (they stay positive; the
+    // sizes are scaled to fill the area). What is minimised: how far each
+    // video cell is from its shape, squared, plus a little for every track
+    // that moves (so the lines move no more than they must), plus a lot for
+    // a track below the minimum.
+    const std::size_t n = nx + ny;
+    std::vector<double> p(n);
+    for (std::size_t i = 0; i < nx; ++i)
+        p[i] = std::log(x0[i]);
+    for (std::size_t i = 0; i < ny; ++i)
+        p[nx + i] = std::log(y0[i]);
+    std::vector<double> xs(nx), ys(ny);
+    const auto sizes = [&](const std::vector<double> &q) {
+        double sx = 0, sy = 0;
+        for (std::size_t i = 0; i < nx; ++i)
+            sx += (xs[i] = std::exp(q[i]));
+        for (std::size_t i = 0; i < ny; ++i)
+            sy += (ys[i] = std::exp(q[nx + i]));
+        for (double &v : xs)
+            v *= W / sx;
+        for (double &v : ys)
+            v *= H / sy;
+    };
+    constexpr double kMove = 0.01, kTooSmall = 100;
+    const auto cost = [&](const std::vector<double> &q) {
+        sizes(q);
+        double e = 0;
+        for (const auto &t : targets) {
+            double w = -t.gapW, h = -t.gapH;
+            for (std::size_t i = t.c0; i < t.c1; ++i)
+                w += xs[i];
+            for (std::size_t i = t.r0; i < t.r1; ++i)
+                h += ys[i];
+            if (w <= 1 || h <= 1)
+                return 1e18;
+            const double d = std::log(w / h) - t.logShape;
+            e += d * d;
+        }
+        for (std::size_t i = 0; i < nx; ++i) {
+            const double d = std::log(xs[i] / x0[i]), small = std::max(0.0, (minTrack - xs[i]) / minTrack);
+            e += kMove * d * d + kTooSmall * small * small;
+        }
+        for (std::size_t i = 0; i < ny; ++i) {
+            const double d = std::log(ys[i] / y0[i]), small = std::max(0.0, (minTrack - ys[i]) / minTrack);
+            e += kMove * d * d + kTooSmall * small * small;
+        }
+        return e;
+    };
+
+    // Gradient descent with a step that grows while it helps and shrinks when not.
+    double e = cost(p), step = 0.5;
+    std::vector<double> g(n), q(n);
+    for (int it = 0; it < 600 && step > 1e-9; ++it) {
+        for (std::size_t i = 0; i < n; ++i) {
+            q = p;
+            q[i] += 1e-6;
+            const double up = cost(q);
+            q[i] -= 2e-6;
+            g[i] = (up - cost(q)) / 2e-6;
+            if (i < nx ? !moveColumns : !moveRows)
+                g[i] = 0; // these tracks stay
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            q[i] = p[i] - step * g[i];
+        const double next = cost(q);
+        if (next < e) {
+            p = q;
+            e = next;
+            step *= 1.3;
+        } else {
+            step *= 0.5;
+        }
+    }
+    sizes(p);
+    for (double v : xs)
+        if (v < minTrack - 0.5)
+            return false;
+    for (double v : ys)
+        if (v < minTrack - 0.5)
+            return false;
+    LayoutModel out = *layout;
+    if (!out.setColumnWeights(xs) || !out.setRowWeights(ys))
+        return false;
+    *layout = std::move(out);
+    return true;
+}
+
+} // namespace
+
+bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack)
+{
+    // Rows only, columns only, or both: the simplest that is as good as the
+    // best (a cell beside a fitted one in its row keeps its shape when only
+    // the rows move), and of those the one that moves the lines least.
+    struct Option
+    {
+        LayoutModel layout;
+        double worst, moved;
+        int axes;
+    };
+    const auto movement = [&](const LayoutModel &l) {
+        double sum = 0;
+        const auto a = layout->columnEdges(area), b = l.columnEdges(area);
+        const auto c = layout->rowEdges(area), d = l.rowEdges(area);
+        for (std::size_t i = 0; i < a.size(); ++i)
+            sum += std::abs(a[i] - b[i]);
+        for (std::size_t i = 0; i < c.size(); ++i)
+            sum += std::abs(c[i] - d[i]);
+        return sum;
+    };
+    std::vector<Option> options;
+    for (const auto &[columns, rows] : {std::pair{false, true}, {true, false}, {true, true}}) {
+        LayoutModel trial = *layout;
+        if (solve(&trial, area, shapes, minTrack, columns, rows))
+            options.push_back({trial, worstMismatch(trial, area, shapes), movement(trial), columns && rows ? 2 : 1});
+    }
+    if (options.empty())
+        return false;
+    double best = options.front().worst;
+    for (const auto &o : options)
+        best = std::min(best, o.worst);
+    const Option *pick = nullptr;
+    for (const auto &o : options)
+        if (o.worst <= best + 0.005 &&
+            (!pick || o.axes < pick->axes || (o.axes == pick->axes && o.moved < pick->moved)))
+            pick = &o;
+    *layout = pick->layout;
+    return true;
+}
+
 bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellId, double aspect, Change *change)
 {
     if (!(aspect > 0.2 && aspect < 5) || !layout.findCell(cellId)) {
@@ -133,33 +323,44 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
     seen_[cellId] = aspect;
     if (!steady)
         return false;
-    if (const auto it = fitted_.find(cellId); it != fitted_.end() && std::abs(it->second / aspect - 1) < 0.01)
-        return false; // fitted to this shape already: it stays as it is
-    const double off = mismatch(layout.cellRect(cellId, area), aspect);
-    if (std::abs(off) < kTolerance) {
-        fitted_[cellId] = aspect; // fits as it is
+    const auto known = shapes_.find(cellId);
+    if (known != shapes_.end() && std::abs(known->second / aspect - 1) < 0.01)
+        return false; // this video is counted already: nothing new
+    if (std::abs(mismatch(layout.cellRect(cellId, area), aspect)) > kReach) {
+        shapes_.erase(cellId); // far off: the cell is meant that way, and not counted
         return false;
     }
-    if (std::abs(off) > kReach)
-        return false;
-    for (auto &candidate : candidates(layout, cellId, area, aspect, 48)) {
-        bool spoils = false; // another fitted cell no longer fits
-        for (const auto &[other, shape] : fitted_) {
-            if (other == cellId || !layout.findCell(other))
-                continue;
-            const double before = std::abs(mismatch(layout.cellRect(other, area), shape));
-            const double after = std::abs(mismatch(candidate.layout.cellRect(other, area), shape));
-            spoils = spoils || after > std::max(kTolerance, before + 0.005);
-        }
-        if (spoils)
-            continue;
-        fitted_[cellId] = aspect;
-        change->layout = std::move(candidate.layout);
-        change->message = "Cell " + std::to_string(cellId) + " now fits its " + aspectName(aspect) +
-                          " video. To keep it: F10, then Save.";
-        return true;
+    shapes_[cellId] = aspect;
+
+    // Every video cell together: rows and columns are shared, so they are
+    // fitted as one, as well as the grid allows.
+    for (auto it = shapes_.begin(); it != shapes_.end();)
+        it = layout.findCell(it->first) ? std::next(it) : shapes_.erase(it);
+    const double before = worstMismatch(layout, area, shapes_);
+    if (before < kTolerance)
+        return false; // they all fit
+    LayoutModel trial = layout;
+    if (!fitAll(&trial, area, shapes_) || worstMismatch(trial, area, shapes_) > before - 0.01)
+        return false; // no better than it is
+    std::vector<int> moved;
+    bool all = true;
+    for (const auto &[id, shape] : shapes_) {
+        const double now = std::abs(mismatch(trial.cellRect(id, area), shape));
+        if (std::abs(now - std::abs(mismatch(layout.cellRect(id, area), shape))) > 0.005)
+            moved.push_back(id);
+        all = all && now < kTolerance;
     }
-    return false;
+    if (moved.empty())
+        return false;
+    change->layout = std::move(trial);
+    change->cells = moved;
+    const bool one = moved.size() == 1;
+    change->message = cellList(moved) + (all ? (one ? " now fits its " : " now fit their ")
+                                             : (one ? " fits its " : " fit their "));
+    change->message += one ? aspectName(shapes_[moved.front()]) + " video" : std::string("videos");
+    change->message += all ? "." : " as well as the grid allows.";
+    change->message += " To keep it: F10, then Save.";
+    return true;
 }
 
 } // namespace ww::fitting
