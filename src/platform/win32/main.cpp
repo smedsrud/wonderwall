@@ -114,6 +114,8 @@ std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
 bool stoyOn = false;
+bool stoyBeforeAdmin = false; // the whole screen was scrambled when Admin View opened: back on when it closes
+bool startScrambled = false;  // --scrambled LOOK: after a restart from Save while scrambled
 // Experiment (--embed, or WONDERWALL_EMBED=1): each app window becomes a
 // child of a host window for its cell inside the wall, instead of a window
 // of its own on the desktop. Windows draws no frame, border line, shadow
@@ -1353,13 +1355,18 @@ void closeAdmin()
     admin.open = false;
     ShowWindow(admin.window, SW_HIDE);
     log(L"Admin View closed");
+    if (stoyBeforeAdmin) { // back to the mode it was in
+        stoyBeforeAdmin = false;
+        setStoy(true);
+    }
 }
 
 void openAdmin(const wchar_t *why)
 {
     if (admin.open)
         return;
-    setStoy(false);
+    stoyBeforeAdmin = stoyOn;
+    setStoy(false); // Admin View covers the screen; while scrambled it first only asks
     const HMONITOR monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{};
     info.cbSize = sizeof info;
@@ -1368,6 +1375,8 @@ void openAdmin(const wchar_t *why)
     const RECT &m = admin.monitor;
     admin.view = std::make_unique<ww::AdminView>(
         profile, loadedSettings, ww::Rect{0, 0, m.right - m.left, m.bottom - m.top}, admin.metrics);
+    if (stoyBeforeAdmin)
+        admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     SetWindowPos(admin.window, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
                  SWP_SHOWWINDOW);
@@ -1398,6 +1407,10 @@ void applyAdminAction(const ww::AdminView::Action &action)
     }
     case Kind::StartCell: supervisor->start(action.cell, ww::Clock::now()); break;
     case Kind::StopCell: supervisor->stop(action.cell, ww::Clock::now()); break;
+    case Kind::Quit:
+        log(L"Quit in Admin View");
+        PostQuitMessage(0);
+        break;
     case Kind::Close: closeAdmin(); break;
     case Kind::Nothing: break;
     }
@@ -2086,6 +2099,11 @@ int wmain(int argc, wchar_t **argv)
             settingsPath = argv[++i];
         } else if (arg == L"--status" && i + 1 < argc) {
             statusPath = argv[++i];
+        } else if (arg == L"--scrambled" && i + 1 < argc) {
+            startScrambled = true;
+            const int look = _wtoi(argv[++i]);
+            if (look >= 0 && look <= ww::image::kMaxStoyLook)
+                stoyStyle = static_cast<ww::image::StoyStyle>(look);
         } else if (arg == L"--embed") {
             embedMode = true;
         } else if (arg == L"--log" && i + 1 < argc) {
@@ -2241,6 +2259,8 @@ int wmain(int argc, wchar_t **argv)
     log(L"WonderWall %ls", widen(ww::version()).c_str());
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
+    if (startScrambled)
+        setStoy(true); // restarted after Save while scrambled: still scrambled
 
     if (profileSource != ww::ProfileSource::Profile)
         openAdmin(L"the profile could not be used");
@@ -2278,8 +2298,16 @@ int wmain(int argc, wchar_t **argv)
     WaitForSingleObject(thread, 2000);
     writeStatus();
     if (restartAfterShutdown) {
-        // Start a fresh WonderWall with the same command line.
+        // Start a fresh WonderWall with the same command line; scrambled
+        // again if it was. Only one WonderWall may run: this one lets go
+        // first, or the new one would see it and leave.
         std::wstring commandLine = GetCommandLineW();
+        if (const auto at = commandLine.find(L" --scrambled "); at != std::wstring::npos)
+            commandLine.resize(at); // added by an earlier restart: always last
+        if (stoyOn || stoyBeforeAdmin)
+            commandLine += L" --scrambled " + std::to_wstring(static_cast<int>(stoyStyle));
+        if (single)
+            CloseHandle(single);
         STARTUPINFOW startup{};
         startup.cb = sizeof startup;
         PROCESS_INFORMATION info{};

@@ -1577,6 +1577,64 @@ void testTrueType()
     }
 }
 
+// Admin View opened while scrambled first only asks; Esc keeps it scrambled
+// (closes), Enter opens. Quit needs a second press.
+void testAdminScrambleGateAndQuit()
+{
+    Settings settings;
+    settings.apps = {{"a", "A", {"a"}}};
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    using Kind = AdminView::Action::Kind;
+    ui::InputEvent esc, enter;
+    esc.kind = enter.kind = ui::InputEvent::Kind::KeyDown;
+    esc.key = ui::Key::Escape;
+    enter.key = ui::Key::Enter;
+    {
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        view.requireConfirmation("Open it?");
+        require(view.awaitingConfirmation(), "scrambled: Admin View asks first");
+        ui::DisplayList list;
+        view.render(&list);
+        bool showsCells = false;
+        for (const auto &cmd : list.commands())
+            showsCells = showsCells || cmd.text.rfind("Cell ", 0) == 0;
+        require(!showsCells, "while asking, nothing of the layout is shown");
+        ui::InputEvent click;
+        click.kind = ui::InputEvent::Kind::MouseDown;
+        click.x = 100;
+        click.y = 100;
+        require(view.handle(click).kind == Kind::Nothing && view.awaitingConfirmation(),
+                "a click beside the question does nothing");
+        require(view.handle(esc).kind == Kind::Close, "Esc keeps it scrambled: Admin View closes");
+    }
+    {
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        view.requireConfirmation("Open it?");
+        require(view.handle(enter).kind == Kind::Nothing && !view.awaitingConfirmation(), "Enter opens Admin View");
+    }
+    {
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        AdminView::Button quit;
+        for (const auto &b : view.buttons())
+            if (b.id == "quit")
+                quit = b;
+        require(!quit.id.empty(), "Admin View has a Quit button");
+        ui::InputEvent press;
+        press.kind = ui::InputEvent::Kind::MouseDown;
+        press.x = quit.rect.x + 2;
+        press.y = quit.rect.y + 2;
+        require(view.handle(press).kind == Kind::Nothing, "the first press on Quit only asks");
+        require(view.handle(press).kind == Kind::Quit, "the second press quits");
+        const auto all = view.buttons();
+        for (const auto &a : all)
+            for (const auto &b : all)
+                require(&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
+                            a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x,
+                        "no two Admin View buttons overlap");
+    }
+}
+
 void testDeleteCellAndBorders()
 {
     using namespace ww;
@@ -1673,6 +1731,7 @@ int main()
 {
     testDeleteCellAndBorders();
     testTrueType();
+    testAdminScrambleGateAndQuit();
     testBasicEditing();
     testConstructorsAreValid();
     testJsonRejectsOverflowAndFractions();

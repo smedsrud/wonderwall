@@ -139,6 +139,29 @@ wait_for "admin closed" 5 status_has '^admin closed' && pass "a second Esc close
     || fail "a second Esc closes without saving"
 is_viewable termOne && grep -q '"app": "term1"' "$WORK/profile.json" && pass "the discarded change did not touch the profile or cell 1" \
     || fail "the discarded change did not touch the profile or cell 1"
+
+echo "--- Admin View while scrambled"
+xdotool key F9
+wait_for "scrambled" 5 status_has '^scramble on' || fail "F9 scrambles"
+xdotool key F10
+wait_for "admin open" 5 status_has '^admin open'
+shot 05-scrambled-question
+xdotool key Escape
+if wait_for "admin closed" 5 status_has '^admin closed' && status_has '^scramble on'; then
+    pass "Admin View opened while scrambled asks first; Esc keeps it scrambled"
+else
+    fail "Esc keeps it scrambled ($(grep '^admin\|^scramble ' "$STATUS" | tr '\n' ' '))"
+fi
+xdotool key F10
+wait_for "admin open" 5 status_has '^admin open'
+xdotool key Return
+sleep 0.3
+status_has '^scramble off' && pass "Enter opens Admin View, unscrambled while it is open" || fail "Enter opens Admin View unscrambled"
+xdotool key Escape
+wait_for "admin closed" 5 status_has '^admin closed'
+status_has '^scramble on' && pass "closing Admin View scrambles again" || fail "closing Admin View scrambles again ($(grep '^scramble ' "$STATUS"))"
+xdotool key F9
+wait_for "unscrambled" 5 status_has '^scramble off'
 echo quit > "$CONTROL"
 sleep 2
 

@@ -83,6 +83,7 @@ std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
+bool stoyBeforeAdmin = false; // the whole screen was scrambled when Admin View opened: back on when it closes
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "scramble on v1" changes it
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
@@ -1596,7 +1597,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
 - (void)openAdmin:(const char *)why
 {
-    [self setStoy:NO];
+    if (!(self.adminWindow.visible && adminView))
+        stoyBeforeAdmin = stoyOn;
+    [self setStoy:NO]; // Admin View covers the screen; while scrambled it first only asks
     if (self.adminWindow.visible && adminView) { // already open: just bring it forward
         [self.adminWindow makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -1605,6 +1608,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                           static_cast<int>(self.adminWidget.bounds.size.height)};
     adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+    if (stoyBeforeAdmin)
+        adminView->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     self.adminWidget.admin = adminView.get();
     [self.adminWindow makeKeyAndOrderFront:nil];
     [self.adminWindow makeFirstResponder:self.adminWidget];
@@ -1621,6 +1626,10 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 {
     [self.adminWindow orderOut:nil];
     showOnlyWall();
+    if (stoyBeforeAdmin) { // back to the mode it was in
+        stoyBeforeAdmin = false;
+        [self setStoy:YES];
+    }
     log("Admin View closed; WonderWall keeps running. Cmd+, or the Dock icon opens it, Cmd+Q quits.");
 }
 
@@ -1725,6 +1734,10 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
     case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
     case Kind::Close: [self closeAdmin]; break;
+    case Kind::Quit:
+        log("Quit in Admin View");
+        [NSApp terminate:nil];
+        break;
     case Kind::Nothing: break;
     }
 }

@@ -100,6 +100,25 @@ try {
     if (Wait-For 'closed' { Has '^admin closed' } 5) { Pass 'a second Esc closes without saving' } else { Fail 'a second Esc closes without saving' }
     if ((Get-Content $profilePath -Raw) -eq $saved) { Pass 'the discarded change did not touch the profile' } else { Fail 'the discarded change did not touch the profile' }
 
+    Write-Host '--- Admin View while scrambled'
+    Probe key F9 | Out-Null
+    Wait-For 'scrambled' { Has '^scramble on' } 5 | Out-Null
+    Probe key F10 | Out-Null
+    Wait-For 'admin open' { Has '^admin open' } 5 | Out-Null
+    Probe key Escape | Out-Null
+    if ((Wait-For 'closed' { Has '^admin closed' } 5) -and (Has '^scramble on')) { Pass 'Admin View opened while scrambled asks first; Esc keeps it scrambled' }
+    else { Fail "Esc keeps it scrambled ($((Lines) -match '^admin|^scramble '))" }
+    Probe key F10 | Out-Null
+    Wait-For 'admin open' { Has '^admin open' } 5 | Out-Null
+    Probe key Return | Out-Null
+    Start-Sleep -Milliseconds 400
+    if (Has '^scramble off') { Pass 'Enter opens Admin View, unscrambled while it is open' } else { Fail 'Enter opens Admin View unscrambled' }
+    Probe key Escape | Out-Null
+    Wait-For 'closed' { Has '^admin closed' } 5 | Out-Null
+    if (Has '^scramble on') { Pass 'closing Admin View scrambles again' } else { Fail "closing Admin View scrambles again ($((Lines) -match '^scramble '))" }
+    Probe key F9 | Out-Null
+    Wait-For 'unscrambled' { Has '^scramble off' } 5 | Out-Null
+
     & $Spike --send quit | Out-Null
     Start-Sleep -Seconds 2
 

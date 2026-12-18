@@ -181,8 +181,13 @@ xdotool key F10
 wait_for "STOY hidden" bash -c "! xwininfo -name 'WonderWall scramble' | grep -q IsViewable" \
     && pass "F10 removes STOY (recovery path)" || fail "F10 removes STOY (recovery path)"
 wait_for "admin open" grep -q '^admin open' "$STATUS" && pass "F10 opens Admin View" || fail "F10 opens Admin View"
-xdotool key Escape
+xdotool key Escape # opened while scrambled: Esc keeps it scrambled
 wait_for "admin closed" grep -q '^admin closed' "$STATUS"
+wait_for "scrambled again" grep -q '^scramble on' "$STATUS" && "$WORK/x11_stoy_probe" grabbed \
+    && pass "Esc in Admin View opened while scrambled returns to the scrambled screen" \
+    || fail "Esc returns to the scrambled screen ($(grep '^scramble \|^admin' "$STATUS" | tr '\n' ' '))"
+xdotool key F9
+wait_for "unscrambled" grep -q '^scramble off' "$STATUS"
 "$WORK/x11_stoy_probe" grabbed && fail "keyboard is released again after STOY and Admin View" \
     || pass "keyboard is released again after STOY and Admin View"
 
