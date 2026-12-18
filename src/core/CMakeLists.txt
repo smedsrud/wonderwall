@@ -11,6 +11,7 @@ else()
 endif()
 configure_file(version.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/version.cpp @ONLY)
 
+find_package(Threads REQUIRED) # the watchdog's thread
 add_library(wonderwall_core STATIC
     ${CMAKE_CURRENT_BINARY_DIR}/version.cpp
     version.h
@@ -22,7 +23,11 @@ add_library(wonderwall_core STATIC
     cli/config_cli.h
     image/image.cpp
     image/image.h
+    log/changes.cpp
+    log/changes.h
     log/log_file.cpp
+    log/watchdog.cpp
+    log/watchdog.h
     log/log_file.h
     feed/rss.cpp
     feed/rss.h
@@ -56,3 +61,5 @@ if(MSVC)
 else()
     target_compile_options(wonderwall_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
+
+target_link_libraries(wonderwall_core PUBLIC Threads::Threads)

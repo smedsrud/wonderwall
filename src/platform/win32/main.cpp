@@ -34,6 +34,8 @@
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/version.h"
+#include "core/log/changes.h"
+#include "core/log/watchdog.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
@@ -96,6 +98,13 @@ ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
 std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;     // the catalog, for Admin View
+std::wstring settingsPathInUse;  // where loadedSettings came from
+std::unique_ptr<ww::Watchdog> watchdog; // says in the log where the main loop hangs, if it does
+void beat(const char *phase)
+{
+    if (watchdog)
+        watchdog->beat(phase);
+}
 std::wstring profilePathForSave; // where Admin View saves
 bool restartAfterShutdown = false;
 
@@ -370,6 +379,7 @@ HWND hostFor(Cell &cell, const RECT &screen)
 
 void embedWindow(Cell &cell, HWND hwnd)
 {
+    beat("embedding a window in its cell");
     const RECT r = cellRect(cell);
     const HWND host = hostFor(cell, r);
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -418,6 +428,7 @@ void releaseEmbedded()
 
 void placeTiled(Cell &cell)
 {
+    beat("placing a window in its cell");
     HWND hwnd = cell.tiled;
     if (!IsWindow(hwnd))
         return;
@@ -1133,6 +1144,7 @@ std::wstring defaultSettingsPath(const std::wstring &profilePath)
 // supervisor is created.
 void applySettings(const std::wstring &path)
 {
+    settingsPathInUse = path;
     ww::NativeFileSystem fs;
     const ww::LoadedSettings loaded = ww::loadSettings(fs, narrow(path));
     if (!loaded.problem.empty()) {
@@ -1284,6 +1296,7 @@ void animateTickers()
 
 void onTick()
 {
+    beat("timers");
     readInbox();
     keepWallInPlace(); // another window may have come between the cells and the wall
     startFetches();
@@ -1303,9 +1316,18 @@ void onTick()
         if (logoWatch.changed(fs))
             reloadLogo();
         if (fileWatch.changed(fs)) {
-            if (ww::loadProfile(fs, narrow(profilePathForSave)).source != ww::ProfileSource::Profile) {
-                log(L"%ls changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
+            const ww::LoadedProfile changed = ww::loadProfile(fs, narrow(profilePathForSave));
+            if (changed.source != ww::ProfileSource::Profile) {
+                log(L"%ls changed but cannot be used (%ls); keeping the current profile", profilePathForSave.c_str(),
+                    widen(changed.problems.empty() ? std::string("?") : changed.problems.front()).c_str());
             } else {
+                for (const auto &line : ww::describeProfileChanges(profile, changed.profile))
+                    log(L"profile changed on disk: %ls", widen(line).c_str());
+                const ww::LoadedSettings catalog = ww::loadSettings(fs, narrow(settingsPathInUse));
+                if (!catalog.problem.empty())
+                    log(L"%ls changed but is broken: %ls", settingsPathInUse.c_str(), widen(catalog.problem).c_str());
+                for (const auto &line : ww::describeSettingsChanges(loadedSettings, catalog.settings))
+                    log(L"catalog changed on disk: %ls", widen(line).c_str());
                 // The same as after Save in Admin View: stop every cell and
                 // start WonderWall again with the new files.
                 log(L"profile or catalog changed on disk; restarting with it");
@@ -1394,6 +1416,9 @@ void applyAdminAction(const ww::AdminView::Action &action)
         ww::NativeFileSystem fs;
         std::string error;
         const bool ok = ww::saveProfile(fs, narrow(profilePathForSave), action.profile, &error);
+        if (ok)
+            for (const auto &line : ww::describeProfileChanges(profile, action.profile))
+                log(L"saved in Admin View: %ls", widen(line).c_str());
         admin.view->onSaved(ok, error);
         if (ok) {
             // Apply the new layout: stop every cell, then start WonderWall again.
@@ -1860,6 +1885,7 @@ void loadLogo(const std::wstring &path)
 
 void paintWall(HDC target)
 {
+    beat("drawing the wall (clock, news, logo)");
     const int w = area.right - area.left, h = area.bottom - area.top;
     HDC dc = CreateCompatibleDC(target);
     HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
@@ -2276,12 +2302,16 @@ int wmain(int argc, wchar_t **argv)
         openAdmin(L"the profile could not be used");
     SetTimer(controlWindow, kTimerTick, 250, nullptr);
     writeStatus();
+    watchdog = std::make_unique<ww::Watchdog>([](const std::string &message) { log(L"%ls", widen(message).c_str()); });
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        beat("handling a window message");
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+        beat("waiting for messages");
     }
 
+    watchdog.reset(); // shutting down may take its time on purpose
     log(L"shutting down");
     supervisor->stopAll(ww::Clock::now());
     const ULONGLONG deadline = GetTickCount64() + 4000;

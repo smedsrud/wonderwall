@@ -56,6 +56,7 @@ std::string LogFile::timestamp(std::time_t when)
 
 void LogFile::write(const std::string &line)
 {
+    const std::lock_guard<std::mutex> lock(mutex_);
     if (!file_)
         return;
     if (maxBytes_ > 0 && size_ >= maxBytes_)

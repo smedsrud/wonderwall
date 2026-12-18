@@ -23,7 +23,11 @@ Files
   logo.png                      shown in cells without an app
   scramble-v1.png .. v3.png     scramble pictures
   scramble-v4.txt               the text of the scramble crawl
-  wonderwall.log                written while it runs: send it along with a problem
+  wonderwall.log                written while it runs: send it along with a problem.
+                                It says which apps started and stopped (and why),
+                                which windows went into which cell, what an edit
+                                of profile.json or settings.json changed, and
+                                where WonderWall was stuck if it hangs (watchdog)
 
 Copy the whole folder to the machine (for example ~/WonderWall or
 C:\WonderWall) rather than running it from the USB stick: WonderWall saves
