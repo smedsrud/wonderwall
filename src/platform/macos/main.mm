@@ -2659,7 +2659,7 @@ void fitVideo(int cellId, double shape)
         backend.requestStop(2);
         check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
     }
-    // The countdown: drawn by the wall, the digits reddening towards zero.
+    // The countdown: drawn by the wall, the digits white, yellow, then red towards zero.
     {
         std::string error;
         const std::time_t soon = std::time(nullptr) + 2 * 3600 + 5 * 60;
@@ -2683,9 +2683,9 @@ void fitVideo(int cellId, double shape)
             for (int x = r.x; x < r.x + r.width; x += 2) {
                 NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
                     colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-                reddish += px && px.redComponent > 0.8 && px.greenComponent < 0.7 && px.greenComponent > 0.3 ? 1 : 0;
+                reddish += px && px.redComponent > 0.8 && px.greenComponent > 0.6 && px.blueComponent < 0.4 ? 1 : 0;
             }
-        check(reddish > 50, "the countdown shows its digits, halfway from white to red");
+        check(reddish > 50, "the countdown shows its digits, yellow halfway to zero");
         backend.requestStop(1);
         check(!cell->countdown && cell->builtinExited, "stopping the countdown reports an exit");
         check(!backend.start(1, {"wonderwall:countdown", "soon"}, &error) && !error.empty(),

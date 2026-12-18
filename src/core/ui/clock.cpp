@@ -415,11 +415,14 @@ std::string countdownText(double remainingSeconds)
 Color countdownColor(double remainingSeconds, double window)
 {
     const double f = window > 0 ? std::clamp(1.0 - remainingSeconds / window, 0.0, 1.0) : 1.0;
-    const Color white = colors::text, red{235, 38, 38};
-    const auto mix = [f](std::uint8_t a, std::uint8_t b) {
-        return static_cast<std::uint8_t>(std::lround(a + (b - a) * f));
+    // White, then yellow halfway, then red.
+    const Color white = colors::text, yellow{245, 200, 40}, red{235, 38, 38};
+    const Color &from = f < 0.5 ? white : yellow, &to = f < 0.5 ? yellow : red;
+    const double g = f < 0.5 ? f * 2 : (f - 0.5) * 2;
+    const auto mix = [g](std::uint8_t a, std::uint8_t b) {
+        return static_cast<std::uint8_t>(std::lround(a + (b - a) * g));
     };
-    return {mix(white.r, red.r), mix(white.g, red.g), mix(white.b, red.b)};
+    return {mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b)};
 }
 
 double epochSeconds()

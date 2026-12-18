@@ -2135,6 +2135,7 @@ void testCountdown()
     const Color white = countdownColor(600, 600), half = countdownColor(300, 600), red = countdownColor(0, 600);
     require(white.r == colors::text.r && white.g == colors::text.g && red.r > 200 && red.g < 60 && red.b < 60,
             "countdown: white at the start, red at zero");
+    require(half.r > 230 && half.g > 180 && half.b < 60, "countdown: yellow halfway");
     require(half.g < white.g && half.g > red.g && countdownColor(-1, 600).g == red.g && countdownColor(5, 0).g == red.g,
             "countdown: the digits redden as it runs out");
 

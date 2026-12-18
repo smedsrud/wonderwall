@@ -60,9 +60,10 @@ bool parseCountdownTarget(const std::string &text, std::time_t now, std::time_t 
 std::string countdownTargetLabel(std::time_t target);
 // "12:04:09,37"; more than 99 hours shows all the hours. Never below zero.
 std::string countdownText(double remainingSeconds);
-// The digits go from white to red as the time runs out: white with `window`
-// seconds or more left, red at zero (the platform passes the time from when
-// the cell started to the target, at most an hour).
+// The digits go from white through yellow to red as the time runs out: white
+// with `window` seconds or more left, yellow halfway, red at zero (the
+// platform passes the time from when the cell started to the target, at most
+// an hour).
 Color countdownColor(double remainingSeconds, double window);
 // Seconds since 1970, to the millisecond: what the countdown counts by.
 double epochSeconds();
