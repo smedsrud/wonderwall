@@ -457,6 +457,20 @@ const char *const kFullscreenInCell = R"JS((() => {
     getter(doc, name, () => true);
   for (const name of ['fullscreen', 'webkitIsFullScreen'])
     getter(doc, name, () => current !== null);
+  // With fullscreen off, WebKit has no onfullscreenchange either, and pages
+  // that look for it (YouTube) never listen for the change: give them one.
+  for (const proto of [doc, el])
+    for (const type of ['fullscreenchange', 'fullscreenerror', 'webkitfullscreenchange', 'webkitfullscreenerror']) {
+      const name = 'on' + type, handlers = new WeakMap();
+      if (name in proto) continue;
+      Object.defineProperty(proto, name, {configurable: true, enumerable: true,
+        get() { return handlers.get(this) || null; },
+        set(f) {
+          const old = handlers.get(this);
+          if (old) this.removeEventListener(type, old);
+          if (typeof f === 'function') { handlers.set(this, f); this.addEventListener(type, f); } else handlers.delete(this);
+        }});
+    }
   getter(video, 'webkitSupportsFullscreen', () => true);
   getter(video, 'webkitDisplayingFullscreen', function () { return current === this; });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) exit(); }, true);
