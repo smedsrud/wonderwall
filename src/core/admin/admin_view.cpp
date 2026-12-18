@@ -88,6 +88,13 @@ const LayoutCell *AdminView::neighbour(int dx, int dy) const
 
 std::vector<AdminView::Button> AdminView::buttons() const
 {
+    if (!gate_.empty()) {
+        const int w = std::min(screen_.width - 40, 520), h = metrics_.lineHeight + 16;
+        const int x = screen_.x + (screen_.width - w) / 2, y = screen_.y + screen_.height / 2 + metrics_.lineHeight;
+        const int half = (w - 12) / 2;
+        return {{"gate-open", "Open Admin View", {x, y, half, h}, true},
+                {"gate-back", "Keep scrambled", {x + half + 12, y, half, h}, true, true}};
+    }
     std::vector<Button> list;
     const int x = panel_.x + kMargin;
     const int fullW = panel_.width - 2 * kMargin;
@@ -140,8 +147,11 @@ std::vector<AdminView::Button> AdminView::buttons() const
     pair({"start", "Start", {}, have && current != nullptr},
          {"stop", "Stop", {}, have && current != nullptr});
 
-    // Save / Discard / Close sit at the bottom of the panel.
+    // Save / Discard / Close sit at the bottom of the panel; Quit above them,
+    // with the version line in between.
     const int bottom = panel_.y + panel_.height - kMargin - h;
+    list.push_back({"quit", confirmQuit_ ? "Really quit WonderWall?" : "Quit WonderWall",
+                    {x, bottom - h - metrics_.lineHeight - 12, fullW, h}, true, confirmQuit_});
     const int thirdW = (fullW - 2 * kGap) / 3;
     list.push_back({"save", "Save", {x, bottom, thirdW, h}, dirty(), dirty()});
     list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
@@ -236,11 +246,36 @@ void AdminView::layoutChanged(const std::string &what)
     drag_.active = false; // a drag never survives a layout change
 }
 
+void AdminView::requireConfirmation(std::string question)
+{
+    gate_ = std::move(question);
+}
+
 AdminView::Action AdminView::press(const Button &button)
 {
     Action action;
     if (!button.enabled)
         return action;
+    if (button.id == "gate-open") {
+        gate_.clear();
+        message_ = "Scramble is off while Admin View is open; it comes back when you close it.";
+        return action;
+    }
+    if (button.id == "gate-back") {
+        action.kind = Action::Kind::Close;
+        return action;
+    }
+    if (button.id == "quit") {
+        if (confirmQuit_) {
+            action.kind = Action::Kind::Quit;
+            message_ = "Quitting...";
+        } else {
+            confirmQuit_ = true;
+            message_ = "Quit stops WonderWall and every app in its cells. Press it again to quit.";
+        }
+        return action;
+    }
+    confirmQuit_ = false; // any other button: no longer about to quit
     std::string error;
     const int sel = selected_;
     if (button.id == "split-h" || button.id == "split-v") {
@@ -347,6 +382,19 @@ AdminView::Action AdminView::press(const Button &button)
 AdminView::Action AdminView::handle(const ui::InputEvent &event)
 {
     using Kind = ui::InputEvent::Kind;
+    if (!gate_.empty()) { // only the question: open, or keep scrambled
+        if (event.kind == Kind::MouseDown) {
+            for (const auto &button : buttons())
+                if (contains(button.rect, event.x, event.y))
+                    return press(button);
+        } else if (event.kind == Kind::KeyDown) {
+            if (event.key == ui::Key::Enter)
+                return press(buttons().front());
+            if (event.key == ui::Key::Escape || event.key == ui::Key::F10)
+                return press(buttons().back());
+        }
+        return {};
+    }
     switch (event.kind) {
     case Kind::MouseDown: {
         drag_.active = false; // a new press always ends an unfinished drag
@@ -407,6 +455,25 @@ void AdminView::onSaved(bool ok, const std::string &error)
 
 void AdminView::render(ui::DisplayList *out, const StatusText &status) const
 {
+    if (!gate_.empty()) { // only the question: nothing of the layout or the apps is shown
+        namespace c = ui::colors;
+        out->fill(screen_, c::background);
+        const ui::FontMetrics &gm = metrics_;
+        const auto buttonsNow = buttons();
+        const Rect &first = buttonsNow.front().rect;
+        const int bx = first.x, bw = buttonsNow.back().rect.x + buttonsNow.back().rect.width - first.x;
+        const Rect box{bx - 20, first.y - 3 * gm.lineHeight - 36, bw + 40, 4 * gm.lineHeight + 64};
+        out->fill(box, c::panel);
+        out->frame(box, c::selection, 2);
+        out->text(bx, box.y + 16, c::text, fit("WonderWall is scrambled", bw, gm));
+        out->text(bx, box.y + 16 + gm.lineHeight + 6, c::textDim, fit(gate_, bw, gm));
+        for (const auto &button : buttonsNow) {
+            out->fill(button.rect, button.active ? c::buttonActive : c::button);
+            out->text(button.rect.x + 8, button.rect.y + (button.rect.height - gm.lineHeight) / 2, c::text,
+                      fit(button.label, button.rect.width - 16, gm));
+        }
+        return;
+    }
     namespace c = ui::colors;
     const auto &m = metrics_;
     out->fill(screen_, c::background);

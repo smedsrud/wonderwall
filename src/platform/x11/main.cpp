@@ -111,6 +111,8 @@ std::map<Window, std::chrono::steady_clock::time_point> withdrawing; // asked th
 int screenW = 0, screenH = 0;
 Window stoyMask = None;
 bool stoyOn = false;
+bool stoyBeforeAdmin = false; // the whole screen was scrambled when Admin View opened: back on when it closes
+bool startScrambled = false;  // --scrambled LOOK: after a restart from Save while scrambled
 bool otherWmRunning = false;
 int sigPipe[2] = {-1, -1};
 int controlFd = -1;
@@ -1815,10 +1817,13 @@ void openAdmin(const char *why)
 {
     if (admin.open)
         return;
-    setStoy(false);
+    stoyBeforeAdmin = stoyOn;
+    setStoy(false); // Admin View covers the screen; while scrambled it first only asks
     // Start from the profile as it is now; the catalog is the app allowlist.
     admin.view = std::make_unique<ww::AdminView>(profile, loadedSettings,
                                                  ww::Rect{0, 0, screenW, screenH}, admin.metrics);
+    if (stoyBeforeAdmin)
+        admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     XMapRaised(dpy, admin.window);
     XGrabKeyboard(dpy, admin.window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
@@ -1832,6 +1837,10 @@ void closeAdmin()
     XUngrabKeyboard(dpy, CurrentTime);
     XUnmapWindow(dpy, admin.window);
     log("Admin View closed");
+    if (stoyBeforeAdmin) { // back to the mode it was in
+        stoyBeforeAdmin = false;
+        setStoy(true);
+    }
 }
 
 void applyAdminAction(const ww::AdminView::Action &action)
@@ -1857,6 +1866,10 @@ void applyAdminAction(const ww::AdminView::Action &action)
     case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
     case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
     case Kind::Close: closeAdmin(); break;
+    case Kind::Quit:
+        log("Quit in Admin View");
+        keepRunning = false;
+        break;
     case Kind::Nothing: break;
     }
 }
@@ -2314,6 +2327,11 @@ int main(int argc, char **argv)
             std::string error;
             if (!logFile.open(argv[++i], 1u << 20, &error))
                 std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+        } else if (arg == "--scrambled" && i + 1 < argc) {
+            startScrambled = true;
+            const int look = std::atoi(argv[++i]);
+            if (look >= 0 && look <= ww::image::kMaxStoyLook)
+                stoyStyle = static_cast<ww::image::StoyStyle>(look);
         } else if (arg == "--embed") {
             forceEmbed = true;
         } else if (arg == "--send" && i + 1 < argc) {
@@ -2480,6 +2498,8 @@ int main(int argc, char **argv)
     supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     updateCellMasks(); // cells scrambled in the profile are covered from the start
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
+    if (startScrambled)
+        setStoy(true); // restarted after Save while scrambled: still scrambled
 
     if (profileSource != ww::ProfileSource::Profile)
         openAdmin("the profile could not be used");
@@ -2549,7 +2569,24 @@ int main(int argc, char **argv)
         unlink(controlPath.c_str());
     XCloseDisplay(dpy);
     if (restartAfterShutdown) {
-        execv("/proc/self/exe", originalArgv);
+        // The same command line; scrambled again if it was (Save from Admin
+        // View opened while scrambled, or a changed profile while scrambled).
+        std::vector<char *> args;
+        for (char **a = originalArgv; *a; ++a) {
+            if (std::strcmp(*a, "--scrambled") == 0 && a[1]) {
+                ++a;
+                continue;
+            }
+            args.push_back(*a);
+        }
+        static std::string flag = "--scrambled", look;
+        if (stoyOn || stoyBeforeAdmin) {
+            look = std::to_string(static_cast<int>(stoyStyle));
+            args.push_back(flag.data());
+            args.push_back(look.data());
+        }
+        args.push_back(nullptr);
+        execv("/proc/self/exe", args.data());
         std::fprintf(stderr, "[wonderwall] restart failed: %s\n", std::strerror(errno));
         return 1;
     }

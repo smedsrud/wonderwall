@@ -174,7 +174,7 @@ int wmain(int argc, wchar_t **argv)
         const std::wstring name = argv[2];
         WORD vk = name == L"F10" ? VK_F10 : name == L"F9" ? VK_F9 : name == L"Escape" ? VK_ESCAPE
                   : name == L"Left" ? VK_LEFT : name == L"Right" ? VK_RIGHT : name == L"Up" ? VK_UP
-                  : name == L"Down" ? VK_DOWN : 0;
+                  : name == L"Down" ? VK_DOWN : name == L"Return" ? VK_RETURN : 0;
         if (!vk && name.size() == 1)
             vk = static_cast<WORD>(VkKeyScanW(name[0]) & 0xFF);
         if (!vk)

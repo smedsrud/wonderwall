@@ -28,7 +28,7 @@ class AdminView
 public:
     struct Action
     {
-        enum class Kind { Nothing, Save, StartCell, StopCell, Close }; // not "None": Xlib #defines it
+        enum class Kind { Nothing, Save, StartCell, StopCell, Close, Quit }; // not "None": Xlib #defines it
         Kind kind = Kind::Nothing;
         int cell = 0;
         Profile profile; // Save: the profile to write and apply
@@ -56,6 +56,12 @@ public:
 
     // The platform reports how a Save went.
     void onSaved(bool ok, const std::string &error);
+    // Opened while the whole screen is scrambled: Admin View first asks
+    // whether to open (it shows the layout and the apps); Esc or "Keep
+    // scrambled" closes it again. The platform turns the scramble back on
+    // when Admin View closes, either way.
+    void requireConfirmation(std::string question);
+    bool awaitingConfirmation() const noexcept { return !gate_.empty(); }
     // A notice from the platform, shown in the message bar (e.g. a missing permission).
     void setMessage(std::string message) { message_ = std::move(message); }
 
@@ -100,6 +106,8 @@ private:
     int selected_ = 0;
     Drag drag_;
     bool confirmClose_ = false;
+    bool confirmQuit_ = false;
+    std::string gate_; // the question asked before Admin View opens; empty: open
     std::string message_;
 };
 
