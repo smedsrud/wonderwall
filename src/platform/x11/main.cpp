@@ -13,6 +13,8 @@
 // No Qt, no toolkit, no extra libraries.
 
 #include "core/version.h"
+#include "core/log/changes.h"
+#include "core/log/watchdog.h"
 #include "core/ui/truetype.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
@@ -71,6 +73,13 @@ ww::ProfileSource profileSource = ww::ProfileSource::Default;
 std::string profileProblem;
 std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;     // the catalog, for Admin View
+std::string settingsPathInUse;   // where loadedSettings came from
+std::unique_ptr<ww::Watchdog> watchdog; // says in the log where the main loop hangs, if it does
+void beat(const char *phase)
+{
+    if (watchdog)
+        watchdog->beat(phase);
+}
 std::string profilePathForSave;  // where Admin View saves
 char **originalArgv = nullptr;   // to restart with the saved profile
 bool keepRunning = true;
@@ -107,6 +116,7 @@ bool forceEmbed = false;
 Window desktopRoot = None;  // the real root window
 Window stage = None;
 std::set<Window> adopted;   // app windows taken in from the desktop
+std::set<Window> foreign;   // desktop windows already looked at that are not the cells' (asked once)
 std::map<Window, std::chrono::steady_clock::time_point> withdrawing; // asked the desktop to let go
 int screenW = 0, screenH = 0;
 Window stoyMask = None;
@@ -591,6 +601,7 @@ void focus(Window window)
 bool hasFullscreenState(Window window);
 void manage(Window window)
 {
+    beat("placing a new window in its cell");
     XWindowAttributes attrs{};
     if (!XGetWindowAttributes(dpy, window, &attrs) || attrs.override_redirect)
         return;
@@ -982,6 +993,7 @@ void adoptFromDesktop();
 void finishWithdrawals(bool timeoutOnly);
 void runTimers()
 {
+    beat("timers");
     const auto now = Clock::now();
     static Clock::time_point nextScan{}, nextWatch{}, nextStoy{}, nextFrame{}, nextStatic{};
     if (now >= nextStoy) { // the moving looks: static about 15 frames a second, the crawl 25
@@ -1015,9 +1027,13 @@ void runTimers()
     }
     if (now >= nextScan) {
         scanProcesses();
-        adoptFromDesktop(); // a window the desktop did not announce
         if (!withdrawing.empty())
             finishWithdrawals(false);
+        static Clock::time_point nextAdopt{};
+        if (now >= nextAdopt) { // a window the desktop did not announce: rarely, it is cheap only with the cache
+            adoptFromDesktop();
+            nextAdopt = now + std::chrono::seconds(2);
+        }
         nextScan = now + std::chrono::milliseconds(250);
     }
     if (now >= nextWatch) {
@@ -1028,9 +1044,18 @@ void runTimers()
         if (logoWatch.changed(fs))
             reloadLogo();
         if (fileWatch.changed(fs)) {
-            if (ww::loadProfile(fs, profilePathForSave).source != ww::ProfileSource::Profile) {
-                log("%s changed but cannot be used; keeping the current profile", profilePathForSave.c_str());
+            const ww::LoadedProfile changed = ww::loadProfile(fs, profilePathForSave);
+            if (changed.source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used (%s); keeping the current profile", profilePathForSave.c_str(),
+                    changed.problems.empty() ? "?" : changed.problems.front().c_str());
             } else {
+                for (const auto &line : ww::describeProfileChanges(profile, changed.profile))
+                    log("profile changed on disk: %s", line.c_str());
+                const ww::LoadedSettings catalog = ww::loadSettings(fs, settingsPathInUse);
+                if (!catalog.problem.empty())
+                    log("%s changed but is broken: %s", settingsPathInUse.c_str(), catalog.problem.c_str());
+                for (const auto &line : ww::describeSettingsChanges(loadedSettings, catalog.settings))
+                    log("catalog changed on disk: %s", line.c_str());
                 // The same as after Save in Admin View: stop every cell and
                 // start WonderWall again with the new files.
                 log("profile or catalog changed on disk; restarting with it");
@@ -1434,35 +1459,30 @@ const ww::ui::GlyphBitmap &glyphFor(char32_t cp, int lineHeight)
     return it->second;
 }
 
-unsigned long channelOf(unsigned long pixel, unsigned long mask)
+// One colour channel of a TrueColor pixel: where it sits and how wide it is.
+struct Channel
 {
-    if (!mask)
-        return 0;
     int shift = 0;
-    while (!((mask >> shift) & 1))
-        ++shift;
-    const unsigned long max = mask >> shift;
-    return ((pixel & mask) >> shift) * 255 / max;
-}
+    unsigned long max = 0;
+    explicit Channel(unsigned long mask)
+    {
+        while (mask && !((mask >> shift) & 1))
+            ++shift;
+        max = mask >> shift;
+    }
+    unsigned get(unsigned long pixel) const { return max ? static_cast<unsigned>(((pixel >> shift) & max) * 255 / max) : 0; }
+    unsigned long put(unsigned value) const { return max ? ((value * max + 127) / 255) << shift : 0; }
+};
 
-unsigned long toChannel(unsigned long value, unsigned long mask)
-{
-    if (!mask)
-        return 0;
-    int shift = 0;
-    while (!((mask >> shift) & 1))
-        ++shift;
-    const unsigned long max = mask >> shift;
-    return ((value * max + 127) / 255) << shift;
-}
-
-// Draws text with the TrueType font: the area under the text is read back,
-// the glyphs blended in, and the area put back (the GC's clip still holds).
+// Draws text with the TrueType font, blended into what is under it. When
+// the core just filled the area with one colour (the news ticker, every
+// frame) the picture is made here and only sent; otherwise the area is read
+// back first. The GC's clip still holds.
 void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, const std::vector<char32_t> &text,
-                    int lineHeight, const XRectangle *clip)
+                    int lineHeight, const XRectangle *clip, const ww::ui::Color *background)
 {
     const int cw = textFont.advance(U'0', lineHeight);
-    int bx = x, by = y, bw = cw * static_cast<int>(text.size()) + lineHeight / 2, bh = lineHeight + lineHeight / 4;
+    const int bw = cw * static_cast<int>(text.size()) + lineHeight / 2, bh = lineHeight + lineHeight / 4;
     int cx = 0, cy = 0, cw2 = screenW, ch2 = screenH; // the drawable is never larger than the screen
     if (clip) {
         cx = clip->x;
@@ -1470,15 +1490,35 @@ void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, c
         cw2 = clip->width;
         ch2 = clip->height;
     }
-    const int x0 = std::max({bx, cx, 0}), y0 = std::max({by, cy, 0});
-    const int x1 = std::min({bx + bw, cx + cw2, screenW}), y1 = std::min({by + bh, cy + ch2, screenH});
+    const int x0 = std::max({x, cx, 0}), y0 = std::max({y, cy, 0});
+    const int x1 = std::min({x + bw, cx + cw2, screenW}), y1 = std::min({y + bh, cy + ch2, screenH});
     if (x1 <= x0 || y1 <= y0)
         return;
-    XImage *img = XGetImage(dpy, target, x0, y0, static_cast<unsigned>(x1 - x0), static_cast<unsigned>(y1 - y0),
-                            AllPlanes, ZPixmap);
+    const auto w = static_cast<unsigned>(x1 - x0), h = static_cast<unsigned>(y1 - y0);
+    Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy)); // an image of a pixmap has no masks of its own
+    const Channel red(visual->red_mask), green(visual->green_mask), blue(visual->blue_mask);
+    XImage *img = nullptr;
+    if (background) {
+        img = XCreateImage(dpy, visual, static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))), ZPixmap, 0,
+                           nullptr, w, h, 32, 0);
+        if (img) {
+            img->data = static_cast<char *>(std::malloc(static_cast<std::size_t>(img->bytes_per_line) * h));
+            if (!img->data) {
+                XDestroyImage(img);
+                img = nullptr;
+            }
+        }
+        if (img) {
+            const unsigned long fill = red.put(background->r) | green.put(background->g) | blue.put(background->b);
+            for (unsigned py = 0; py < h; ++py)
+                for (unsigned px = 0; px < w; ++px)
+                    XPutPixel(img, static_cast<int>(px), static_cast<int>(py), fill);
+        }
+    }
+    if (!img)
+        img = XGetImage(dpy, target, x0, y0, w, h, AllPlanes, ZPixmap);
     if (!img)
         return;
-    const Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy)); // an image of a pixmap has no masks of its own
     const int baseline = y + textFont.ascent(lineHeight);
     int pen = x;
     for (char32_t cp : text) {
@@ -1489,21 +1529,20 @@ void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, c
                 continue;
             for (int gx = 0; gx < g.width; ++gx) {
                 const int px = pen + g.left + gx - x0;
-                const unsigned a = g.alpha[static_cast<std::size_t>(gy) * g.width + gx];
+                const unsigned a = g.alpha[static_cast<std::size_t>(gy) * static_cast<std::size_t>(g.width) +
+                                           static_cast<std::size_t>(gx)];
                 if (!a || px < 0 || px >= img->width)
                     continue;
                 const unsigned long under = XGetPixel(img, px, py);
-                const auto mix = [&](unsigned long mask, unsigned fg) {
-                    const unsigned long bg = channelOf(under, mask);
-                    return toChannel((bg * (255 - a) + fg * a + 127) / 255, mask);
+                const auto mix = [&](const Channel &c, unsigned fg) {
+                    return c.put((c.get(under) * (255 - a) + fg * a + 127) / 255);
                 };
-                XPutPixel(img, px, py, mix(visual->red_mask, color.r) | mix(visual->green_mask, color.g) |
-                                           mix(visual->blue_mask, color.b));
+                XPutPixel(img, px, py, mix(red, color.r) | mix(green, color.g) | mix(blue, color.b));
             }
         }
         pen += cw;
     }
-    XPutImage(dpy, target, gc, img, 0, 0, x0, y0, static_cast<unsigned>(x1 - x0), static_cast<unsigned>(y1 - y0));
+    XPutImage(dpy, target, gc, img, 0, 0, x0, y0, w, h);
     XDestroyImage(img);
 }
 
@@ -1524,6 +1563,27 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
 {
     XRectangle clipRect{};
     bool clipped = false;
+    // Plain fills so far, and the big text drawn since: the colour under a
+    // new text is known when the last fill under it covers it whole and no
+    // earlier text overlaps it.
+    struct Painted { ww::Rect rect; ww::ui::Color color; bool fill; };
+    std::vector<Painted> painted;
+    const auto overlaps = [](const ww::Rect &a, const ww::Rect &b) {
+        return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    };
+    const auto knownBackground = [&](const ww::Rect &box) -> const ww::ui::Color * {
+        for (auto it = painted.rbegin(); it != painted.rend(); ++it) {
+            if (!overlaps(it->rect, box))
+                continue;
+            if (!it->fill)
+                return nullptr;
+            const ww::Rect &f = it->rect;
+            const bool covers = f.x <= box.x && f.y <= box.y && f.x + f.width >= box.x + box.width &&
+                                f.y + f.height >= box.y + box.height;
+            return covers ? &it->color : nullptr;
+        }
+        return nullptr;
+    };
     for (const auto &cmd : list.commands()) {
         XSetForeground(dpy, gc, pixelFor(cmd.color));
         const auto &r = cmd.rect;
@@ -1531,8 +1591,10 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
         case ww::ui::DrawCommand::Kind::Fill:
             XFillRectangle(dpy, target, gc, r.x, r.y, static_cast<unsigned>(std::max(0, r.width)),
                            static_cast<unsigned>(std::max(0, r.height)));
+            painted.push_back({r, cmd.color, true});
             break;
         case ww::ui::DrawCommand::Kind::Frame:
+            painted.push_back({r, cmd.color, false}); // lines: what is under them is no longer one colour
             for (int i = 0; i < cmd.thickness && r.width - 2 * i > 1 && r.height - 2 * i > 1; ++i)
                 XDrawRectangle(dpy, target, gc, r.x + i, r.y + i,
                                static_cast<unsigned>(r.width - 1 - 2 * i),
@@ -1541,7 +1603,14 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
         case ww::ui::DrawCommand::Kind::Text: {
             const auto codePoints = decodeUtf8(cmd.text);
             if (cmd.size > 0 && textFont.valid() && DefaultVisual(dpy, DefaultScreen(dpy))->c_class == TrueColor) {
-                drawSmoothText(target, gc, r.x, r.y, cmd.color, codePoints, cmd.size, clipped ? &clipRect : nullptr);
+                const ww::Rect box{r.x, r.y,
+                                   textFont.advance(U'0', cmd.size) * static_cast<int>(codePoints.size()) + cmd.size / 2,
+                                   cmd.size + cmd.size / 4};
+                const ww::ui::Color *under = knownBackground(box);
+                const ww::ui::Color background = under ? *under : ww::ui::Color{};
+                drawSmoothText(target, gc, r.x, r.y, cmd.color, codePoints, cmd.size, clipped ? &clipRect : nullptr,
+                               under ? &background : nullptr);
+                painted.push_back({box, cmd.color, false});
                 break;
             }
             const SizedFont f = fontFor(cmd.size);
@@ -1584,6 +1653,7 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
 
 void drawAdmin()
 {
+    beat("drawing Admin View");
     if (!admin.open || !admin.view)
         return;
     ww::ui::DisplayList list;
@@ -1735,6 +1805,7 @@ void initWall(const std::string &profilePath)
 
 void drawWall()
 {
+    beat("drawing the wall (clock, logo)");
     if (wall.window == None)
         return;
     wall.dirty = false;
@@ -1789,6 +1860,7 @@ void drawWall()
 // whether any cell is moving, so the main loop wakes up often enough.
 bool drawTickers()
 {
+    beat("drawing the news");
     if (wall.window == None)
         return false;
     static std::map<int, bool> moving; // cell id -> moved in the last frame
@@ -1871,6 +1943,9 @@ void applyAdminAction(const ww::AdminView::Action &action)
         ww::NativeFileSystem fs;
         std::string error;
         const bool ok = ww::saveProfile(fs, profilePathForSave, action.profile, &error);
+        if (ok)
+            for (const auto &line : ww::describeProfileChanges(profile, action.profile))
+                log("saved in Admin View: %s", line.c_str());
         admin.view->onSaved(ok, error);
         if (ok) {
             // Simplest robust way to apply a new layout: stop every cell,
@@ -2003,6 +2078,7 @@ int cellByPid(Window window)
 // if WonderWall ends unexpectedly.
 void takeIn(Window window)
 {
+    beat("taking a window in from the desktop");
     withdrawing.erase(window);
     adopted.insert(window);
     XAddToSaveSet(dpy, window);
@@ -2014,8 +2090,15 @@ void takeIn(Window window)
 void adopt(Window window)
 {
     if (window == stage || adopted.count(window) || withdrawing.count(window) || clients.count(window) ||
-        cellByPid(window) < 0)
+        foreign.count(window))
         return;
+    if (cellByPid(window) < 0) {
+        // The user's own window (or one without _NET_WM_PID): a window
+        // never changes owner, so it is not looked at again.
+        if (windowPid(window) > 0 || foreign.size() < 4096)
+            foreign.insert(window);
+        return;
+    }
     XWindowAttributes attrs{};
     if (!XGetWindowAttributes(dpy, window, &attrs) || attrs.override_redirect || attrs.map_state != IsViewable)
         return;
@@ -2064,6 +2147,7 @@ void adoptFromDesktop()
 {
     if (!embedMode)
         return;
+    beat("looking for the cells' windows on the desktop");
     Atom type = None;
     int format = 0;
     unsigned long count = 0, after = 0;
@@ -2075,6 +2159,8 @@ void adoptFromDesktop()
         XFree(data);
         for (Window w : windows)
             adopt(w);
+        if (!windows.empty())
+            return; // the desktop lists its windows: no need to walk the tree
     }
     Window rootReturn, parent, *children = nullptr;
     unsigned n = 0;
@@ -2084,7 +2170,7 @@ void adoptFromDesktop()
     if (children)
         XFree(children);
     for (Window frame : top) {
-        if (frame == stage)
+        if (frame == stage || foreign.count(frame))
             continue;
         if (hasPid(frame)) {
             adopt(frame);
@@ -2249,6 +2335,7 @@ void handleEvent(XEvent &event)
     case DestroyNotify:
         unmanage(event.xdestroywindow.window);
         adopted.erase(event.xdestroywindow.window);
+        foreign.erase(event.xdestroywindow.window);
         break;
     case PropertyNotify:
         if (embedMode && event.xproperty.window == desktopRoot && event.xproperty.atom == aNetClientList)
@@ -2338,6 +2425,7 @@ std::string defaultSettingsPath(const std::string &profilePath)
 // supervisor is created.
 void applySettings(const std::string &path)
 {
+    settingsPathInUse = path;
     ww::NativeFileSystem fs;
     const ww::LoadedSettings loaded = ww::loadSettings(fs, path);
     if (!loaded.problem.empty()) {
@@ -2577,7 +2665,9 @@ int main(int argc, char **argv)
     std::string controlBuffer;
     bool &running = keepRunning;
     const int xfd = ConnectionNumber(dpy);
+    watchdog = std::make_unique<ww::Watchdog>([](const std::string &message) { log("%s", message.c_str()); });
     while (running) {
+        beat("waiting for events");
         XFlush(dpy);
         writeStatus();
         fd_set fds;
@@ -2616,12 +2706,14 @@ int main(int argc, char **argv)
         while (XPending(dpy)) {
             XEvent event;
             XNextEvent(dpy, &event);
+            beat("handling an X event");
             handleEvent(event);
         }
         reapChildren(); // built-in apps (the clock) report their stop without a signal
         runTimers();
     }
 
+    watchdog.reset(); // shutting down may take its time on purpose
     log("shutting down");
     for (const Fetch &f : fetches)
         kill(f.pid, SIGTERM);

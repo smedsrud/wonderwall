@@ -15,6 +15,10 @@
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
 #include "core/ui/truetype.h"
+#include "core/log/changes.h"
+#include "core/log/watchdog.h"
+#include <mutex>
+#include <thread>
 
 #include <chrono>
 #include <clocale>
@@ -1635,6 +1639,52 @@ void testAdminScrambleGateAndQuit()
     }
 }
 
+// The log says what an edit of the profile or the catalog changed, and
+// where the main loop stopped if it hangs.
+void testChangeLogAndWatchdog()
+{
+    Profile before;
+    before.layout = LayoutModel::standardThreeCell();
+    before.apps = {cmdApp(1, "Web", {"chromium", "--app=https://www.nrk.no"})};
+    Profile after = before;
+    after.apps[0].command = {"chromium", "--app=https://www.yr.no"};
+    after.layout.setScramble(2, "v1", nullptr);
+    after.layout.setBorders(true);
+    const auto lines = describeProfileChanges(before, after);
+    const auto has = [&](const std::vector<std::string> &all, const std::string &part) {
+        for (const auto &l : all)
+            if (l.find(part) != std::string::npos)
+                return true;
+        return false;
+    };
+    require(has(lines, "cell 1: command chromium --app=https://www.nrk.no -> chromium --app=https://www.yr.no"),
+            "a changed URL is in the log");
+    require(has(lines, "cell 2: scramble off -> v1"), "a scrambled cell is in the log");
+    require(has(lines, "borders: off -> on"), "borders are in the log");
+    require(describeProfileChanges(before, before).empty(), "no change, no lines");
+    Settings a, b;
+    a.apps = {{"web-1", "NRK", {"chromium", "--app=https://www.nrk.no"}}, {"old", "Old", {"x"}}};
+    b.apps = {{"web-1", "NRK", {"chromium", "--app=https://www.vg.no"}}, {"new", "New", {"y"}}};
+    const auto catalog = describeSettingsChanges(a, b);
+    require(has(catalog, "catalog web-1: chromium --app=https://www.nrk.no -> chromium --app=https://www.vg.no"),
+            "a changed catalog URL is in the log");
+    require(has(catalog, "catalog old: removed") && has(catalog, "catalog new: new"), "catalog apps added and removed");
+
+    std::mutex mutex;
+    std::vector<std::string> reports;
+    {
+        Watchdog dog([&](const std::string &m) { const std::lock_guard<std::mutex> lock(mutex); reports.push_back(m); },
+                     std::chrono::milliseconds(300));
+        dog.beat("busy with a test");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+        dog.beat("going again");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    }
+    require(reports.size() == 2 && reports[0].find("busy with a test") != std::string::npos &&
+                reports[1].find("moves again") != std::string::npos,
+            "the watchdog says where the loop stopped, and when it goes again");
+}
+
 void testDeleteCellAndBorders()
 {
     using namespace ww;
@@ -1732,6 +1782,7 @@ int main()
     testDeleteCellAndBorders();
     testTrueType();
     testAdminScrambleGateAndQuit();
+    testChangeLogAndWatchdog();
     testBasicEditing();
     testConstructorsAreValid();
     testJsonRejectsOverflowAndFractions();

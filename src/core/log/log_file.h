@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 namespace ww {
@@ -24,6 +25,7 @@ public:
     bool open(const std::filesystem::path &path, std::size_t maxBytes = 1u << 20, std::string *error = nullptr);
     bool isOpen() const noexcept { return file_ != nullptr; }
     // One line (no newline needed); "2026-12-16T18:04:05Z " is put in front.
+    // Safe to call from more than one thread (the watchdog writes too).
     void write(const std::string &line);
     void close();
 
@@ -33,6 +35,7 @@ public:
 private:
     void rotate();
 
+    std::mutex mutex_;
     std::FILE *file_ = nullptr;
     std::filesystem::path path_;
     std::size_t maxBytes_ = 0;

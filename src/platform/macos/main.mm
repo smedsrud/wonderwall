@@ -17,6 +17,8 @@
 #import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
 
 #include "core/version.h"
+#include "core/log/changes.h"
+#include "core/log/watchdog.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -79,6 +81,7 @@ std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;
 std::string profilePath;
 std::string settingsPath;
+std::unique_ptr<ww::Watchdog> watchdog; // says in the log where the main loop hangs, if it does
 std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
@@ -1560,6 +1563,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
 
 - (void)tick:(NSTimer *)timer
 {
+    if (!watchdog) // the run loop calls this four times a second: it beats here
+        watchdog = std::make_unique<ww::Watchdog>([](const std::string &message) { log("%s", message.c_str()); });
+    watchdog->beat("timers (placing windows, feeds, status)");
     (void)timer;
     reapChildren();
     fetchFeeds();
@@ -1575,9 +1581,16 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             [self.wallView setNeedsDisplay:YES];
         }
         if (fileWatch.changed(fs)) {
-            if (ww::loadProfile(fs, profilePath).source != ww::ProfileSource::Profile) {
-                log("%s changed but cannot be used; keeping the current profile", profilePath.c_str());
+            const ww::LoadedProfile changed = ww::loadProfile(fs, profilePath);
+            if (changed.source != ww::ProfileSource::Profile) {
+                log("%s changed but cannot be used (%s); keeping the current profile", profilePath.c_str(),
+                    changed.problems.empty() ? "?" : changed.problems.front().c_str());
             } else {
+                for (const auto &line : ww::describeProfileChanges(profile, changed.profile))
+                    log("profile changed on disk: %s", line.c_str());
+                const ww::LoadedSettings catalog = ww::loadSettings(fs, settingsPath);
+                for (const auto &line : ww::describeSettingsChanges(loadedSettings, catalog.settings))
+                    log("catalog changed on disk: %s", line.c_str());
                 log("profile or catalog changed on disk; restarting the apps with it");
                 [self applyProfileFromDisk:"The profile was changed from the command line; the apps restarted with it."];
             }
@@ -1727,6 +1740,9 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         ww::NativeFileSystem fs;
         std::string error;
         const bool ok = ww::saveProfile(fs, profilePath, action.profile, &error);
+        if (ok)
+            for (const auto &line : ww::describeProfileChanges(profile, action.profile))
+                log("saved in Admin View: %s", line.c_str());
         adminView->onSaved(ok, error);
         if (ok)
             [self applySavedProfile];
