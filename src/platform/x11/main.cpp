@@ -2747,9 +2747,15 @@ int main(int argc, char **argv)
     }
 
     log("WonderWall %s", ww::version().c_str()); // first, so it is there even if it cannot start
+    // A busy X server can refuse a connection for a moment (seen at session
+    // start and under load): try again for a few seconds before giving up.
     dpy = XOpenDisplay(nullptr);
+    for (int tries = 0; !dpy && getenv("DISPLAY") && tries < 50; ++tries) {
+        usleep(100 * 1000);
+        dpy = XOpenDisplay(nullptr);
+    }
     if (!dpy) {
-        log("cannot open display");
+        log("cannot open display (DISPLAY=%s)", getenv("DISPLAY") ? getenv("DISPLAY") : "not set");
         return 1;
     }
     fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC); // children must not inherit it
