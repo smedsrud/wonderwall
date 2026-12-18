@@ -45,7 +45,7 @@ XVFB_PID=$!
 wait_for "Xvfb" xwininfo -root
 openbox >/dev/null 2>&1 &
 WM_PID=$!
-sleep 1
+wait_for "openbox" bash -c 'xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id"'
 xterm -T mine -e sleep 600 &   # the user's own window, not WonderWall's
 MINE_PID=$!
 wait_for "own window" viewable mine

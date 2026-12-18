@@ -87,7 +87,7 @@ wait_for "Xvfb" 10 xwininfo -root
 if [[ -n "${WW_DESKTOP_WM:-}" ]]; then
     "$WW_DESKTOP_WM" >/dev/null 2>&1 &
     DESKTOP_WM_PID=$!
-    sleep 1
+    wait_for "$WW_DESKTOP_WM" 10 bash -c 'xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id"'
     echo "desktop window manager: $WW_DESKTOP_WM"
 fi
 

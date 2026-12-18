@@ -139,6 +139,12 @@ jobs:
         env:
           WW_DESKTOP_WM: openbox
         run: tests/e2e/x11_browsers.sh build/wonderwall
+      # GNOME's own window manager (mutter) with GNOME Terminal and Files in
+      # cells: they must draw, take keyboard input and stay in WonderWall.
+      - name: GNOME apps under mutter
+        run: |
+          sudo apt-get install -y mutter gnome-terminal nautilus dbus-x11 python3-gi gir1.2-gtk-3.0
+          tests/e2e/x11_gnome.sh build/wonderwall
 
   # The Ubuntu delivery is built on the oldest supported Ubuntu (22.04,
   # glibc 2.35), so it also runs on 22.04 and everything newer: a program

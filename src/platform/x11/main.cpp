@@ -30,6 +30,9 @@
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xlibint.h> // _XReply: the SYNC extension's QueryCounter without libXext
+#undef min // Xlibint.h defines these as macros
+#undef max
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
@@ -173,7 +176,8 @@ bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 ti
 struct Tracked { int cell; unsigned long long start; };
 std::map<pid_t, Tracked> tracked;
 
-Atom aNetClientList, aWmProtocols, aWmDeleteWindow;
+Atom aNetClientList, aWmProtocols, aWmDeleteWindow, aWmTakeFocus, aNetWmStateFocused, aNetWmSyncRequestCounter,
+    aNetWmFrameDrawn, aNetWmStateMaxVert, aNetWmStateMaxHorz;
 Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen, aNetSupported, aNetSupportingWmCheck, aNetWmName, aUtf8String;
 
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -593,9 +597,75 @@ void setStoy(bool on)
     XFlush(dpy);
 }
 
-void focus(Window window)
+Window focusedClient = None; // embed mode: the app window that should have the keyboard
+
+// _NET_WM_STATE of an app window: fullscreen in its cell, and in embed mode
+// "focused" for the one with the keyboard. Under a desktop that announces
+// _NET_WM_STATE_FOCUSED (GNOME), GTK apps take keys only when it is set, and
+// the desktop no longer sets it for a window WonderWall holds.
+void writeNetWmState(Window window, bool fullscreen)
 {
-    XSetInputFocus(dpy, window, RevertToPointerRoot, CurrentTime);
+    unsigned long state[4];
+    int n = 0;
+    if (fullscreen)
+        state[n++] = aNetWmStateFullscreen;
+    if (embedMode && window == focusedClient)
+        state[n++] = aNetWmStateFocused;
+    // A window that fills its cell is "maximized" to the app: GTK then
+    // draws no shadow or resize margin round it (a black band in the cell).
+    if (const auto it = clients.find(window); embedMode && it != clients.end() && it->second.tiled) {
+        state[n++] = aNetWmStateMaxVert;
+        state[n++] = aNetWmStateMaxHorz;
+    }
+    XChangeProperty(dpy, window, aNetWmState, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(state), n);
+}
+
+void markFocused(Window window)
+{
+    const Window before = focusedClient;
+    focusedClient = window;
+    for (Window w : {before, window})
+        if (w != None)
+            if (const auto it = clients.find(w); it != clients.end())
+                writeNetWmState(w, it->second.fullscreen);
+}
+
+// The keyboard to an app window. In embed mode the desktop's window manager
+// decides which top-level window has the keyboard (GNOME gave it to the
+// WonderWall window itself, so nothing could be typed in its apps): the
+// WonderWall window takes no focus of its own (WM_TAKE_FOCUS, input false)
+// and passes it on to the app window last clicked.
+bool takesFocus(Window window)
+{
+    Atom *protocols = nullptr;
+    int count = 0;
+    bool takes = false;
+    if (XGetWMProtocols(dpy, window, &protocols, &count)) {
+        takes = std::find(protocols, protocols + count, aWmTakeFocus) != protocols + count;
+        XFree(protocols);
+    }
+    return takes;
+}
+
+void focus(Window window, Time when = CurrentTime)
+{
+    if (embedMode)
+        markFocused(window);
+    XSetInputFocus(dpy, window, embedMode ? RevertToParent : RevertToPointerRoot, when);
+    // ICCCM: an app that asks for WM_TAKE_FOCUS is told so too. GTK 3 then
+    // gives the keyboard to its own focus window; without it a GNOME
+    // Terminal held by WonderWall showed focus but took no keys.
+    if (takesFocus(window)) {
+        XClientMessageEvent take{};
+        take.type = ClientMessage;
+        take.window = window;
+        take.message_type = aWmProtocols;
+        take.format = 32;
+        take.data.l[0] = static_cast<long>(aWmTakeFocus);
+        take.data.l[1] = static_cast<long>(when);
+        XSendEvent(dpy, window, False, NoEventMask, reinterpret_cast<XEvent *>(&take));
+    }
 }
 
 bool hasFullscreenState(Window window);
@@ -632,7 +702,13 @@ void manage(Window window)
     if (!client.tiled)
         XRaiseWindow(dpy, window);
     raiseStoy();
-    focus(window);
+    // A window that comes later (an app restarting, a slow app starting)
+    // does not take the keyboard from the app last clicked; a dialog of that
+    // app does.
+    if (focusedClient == None || !clients.count(focusedClient) || owner == focusedClient)
+        focus(window);
+    else if (embedMode)
+        writeNetWmState(window, client.fullscreen); // tiled: maximized, see writeNetWmState
     log("managed window 0x%lx in cell %d (%s)", window,
         client.cell >= 0 ? cells[client.cell].id : -1, client.tiled ? "tiled" : "floating");
 }
@@ -1244,12 +1320,8 @@ void nudgeAfterFullscreen()
 void setFullscreen(Client &client, bool on)
 {
     client.fullscreen = on;
-    if (on) {
-        const unsigned long state = aNetWmStateFullscreen;
-        XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<const unsigned char *>(&state), 1);
-    } else {
-        XChangeProperty(dpy, client.window, aNetWmState, XA_ATOM, 32, PropModeReplace, nullptr, 0);
+    writeNetWmState(client.window, on);
+    if (!on) {
         // Chrome tells the page that fullscreen is over only when its window
         // changes size, which it never does here (the cell, before and after):
         // a moment later, one pixel smaller for a moment, then the cell again.
@@ -2041,6 +2113,84 @@ bool handleAdminEvent(const XEvent &event)
     return true;
 }
 
+// ---- Frame sync for held windows -------------------------------------------
+// Under a compositing desktop (GNOME) a GTK 3 app draws its next frame only
+// after the compositor says the last one was shown (_NET_WM_FRAME_DRAWN, for
+// the value of the app's extended sync counter). Once WonderWall holds the
+// window the desktop no longer says so, and the app froze after its first
+// frame: a black cell, typed text never shown. WonderWall says it instead:
+// it reads the counter (the SYNC extension's QueryCounter, sent through
+// libX11 itself, no other library) and acknowledges each finished frame.
+
+int syncOpcode = 0;
+struct FrameSync { XID counter = 0; long long acknowledged = -1; };
+std::map<Window, FrameSync> frameSync;
+
+bool queryCounter(XID counter, long long *value)
+{
+    if (!syncOpcode)
+        return false;
+    LockDisplay(dpy);
+    auto *req = static_cast<xReq *>(_XGetRequest(dpy, static_cast<CARD8>(syncOpcode), 8));
+    req->data = 5; // X_SyncQueryCounter
+    *reinterpret_cast<CARD32 *>(reinterpret_cast<char *>(req) + 4) = static_cast<CARD32>(counter);
+    xGenericReply reply{};
+    const bool ok = _XReply(dpy, reinterpret_cast<xReply *>(&reply), 0, xTrue) != 0;
+    UnlockDisplay(dpy);
+    SyncHandle();
+    if (ok) // value: high INT32, then low CARD32
+        *value = static_cast<long long>(static_cast<std::int32_t>(reply.data00)) * 4294967296LL +
+                 static_cast<long long>(reply.data01);
+    return ok;
+}
+
+void watchFrameSync(Window window)
+{
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, window, aNetWmSyncRequestCounter, 0, 2, False, XA_CARDINAL, &type, &format, &count,
+                           &after, &data) == Success && data) {
+        if (format == 32 && count == 2) // basic and extended counter: the app waits for frames
+            frameSync[window].counter = static_cast<XID>(reinterpret_cast<unsigned long *>(data)[1]);
+        XFree(data);
+    }
+}
+
+// A frame is finished when the extended counter is even; tell the app once.
+bool acknowledgeFrames()
+{
+    if (frameSync.empty())
+        return false;
+    for (auto it = frameSync.begin(); it != frameSync.end();) {
+        if (!clients.count(it->first)) {
+            it = frameSync.erase(it);
+            continue;
+        }
+        long long value = 0;
+        if (queryCounter(it->second.counter, &value) && value % 2 == 0 && value != it->second.acknowledged) {
+            it->second.acknowledged = value;
+            timespec now{};
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            const unsigned long long micros =
+                static_cast<unsigned long long>(now.tv_sec) * 1000000ULL + static_cast<unsigned long long>(now.tv_nsec) / 1000ULL;
+            XClientMessageEvent drawn{};
+            drawn.type = ClientMessage;
+            drawn.window = it->first;
+            drawn.message_type = aNetWmFrameDrawn;
+            drawn.format = 32;
+            drawn.data.l[0] = static_cast<long>(value & 0xFFFFFFFFLL);
+            drawn.data.l[1] = static_cast<long>((value >> 32) & 0xFFFFFFFFLL);
+            drawn.data.l[2] = static_cast<long>(micros & 0xFFFFFFFFULL);
+            drawn.data.l[3] = static_cast<long>(micros >> 32);
+            XSendEvent(dpy, it->first, False, NoEventMask, reinterpret_cast<XEvent *>(&drawn));
+        }
+        ++it;
+    }
+    return true;
+}
+
 // ---- Embed mode ----------------------------------------------------------
 
 bool hasPid(Window window)
@@ -2085,6 +2235,7 @@ void takeIn(Window window)
     XReparentWindow(dpy, window, stage, 0, 0);
     log("took window 0x%lx in from the desktop", window);
     manage(window);
+    watchFrameSync(window);
 }
 
 void adopt(Window window)
@@ -2193,7 +2344,8 @@ void createStage()
 {
     XSetWindowAttributes attrs{};
     attrs.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
-    attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | KeyPressMask;
+    attrs.event_mask =
+        SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | KeyPressMask | FocusChangeMask;
     stage = XCreateWindow(dpy, desktopRoot, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
                           CopyFromParent, InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &attrs);
     XStoreName(dpy, stage, "WonderWall");
@@ -2207,7 +2359,12 @@ void createStage()
     const unsigned long fullscreen = aNetWmStateFullscreen; // the desktop shows it over the whole screen
     XChangeProperty(dpy, stage, aNetWmState, XA_ATOM, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char *>(&fullscreen), 1);
-    XSetWMProtocols(dpy, stage, &aWmDeleteWindow, 1); // closing the window quits WonderWall
+    Atom protocols[] = {aWmDeleteWindow, aWmTakeFocus}; // closing the window quits WonderWall
+    XSetWMProtocols(dpy, stage, protocols, 2);
+    XWMHints hints{};
+    hints.flags = InputHint;
+    hints.input = False; // the keyboard goes to the app windows inside, see focus()
+    XSetWMHints(dpy, stage, &hints);
     XMapWindow(dpy, stage);
     // Ask again once it is shown: some desktops (GNOME after a restart)
     // only honour a request made to a mapped window.
@@ -2333,6 +2490,8 @@ void handleEvent(XEvent &event)
             unmanage(event.xunmap.window);
         break;
     case DestroyNotify:
+        if (event.xdestroywindow.window == focusedClient)
+            focusedClient = None;
         unmanage(event.xdestroywindow.window);
         adopted.erase(event.xdestroywindow.window);
         foreign.erase(event.xdestroywindow.window);
@@ -2346,6 +2505,19 @@ void handleEvent(XEvent &event)
             finishWithdrawals(false); // the desktop let go of it
         break;
     case ClientMessage:
+        if (embedMode && event.xclient.window == stage && event.xclient.message_type == aWmProtocols &&
+            static_cast<Atom>(event.xclient.data.l[0]) == aWmTakeFocus) {
+            // The desktop gives WonderWall the keyboard: to Admin View if it
+            // is open, else to the app window last clicked.
+            const Window to = admin.open ? admin.window
+                              : focusedClient != None && clients.count(focusedClient) ? focusedClient
+                              : cells.empty() || cells.front().tiled == None ? stage : cells.front().tiled;
+            if (clients.count(to))
+                focus(to, static_cast<Time>(event.xclient.data.l[1]));
+            else
+                XSetInputFocus(dpy, to, RevertToParent, static_cast<Time>(event.xclient.data.l[1]));
+            break;
+        }
         if (embedMode && event.xclient.window == stage && event.xclient.message_type == aWmProtocols &&
             static_cast<Atom>(event.xclient.data.l[0]) == aWmDeleteWindow) {
             log("the WonderWall window was closed");
@@ -2366,7 +2538,7 @@ void handleEvent(XEvent &event)
             XAllowEvents(dpy, ReplayPointer, CurrentTime);
             break;
         }
-        focus(event.xbutton.window);
+        focus(event.xbutton.window, event.xbutton.time);
         if (!client->second.tiled)
             XRaiseWindow(dpy, event.xbutton.window);
         raiseStoy();
@@ -2575,9 +2747,15 @@ int main(int argc, char **argv)
     }
 
     log("WonderWall %s", ww::version().c_str()); // first, so it is there even if it cannot start
+    // A busy X server can refuse a connection for a moment (seen at session
+    // start and under load): try again for a few seconds before giving up.
     dpy = XOpenDisplay(nullptr);
+    for (int tries = 0; !dpy && getenv("DISPLAY") && tries < 50; ++tries) {
+        usleep(100 * 1000);
+        dpy = XOpenDisplay(nullptr);
+    }
     if (!dpy) {
-        log("cannot open display");
+        log("cannot open display (DISPLAY=%s)", getenv("DISPLAY") ? getenv("DISPLAY") : "not set");
         return 1;
     }
     fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC); // children must not inherit it
@@ -2588,6 +2766,17 @@ int main(int argc, char **argv)
     aNetClientList = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
     aWmProtocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
     aWmDeleteWindow = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    aWmTakeFocus = XInternAtom(dpy, "WM_TAKE_FOCUS", False);
+    aNetWmStateFocused = XInternAtom(dpy, "_NET_WM_STATE_FOCUSED", False);
+    aNetWmSyncRequestCounter = XInternAtom(dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
+    aNetWmFrameDrawn = XInternAtom(dpy, "_NET_WM_FRAME_DRAWN", False);
+    aNetWmStateMaxVert = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    aNetWmStateMaxHorz = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    {
+        int event = 0, error = 0;
+        if (!XQueryExtension(dpy, "SYNC", &syncOpcode, &event, &error))
+            syncOpcode = 0;
+    }
     aNetWmPid = XInternAtom(dpy, "_NET_WM_PID", False);
     aNetWmState = XInternAtom(dpy, "_NET_WM_STATE", False);
     aNetWmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
@@ -2687,7 +2876,8 @@ int main(int argc, char **argv)
         }
         // timers: forced kill, restart backoff, STOY frames, moving news cells
         // A scramble mask (the whole screen or a cell) moves every 40 ms.
-        timeval timeout{0, tickersMoving ? 33000 : stoyOn || !cellMasks.empty() ? 40000 : 250000};
+        // Held apps that wait for frame acknowledgements: 60 times a second.
+        timeval timeout{0, !frameSync.empty() ? 16000 : tickersMoving ? 33000 : stoyOn || !cellMasks.empty() ? 40000 : 250000};
         if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
             errno != EINTR)
             break;
@@ -2710,6 +2900,7 @@ int main(int argc, char **argv)
             handleEvent(event);
         }
         reapChildren(); // built-in apps (the clock) report their stop without a signal
+        acknowledgeFrames();
         runTimers();
     }
 
