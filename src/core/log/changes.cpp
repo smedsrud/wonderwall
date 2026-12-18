@@ -101,6 +101,9 @@ std::vector<std::string> describeSettingsChanges(const Settings &before, const S
     if (before.allowCustomCommands != after.allowCustomCommands)
         out.push_back(std::string("catalog: own commands in the profile ") +
                       (after.allowCustomCommands ? "not allowed -> allowed" : "allowed -> not allowed"));
+    if (before.allowCatalogEdit != after.allowCatalogEdit)
+        out.push_back(std::string("catalog: editing in Admin View ") +
+                      (after.allowCatalogEdit ? "not allowed -> allowed" : "allowed -> not allowed"));
     for (const auto &o : before.apps) {
         const CatalogApp *n = after.find(o.id);
         if (!n) {

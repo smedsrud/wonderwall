@@ -1204,6 +1204,13 @@ void writeStatus()
             const ww::Rect r = admin.view->previewCellRect(c.id);
             std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x + ox, r.y + oy, r.width, r.height);
         }
+        if (admin.view->editingSource()) {
+            static const char *const names[] = {"name", "address", "group"};
+            for (int f = 0; f < 3; ++f) {
+                const ww::Rect r = admin.view->fieldRect(static_cast<ww::AdminView::Field>(f));
+                std::fprintf(file, "field %s %d %d %d %d\n", names[f], r.x + ox, r.y + oy, r.width, r.height);
+            }
+        }
         std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
     }
     for (const auto &cell : cells) {
@@ -1430,6 +1437,22 @@ void applyAdminAction(const ww::AdminView::Action &action)
         }
         break;
     }
+    case Kind::SaveSettings: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveSettings(fs, narrow(settingsPathInUse), action.settings, &error);
+        if (ok) {
+            for (const auto &line : ww::describeSettingsChanges(loadedSettings, action.settings))
+                log(L"sources saved in Admin View: %ls", widen(line).c_str());
+            loadedSettings = action.settings;
+            // Not a change from outside: the running cells go on until Save.
+            fileWatch.reset(fs);
+        } else {
+            log(L"saving sources failed: %ls", widen(error).c_str());
+        }
+        admin.view->onSettingsSaved(ok, error);
+        break;
+    }
     case Kind::StartCell: supervisor->start(action.cell, ww::Clock::now()); break;
     case Kind::StopCell: supervisor->stop(action.cell, ww::Clock::now()); break;
     case Kind::Quit:
@@ -1569,6 +1592,10 @@ ww::ui::Key adminKey(WPARAM vk)
     case VK_ESCAPE: return ww::ui::Key::Escape;
     case VK_F10: return ww::ui::Key::F10;
     case VK_TAB: return ww::ui::Key::Tab;
+    case VK_BACK: return ww::ui::Key::Backspace;
+    case VK_DELETE: return ww::ui::Key::Delete;
+    case VK_HOME: return ww::ui::Key::Home;
+    case VK_END: return ww::ui::Key::End;
     default: return ww::ui::Key::Unknown;
     }
 }
@@ -1646,6 +1673,29 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (input.key != ww::ui::Key::Unknown && input.key != ww::ui::Key::F10)
             sendToAdmin(input); // F10 arrives through the global hotkey
         return 0;
+    case WM_CHAR: {
+        // Typed text (TranslateMessage applied the layout, Shift and AltGr).
+        // UTF-16: a character outside the BMP comes as two messages.
+        static wchar_t high = 0;
+        const auto unit = static_cast<wchar_t>(wparam);
+        std::uint32_t cp = 0;
+        if (unit >= 0xD800 && unit <= 0xDBFF) {
+            high = unit;
+            return 0;
+        }
+        if (unit >= 0xDC00 && unit <= 0xDFFF) {
+            if (high)
+                cp = 0x10000 + ((static_cast<std::uint32_t>(high) - 0xD800) << 10) + (unit - 0xDC00);
+        } else {
+            cp = unit;
+        }
+        high = 0;
+        input.kind = ww::ui::InputEvent::Kind::Text;
+        input.text = ww::ui::utf8(cp); // empty for control characters (Tab, Enter, Backspace, Ctrl+...)
+        if (!input.text.empty())
+            sendToAdmin(input);
+        return 0;
+    }
     default:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }

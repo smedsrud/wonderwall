@@ -80,18 +80,46 @@ private:
     std::vector<DrawCommand> commands_;
 };
 
-enum class Key { Unknown, Left, Right, Up, Down, Enter, Escape, F10, Tab };
+enum class Key { Unknown, Left, Right, Up, Down, Enter, Escape, F10, Tab, Backspace, Delete, Home, End };
 
 struct InputEvent
 {
-    enum class Kind { MouseDown, MouseMove, MouseUp, KeyDown, Scroll };
+    // Text: typed characters (UTF-8 in `text`, never control characters),
+    // after the platform has applied Shift, AltGr and the keyboard layout.
+    enum class Kind { MouseDown, MouseMove, MouseUp, KeyDown, Scroll, Text };
     Kind kind = Kind::MouseMove;
     int x = 0;
     int y = 0;
     Key key = Key::Unknown;
     int rows = 0; // Scroll: rows to move at x,y; positive shows what is further down
     bool shift = false; // mouse events: Shift is held (a dragged grid line does not snap)
+    std::string text; // Text
 };
+
+// One Unicode code point as UTF-8; empty for control characters, surrogates
+// and anything outside Unicode, so platforms can pass what a key produced.
+inline std::string utf8(std::uint32_t cp)
+{
+    std::string s;
+    if (cp < 0x20 || cp == 0x7f || (cp >= 0x80 && cp < 0xa0) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)
+        return s;
+    if (cp < 0x80) {
+        s.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        s.push_back(static_cast<char>(0xc0 | (cp >> 6)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    } else if (cp < 0x10000) {
+        s.push_back(static_cast<char>(0xe0 | (cp >> 12)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    } else {
+        s.push_back(static_cast<char>(0xf0 | (cp >> 18)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3f)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    }
+    return s;
+}
 
 // Number of UTF-8 code points, so fixed-width text measures correctly.
 inline int textLength(const std::string &s)

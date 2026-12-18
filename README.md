@@ -50,6 +50,8 @@ Holding another program's window inside WonderWall's window works on Windows (`S
 
 `"group"` is optional: with groups, Admin View shows a tab per group above its app list (apps without a group under *Other*). A list longer than the panel scrolls with the mouse wheel (or two fingers on a Mac trackpad); selecting a cell scrolls to its app.
 
+The catalog can also be edited in Admin View, one source at a time: **Edit sources...** turns the app list (same tabs and scrolling) into the way into the catalog. A click on a source opens it in an editor over the layout preview, where its **name**, its **address** (a web page's URL, a feed's URL or URLs, a program's path) and its **group** (its tab) can be changed; a new source (**+ New source**, in place of *(none)*) also gets its **type**: web page, news feed, program or clock. The ID and the command are WonderWall's: the ID is made from the name once and never changes, and the command is built from the address — an edit changes only the address in it (a program keeps its wrappers such as `env` and its arguments), and a new web page gets the browser and flags of the catalog's first web page, with its own `--user-data-dir`. **Save source** writes `settings.json` atomically without restarting the wall; cells running a changed source restart on the next **Save**. Sources in use cannot be deleted. `"allowCatalogEdit": false` removes the button, so the catalog stays a file-only allowlist; a broken settings file also turns it off.
+
 **Scramble** (privacy mask), two ways:
 
 - **The whole screen: F9**, whatever the cells are set to; F9 again turns it off. While it is on, the keys **0** .. **4** pick the look (5 .. 9 do nothing). From a terminal: `scramble on`, `scramble on v2`, `scramble off`.

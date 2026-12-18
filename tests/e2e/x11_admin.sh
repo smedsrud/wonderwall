@@ -197,6 +197,42 @@ click button save
 wait_for "repaired" 20 is_viewable termOne && pass "the operator repairs the profile from Admin View" \
     || fail "the operator repairs the profile from Admin View"
 grep -q '"app": "term1"' "$WORK/broken/profile.json" && pass "the repaired profile is saved" || fail "the repaired profile is saved"
+
+echo "--- edit the sources (settings.json) in Admin View, one at a time"
+wait_for "admin closed" 10 status_has '^admin closed'
+xdotool key F10
+wait_for "admin open" 10 status_has '^admin open'
+click button sources
+wait_for "source editor" 5 status_has '^field address' && pass "Edit sources opens the selected cell's source over the preview" \
+    || fail "Edit sources opens the selected cell's source"
+grep -q '^button src-new' "$STATUS" && pass "while editing, the app list starts with + New source" \
+    || fail "while editing, the app list starts with + New source"
+click button src-new
+xdotool type --delay 20 "Klokke tre"           # Name; the ID comes from it
+click button src-kind                          # Type: Web page -> News feed -> Program -> Clock
+click button src-kind
+click button src-kind
+click field group
+xdotool type --delay 20 "Klokker"              # Group: a new tab
+sleep 0.3
+shot 05-source-editor
+click button src-save
+wait_for "source saved" 5 status_has '^message Source saved' && pass "Save source writes settings.json" \
+    || fail "Save source writes settings.json ($(grep '^message' "$STATUS"))"
+grep -q '"id": "klokke-tre"' "$WORK/broken/settings.json" && grep -q '"group": "Klokker"' "$WORK/broken/settings.json" \
+    && grep -q '"wonderwall:clock"' "$WORK/broken/settings.json" \
+    && pass "the new source, its ID made from its name, is in settings.json" || fail "the new source is in settings.json"
+grep -q '^button tab:Klokker' "$STATUS" && grep -q '^button app:klokke-tre' "$STATUS" \
+    && pass "its group is a tab now, open on the new source" || fail "its group is a tab now"
+sleep 1.5
+status_has '^admin open' && is_viewable termOne && pass "saving a source does not restart the wall" \
+    || fail "saving a source does not restart the wall"
+xdotool key Escape
+wait_for "edit mode left" 5 bash -c "grep -q '^button app: ' '$STATUS'" && pass "Esc leaves edit mode, not Admin View" \
+    || fail "Esc leaves edit mode, not Admin View"
+status_has '^admin open' || fail "Admin View stays open after edit mode"
+xdotool key Escape
+wait_for "admin closed" 5 status_has '^admin closed'
 echo quit > "$CONTROL"
 sleep 1
 

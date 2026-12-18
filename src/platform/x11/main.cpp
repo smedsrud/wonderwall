@@ -1173,6 +1173,13 @@ void writeStatus()
             const ww::Rect r = admin.view->previewCellRect(c.id);
             std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x, r.y, r.width, r.height);
         }
+        if (admin.view->editingSource()) {
+            static const char *const names[] = {"name", "address", "group"};
+            for (int f = 0; f < 3; ++f) {
+                const ww::Rect r = admin.view->fieldRect(static_cast<ww::AdminView::Field>(f));
+                std::fprintf(file, "field %s %d %d %d %d\n", names[f], r.x, r.y, r.width, r.height);
+            }
+        }
         std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
     }
     for (const auto &cell : cells) {
@@ -2030,6 +2037,22 @@ void applyAdminAction(const ww::AdminView::Action &action)
         }
         break;
     }
+    case Kind::SaveSettings: {
+        ww::NativeFileSystem fs;
+        std::string error;
+        const bool ok = ww::saveSettings(fs, settingsPathInUse, action.settings, &error);
+        if (ok) {
+            for (const auto &line : ww::describeSettingsChanges(loadedSettings, action.settings))
+                log("sources saved in Admin View: %s", line.c_str());
+            loadedSettings = action.settings;
+            // Not a change from outside: the running cells go on until Save.
+            fileWatch.reset(fs);
+        } else {
+            log("saving sources failed: %s", error.c_str());
+        }
+        admin.view->onSettingsSaved(ok, error);
+        break;
+    }
     case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
     case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
     case Kind::Close: closeAdmin(); break;
@@ -2051,7 +2074,11 @@ ww::ui::Key adminKey(KeySym sym)
     case XK_Return: case XK_KP_Enter: return ww::ui::Key::Enter;
     case XK_Escape: return ww::ui::Key::Escape;
     case XK_F10: return ww::ui::Key::F10;
-    case XK_Tab: return ww::ui::Key::Tab;
+    case XK_Tab: case XK_ISO_Left_Tab: return ww::ui::Key::Tab;
+    case XK_BackSpace: return ww::ui::Key::Backspace;
+    case XK_Delete: case XK_KP_Delete: return ww::ui::Key::Delete;
+    case XK_Home: case XK_KP_Home: return ww::ui::Key::Home;
+    case XK_End: case XK_KP_End: return ww::ui::Key::End;
     default: return ww::ui::Key::Unknown;
     }
 }
@@ -2110,12 +2137,33 @@ bool handleAdminEvent(const XEvent &event)
         input.y = event.xmotion.y;
         input.shift = (event.xmotion.state & ShiftMask) != 0;
         break;
-    case KeyPress:
+    case KeyPress: {
         input.kind = ww::ui::InputEvent::Kind::KeyDown;
         input.key = adminKey(XLookupKeysym(const_cast<XKeyEvent *>(&event.xkey), 0));
-        if (input.key == ww::ui::Key::Unknown)
-            return true;
+        if (input.key == ww::ui::Key::Unknown) {
+            // Typed text: the keysym after Shift, AltGr and the layout (XKB),
+            // as Unicode. Latin-1 keysyms are their code point (also æ, ø, å);
+            // 0x01000000 + code point covers the rest. No input method, so no
+            // dead keys.
+            char buffer[16];
+            KeySym sym = NoSymbol;
+            XLookupString(const_cast<XKeyEvent *>(&event.xkey), buffer, sizeof buffer, &sym, nullptr);
+            if (event.xkey.state & (ControlMask | Mod1Mask))
+                return true; // shortcuts, not text
+            std::uint32_t cp = 0;
+            if (sym >= 0x20 && sym <= 0xff)
+                cp = static_cast<std::uint32_t>(sym);
+            else if ((sym & 0xff000000UL) == 0x01000000UL)
+                cp = static_cast<std::uint32_t>(sym & 0x00ffffffUL);
+            else if (sym >= XK_KP_0 && sym <= XK_KP_9)
+                cp = static_cast<std::uint32_t>('0' + (sym - XK_KP_0));
+            input.text = ww::ui::utf8(cp);
+            if (input.text.empty())
+                return true;
+            input.kind = ww::ui::InputEvent::Kind::Text;
+        }
         break;
+    }
     default:
         return false;
     }

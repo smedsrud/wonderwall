@@ -90,6 +90,8 @@ std::string Settings::toJson() const
     json::Value root;
     root.set("version", json::Value::number(1));
     root.set("allowCustomCommands", json::Value::boolean(allowCustomCommands));
+    if (!allowCatalogEdit) // the default (true) is not written
+        root.set("allowCatalogEdit", json::Value::boolean(false));
     json::Value list = json::Value::array();
     for (const auto &app : apps) {
         json::Value item;
@@ -118,7 +120,7 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
         return fail(error, "Unsupported settings version.");
     for (const auto &member : root.asObject()) {
         if (member.first != "version" && member.first != "allowCustomCommands" &&
-            member.first != "apps")
+            member.first != "allowCatalogEdit" && member.first != "apps")
             return fail(error, "Unknown settings field '" + member.first + "'.");
     }
     Settings candidate;
@@ -126,6 +128,11 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
         if (!allow->isBool())
             return fail(error, "'allowCustomCommands' must be true or false.");
         candidate.allowCustomCommands = allow->asBool();
+    }
+    if (const json::Value *edit = root.find("allowCatalogEdit")) {
+        if (!edit->isBool())
+            return fail(error, "'allowCatalogEdit' must be true or false.");
+        candidate.allowCatalogEdit = edit->asBool();
     }
     if (const json::Value *apps = root.find("apps")) {
         if (!apps->isArray())
@@ -168,6 +175,7 @@ LoadedSettings loadSettings(FileSystem &fs, const std::string &path)
             result.found = true;
             result.problem = path + ": " + error;
             result.settings.allowCustomCommands = false; // fail closed
+            result.settings.allowCatalogEdit = false;
         }
         return result;
     }
@@ -176,8 +184,237 @@ LoadedSettings loadSettings(FileSystem &fs, const std::string &path)
         result.problem = path + ": " + error;
         result.settings = Settings();
         result.settings.allowCustomCommands = false; // fail closed
+        result.settings.allowCatalogEdit = false;
     }
     return result;
+}
+
+bool saveSettings(FileSystem &fs, const std::string &path, const Settings &settings, std::string *error)
+{
+    if (!settings.validate(error))
+        return false;
+    return fs.writeAtomic(path, settings.toJson() + "\n", error);
+}
+
+std::string formatCommand(const std::vector<std::string> &command)
+{
+    std::string out;
+    for (const auto &arg : command) {
+        if (!out.empty())
+            out.push_back(' ');
+        const bool quote = arg.empty() || arg.find_first_of(" \t\"") != std::string::npos;
+        if (!quote) {
+            out += arg;
+            continue;
+        }
+        out.push_back('"');
+        for (const char c : arg) {
+            if (c == '"')
+                out.push_back('"');
+            out.push_back(c);
+        }
+        out.push_back('"');
+    }
+    return out;
+}
+
+namespace {
+std::string baseName(const std::string &path)
+{
+    std::string name = path.substr(path.find_last_of("/\\") + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
+// Where the program of a native command is: past "env VAR=value ...",
+// "dbus-run-session ... --" and "conhost.exe".
+std::size_t programIndex(const std::vector<std::string> &command)
+{
+    std::size_t i = 0;
+    if (i < command.size() && baseName(command[i]) == "env") {
+        ++i;
+        while (i < command.size() && (command[i].find('=') != std::string::npos || command[i].rfind("-", 0) == 0))
+            ++i;
+    }
+    if (i < command.size() && baseName(command[i]) == "dbus-run-session") {
+        std::size_t j = i + 1;
+        while (j < command.size() && command[j] != "--")
+            ++j;
+        i = j < command.size() ? j + 1 : i + 1;
+    }
+    if (i + 1 < command.size() && baseName(command[i]) == "conhost.exe")
+        ++i;
+    return std::min(i, command.empty() ? 0 : command.size() - 1);
+}
+
+bool webUrl(const std::string &url)
+{
+    return (url.rfind("https://", 0) == 0 && url.size() > 8) || (url.rfind("http://", 0) == 0 && url.size() > 7);
+}
+
+std::vector<std::string> words(const std::string &text)
+{
+    std::vector<std::string> out;
+    std::string word;
+    for (const char c : text + " ") {
+        if (c == ' ' || c == '\t') {
+            if (!word.empty())
+                out.push_back(word);
+            word.clear();
+        } else {
+            word.push_back(c);
+        }
+    }
+    return out;
+}
+}
+
+const char *sourceKindName(SourceKind kind) noexcept
+{
+    switch (kind) {
+    case SourceKind::Web: return "Web page";
+    case SourceKind::Feed: return "News feed";
+    case SourceKind::Program: return "Program";
+    case SourceKind::Clock: return "Clock";
+    }
+    return "?";
+}
+
+SourceKind sourceKind(const std::vector<std::string> &command)
+{
+    if (!command.empty() && command.front() == "wonderwall:clock")
+        return SourceKind::Clock;
+    if (!command.empty() && command.front() == "wonderwall:rss")
+        return SourceKind::Feed;
+    if (!browserAppUrl(command).empty())
+        return SourceKind::Web;
+    return SourceKind::Program;
+}
+
+std::string sourceAddress(const std::vector<std::string> &command)
+{
+    switch (sourceKind(command)) {
+    case SourceKind::Web: return browserAppUrl(command);
+    case SourceKind::Feed: {
+        std::string urls;
+        for (std::size_t i = 1; i < command.size(); ++i)
+            urls += (urls.empty() ? "" : " ") + command[i];
+        return urls;
+    }
+    case SourceKind::Program: return command.empty() ? std::string() : command[programIndex(command)];
+    case SourceKind::Clock: break;
+    }
+    return {};
+}
+
+std::string newSourceId(const std::string &name, const Settings &settings)
+{
+    std::string id;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        std::string piece;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            piece = std::string(1, static_cast<char>(c));
+        else if (c >= 'A' && c <= 'Z')
+            piece = std::string(1, static_cast<char>(c - 'A' + 'a'));
+        else if (c == 0xC3 && i + 1 < name.size()) { // æ ø å, Æ Ø Å, é ...
+            const unsigned char d = static_cast<unsigned char>(name[++i]);
+            piece = d == 0xA6 || d == 0x86 ? "ae" : d == 0xB8 || d == 0x98 ? "o" : d == 0xA5 || d == 0x85 ? "a"
+                    : d == 0xA9 || d == 0x89 ? "e" : "-";
+        } else {
+            piece = "-";
+            while (i + 1 < name.size() && (static_cast<unsigned char>(name[i + 1]) & 0xC0) == 0x80)
+                ++i; // the rest of another character
+        }
+        if (piece == "-" && (id.empty() || id.back() == '-'))
+            continue;
+        id += piece;
+    }
+    while (!id.empty() && id.back() == '-')
+        id.pop_back();
+    if (id.size() > 56)
+        id.resize(56);
+    while (!id.empty() && id.back() == '-')
+        id.pop_back();
+    if (id.empty())
+        id = "source";
+    if (!settings.find(id))
+        return id;
+    for (int n = 2;; ++n)
+        if (!settings.find(id + "-" + std::to_string(n)))
+            return id + "-" + std::to_string(n);
+}
+
+bool sourceCommand(const Settings &settings, SourceKind kind, const std::string &id, const std::string &address,
+                   const std::vector<std::string> *base, const std::string &baseId, std::vector<std::string> *out,
+                   std::string *error)
+{
+    std::string addr = address;
+    addr.erase(0, addr.find_first_not_of(" \t"));
+    addr.erase(addr.find_last_not_of(" \t") + 1);
+    if (base && sourceKind(*base) != kind)
+        base = nullptr; // another kind: made anew
+    std::string from = baseId;
+    bool templated = false;
+    if (!base && kind == SourceKind::Web)
+        for (const auto &app : settings.apps) // like the catalog's first web page
+            if (sourceKind(app.command) == kind) {
+                base = &app.command;
+                from = app.id;
+                templated = true;
+                break;
+            }
+    switch (kind) {
+    case SourceKind::Clock:
+        *out = {"wonderwall:clock"};
+        return true;
+    case SourceKind::Feed: {
+        const auto urls = words(addr);
+        if (urls.empty())
+            return fail(error, "Give the feed's address (https://...).");
+        for (const auto &url : urls)
+            if (!webUrl(url) && url.rfind("file://", 0) != 0)
+                return fail(error, "'" + url + "' is not a feed address: it must start with https://, http:// or file://.");
+        *out = {"wonderwall:rss"};
+        out->insert(out->end(), urls.begin(), urls.end());
+        return true;
+    }
+    case SourceKind::Program: {
+        if (addr.empty())
+            return fail(error, "Give the program (its path or name).");
+        std::vector<std::string> command = base ? *base : std::vector<std::string>{addr};
+        command[programIndex(command)] = addr;
+        *out = std::move(command);
+        return true;
+    }
+    case SourceKind::Web: {
+        if (!webUrl(addr) || addr.find_first_of(" \t") != std::string::npos)
+            return fail(error, "The address must be a web address that starts with https:// or http://.");
+        if (!base)
+            return fail(error, "There is no web page in the catalog to take the browser from; add one in settings.json first.");
+        std::vector<std::string> command;
+        for (const auto &arg : *base) {
+            if (arg.rfind("--app=", 0) == 0) {
+                command.push_back("--app=" + addr);
+            } else if (arg.rfind("--wonderwall-", 0) == 0 && templated) {
+                continue; // what that page needed, a new one may not
+            } else if (arg.rfind("--user-data-dir=", 0) == 0 && from != id) {
+                // Its own browser profile: the folder named for this source.
+                const std::string dir = arg.substr(16);
+                const std::size_t cut = dir.find_last_of("/\\") + 1;
+                std::string folder = dir.substr(cut);
+                const std::size_t at = from.empty() ? std::string::npos : folder.find(from);
+                folder = at != std::string::npos ? folder.replace(at, from.size(), id) : "wonderwall-" + id;
+                command.push_back("--user-data-dir=" + dir.substr(0, cut) + folder);
+            } else {
+                command.push_back(arg);
+            }
+        }
+        *out = std::move(command);
+        return true;
+    }
+    }
+    return fail(error, "Unknown kind of source.");
 }
 
 void resolveApps(Profile *profile, const Settings &settings)
