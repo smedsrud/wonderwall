@@ -33,6 +33,7 @@
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
+#include "core/version.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
@@ -82,6 +83,8 @@ struct Cell {
     RECT crop{};                 // left, top, right, bottom: what is cut off each side
     SIZE cropMeasuredAt{-1, -1}; // window size the crop was measured at
     bool cropRegion = false;     // a region of ours is set on the window
+    HWND host = nullptr;         // embed mode: the window in the wall that holds the app window
+    int regionSets = 0;          // how often the region had to be set (diagnostics)
     ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
     bool clock = false;        // the built-in clock is shown (no process)
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
@@ -111,6 +114,13 @@ std::vector<Cell> cells;
 HWND controlWindow = nullptr;
 HWND stoyWindow = nullptr;
 bool stoyOn = false;
+// Experiment (--embed, or WONDERWALL_EMBED=1): each app window becomes a
+// child of a host window for its cell inside the wall, instead of a window
+// of its own on the desktop. Windows draws no frame, border line, shadow
+// or rounded corners on a child window, and a child can never cover more
+// than its cell. The wall is then an ordinary window the user can switch
+// to and away from.
+bool embedMode = false;
 std::vector<std::vector<std::uint8_t>> stoyTiles; // B,G,R,255 static, 256 x 256
 unsigned stoyFrame = 0;
 
@@ -292,8 +302,116 @@ void squareCorners(HWND hwnd)
         reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute")));
     if (!set)
         return;
-    set(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
-    set(hwnd, kBorderColor, &none, sizeof none);
+    const HRESULT corners = set(hwnd, kCornerPreference, &doNotRound, sizeof doNotRound);
+    const HRESULT border = set(hwnd, kBorderColor, &none, sizeof none);
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    // Diagnostics: Windows may refuse this for another program's window, and
+    // a window drawn through DirectComposition may not be clipped by a region.
+    log(L"window %p (%ls): square corners %ls, no border line %ls, exstyle %08llx%ls",
+        static_cast<void *>(hwnd), cls, SUCCEEDED(corners) ? L"ok" : L"refused",
+        SUCCEEDED(border) ? L"ok" : L"refused",
+        static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)),
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) ? L" (DirectComposition)" : L"");
+}
+
+// Embed mode -------------------------------------------------------------
+
+constexpr wchar_t kHostClass[] = L"WonderWallHost";
+HWND focusedApp = nullptr; // the embedded window that last had the keyboard
+
+// Keyboard focus: a child window gets no activation of its own, so the
+// click that lands in it (seen here through WM_PARENTNOTIFY and
+// WM_MOUSEACTIVATE) gives it the focus, and the wall hands the focus back
+// to it whenever the wall is activated again (Alt+Tab, a click).
+void focusAppIn(HWND host)
+{
+    for (auto &cell : cells)
+        if (cell.host == host && cell.tiled && IsWindow(cell.tiled)) {
+            focusedApp = cell.tiled;
+            SetFocus(cell.tiled);
+        }
+}
+
+LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg) {
+    case WM_PARENTNOTIFY:
+        if (LOWORD(wparam) == WM_LBUTTONDOWN || LOWORD(wparam) == WM_RBUTTONDOWN || LOWORD(wparam) == WM_MBUTTONDOWN)
+            focusAppIn(hwnd);
+        return 0;
+    case WM_MOUSEACTIVATE:
+        focusAppIn(hwnd);
+        return MA_ACTIVATE;
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+// The host for a cell: a child of the wall exactly over the cell. It clips
+// the app window, so a caption or band outside the cell is simply not seen.
+HWND hostFor(Cell &cell, const RECT &screen)
+{
+    POINT origin{screen.left, screen.top};
+    ScreenToClient(wall.window, &origin);
+    const int w = screen.right - screen.left, h = screen.bottom - screen.top;
+    if (!cell.host) {
+        cell.host = CreateWindowExW(0, kHostClass, L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, origin.x,
+                                    origin.y, w, h, wall.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    }
+    RECT now{};
+    GetWindowRect(cell.host, &now);
+    if (!EqualRect(&now, &screen) || !IsWindowVisible(cell.host))
+        SetWindowPos(cell.host, nullptr, origin.x, origin.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    return cell.host;
+}
+
+void embedWindow(Cell &cell, HWND hwnd)
+{
+    const RECT r = cellRect(cell);
+    const HWND host = hostFor(cell, r);
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    style = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_CHILD;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    if (!SetParent(hwnd, host))
+        log(L"cell %d: could not embed window %p (%lu)", cell.id, static_cast<void *>(hwnd), GetLastError());
+}
+
+void placeEmbedded(Cell &cell, HWND hwnd, const RECT &r, const RECT &target, const RECT &now)
+{
+    const HWND host = hostFor(cell, r);
+    if (GetParent(hwnd) != host) // the app took its window back
+        embedWindow(cell, hwnd);
+    if (!EqualRect(&now, &target)) {
+        // In the host's own coordinates: the cell's corner is 0,0.
+        SetWindowPos(hwnd, nullptr, target.left - r.left, target.top - r.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        RECT after{};
+        GetWindowRect(hwnd, &after);
+        static ULONGLONG lastLog = 0;
+        if (GetTickCount64() - lastLog > 2000) {
+            lastLog = GetTickCount64();
+            log(L"cell %d: embedded window %p was at %ld,%ld %ldx%ld, moved back to %ld,%ld %ldx%ld%ls", cell.id,
+                static_cast<void *>(hwnd), now.left, now.top, now.right - now.left, now.bottom - now.top,
+                target.left, target.top, target.right - target.left, target.bottom - target.top,
+                EqualRect(&after, &target) ? L"" : L" - REFUSED by the app (still clipped to its cell)");
+        }
+        if (after.right - after.left != cell.cropMeasuredAt.cx || after.bottom - after.top != cell.cropMeasuredAt.cy)
+            cell.cropMeasuredAt = {-1, -1};
+    }
+}
+
+// On the way out the windows go back to the desktop, so the apps can close
+// normally (a child of a destroyed window is destroyed with it).
+void releaseEmbedded()
+{
+    for (auto &cell : cells) {
+        if (cell.tiled && IsWindow(cell.tiled) && GetParent(cell.tiled) == cell.host) {
+            const LONG_PTR style = GetWindowLongPtrW(cell.tiled, GWL_STYLE);
+            SetWindowLongPtrW(cell.tiled, GWL_STYLE, (style & ~WS_CHILD) | WS_POPUP);
+            SetParent(cell.tiled, nullptr);
+        }
+    }
 }
 
 void placeTiled(Cell &cell)
@@ -323,6 +441,10 @@ void placeTiled(Cell &cell)
     }
     const RECT &c = cell.crop;
     const RECT target{r.left - c.left, r.top - c.top, r.right + c.right, r.bottom + c.bottom};
+    if (embedMode) {
+        placeEmbedded(cell, hwnd, r, target, now);
+        return;
+    }
     // The region first: only the cell is shown. The app may drop it when it
     // resizes itself, so it is checked on every pass.
     if (c.left || c.top || c.right || c.bottom) {
@@ -330,8 +452,13 @@ void placeTiled(Cell &cell)
         const int kind = GetWindowRgnBox(hwnd, &box);
         const RECT want{c.left, c.top, c.left + width, c.top + height};
         if (kind != SIMPLEREGION || !EqualRect(&box, &want)) {
-            SetWindowRgn(hwnd, CreateRectRgn(want.left, want.top, want.right, want.bottom), TRUE);
+            const int set = SetWindowRgn(hwnd, CreateRectRgn(want.left, want.top, want.right, want.bottom), TRUE);
             cell.cropRegion = true;
+            // Diagnostics: an app that keeps dropping the region shows its frame.
+            ++cell.regionSets;
+            if (cell.regionSets == 1 || cell.regionSets % 50 == 0)
+                log(L"cell %d: clipping the window to its cell (%ls, %d time(s) so far)", cell.id,
+                    set ? L"ok" : L"refused", cell.regionSets);
         }
     } else if (cell.cropRegion) {
         SetWindowRgn(hwnd, nullptr, TRUE);
@@ -354,13 +481,13 @@ void placeTiled(Cell &cell)
                 target.right - target.left, target.bottom - target.top, held ? L"" : L" - REFUSED by the app");
         }
         // A browser in fullscreen sometimes insists on the whole screen. When
-        // it has refused for 1.5 s it is sent Esc: the video leaves
+        // it has refused for 0.5 s it is sent Esc: the video leaves
         // fullscreen and stays in its cell, rather than covering the wall.
         if (held)
             cell.refusedSince = 0;
         else if (!cell.refusedSince)
             cell.refusedSince = GetTickCount64();
-        if (cell.refusedSince && GetTickCount64() - cell.refusedSince > 1500) {
+        if (cell.refusedSince && GetTickCount64() - cell.refusedSince > 500) {
             cell.refusedSince = 0;
             log(L"cell %d: the app keeps covering more than its cell; sending Esc to leave fullscreen", cell.id);
             PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
@@ -378,6 +505,8 @@ void placeTiled(Cell &cell)
 // the other cell windows go straight under it, the wall under them.
 void raiseCells(HWND front)
 {
+    if (embedMode)
+        return; // the cells are inside the wall
     HWND after = front ? front : HWND_TOP;
     for (auto &cell : cells) {
         if (!cell.tiled || cell.tiled == front || !IsWindowVisible(cell.tiled))
@@ -558,6 +687,13 @@ void updateCellMasks()
 // Decide what a newly shown or moved top-level window is.
 void handleWindow(HWND hwnd)
 {
+    if (embedMode) { // an embedded window is no longer top-level: recognise it first
+        for (auto &cell : cells)
+            if (cell.tiled == hwnd) {
+                placeTiled(cell);
+                return;
+            }
+    }
     if (hwnd == stoyWindow || hwnd == controlWindow || hwnd == wall.window || !isCandidateTopLevel(hwnd))
         return;
     const int index = cellOfWindow(hwnd);
@@ -576,8 +712,14 @@ void handleWindow(HWND hwnd)
         cell.cropMeasuredAt = {-1, -1};
         cell.cropRegion = false;
         cell.refusedSince = 0;
-        squareCorners(hwnd);
-        log(L"cell %d: tiled window %p", cell.id, static_cast<void *>(hwnd));
+        cell.regionSets = 0;
+        if (embedMode) {
+            embedWindow(cell, hwnd);
+            if (!focusedApp || !IsWindow(focusedApp))
+                focusedApp = hwnd;
+        } else
+            squareCorners(hwnd);
+        log(L"cell %d: tiled window %p%ls", cell.id, static_cast<void *>(hwnd), embedMode ? L" (embedded)" : L"");
         placeTiled(cell);
     } else {
         placeFloating(hwnd, cell); // dialogs and extra windows stay in the cell
@@ -601,6 +743,8 @@ void CALLBACK onWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, L
         for (auto &cell : cells) {
             if (cell.tiled == hwnd && (event == EVENT_OBJECT_DESTROY || !IsWindowVisible(hwnd))) {
                 cell.tiled = nullptr;
+                if (cell.host)
+                    ShowWindow(cell.host, SW_HIDE);
                 cell.crop = {};
                 cell.cropMeasuredAt = {-1, -1};
                 cell.cropRegion = false;
@@ -916,6 +1060,8 @@ public:
             if (stopBuiltin(*cell))
                 return;
             EnumWindows(closeJobWindows, index); // polite: WM_CLOSE to its windows
+            if (embedMode && cell->tiled && IsWindow(cell->tiled))
+                PostMessageW(cell->tiled, WM_CLOSE, 0, 0); // a child: EnumWindows does not see it
             log(L"cell %d: stopping", cellId);
         }
     }
@@ -1788,6 +1934,8 @@ bool wallInPlace()
 
 void keepWallInPlace()
 {
+    if (embedMode)
+        return; // an ordinary window: the user decides what is in front
     if (wall.window && !wallInPlace())
         SetWindowPos(wall.window, wallInsertAfter(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
@@ -1821,6 +1969,14 @@ void bringWallForward()
 
 LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
+    if (embedMode && msg == WM_SETFOCUS) { // activated again: the keyboard goes back to the app
+        if (focusedApp && IsWindow(focusedApp))
+            SetFocus(focusedApp);
+        return 0;
+    }
+    if (embedMode && (msg == WM_MOUSEACTIVATE || msg == WM_WINDOWPOSCHANGING || msg == WM_LBUTTONDOWN ||
+                      msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
+        return DefWindowProcW(hwnd, msg, wparam, lparam); // an ordinary window: activates and moves freely
     switch (msg) {
     case WM_MOUSEACTIVATE: // a click on the clock, news or an empty cell brings the wall forward
         bringWallForward();
@@ -1905,6 +2061,10 @@ int wmain(int argc, wchar_t **argv)
     std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
+        if (arg == L"--version") {
+            std::printf("WonderWall %s\n", ww::version().c_str());
+            return 0;
+        }
         if (arg == L"--send" && i + 1 < argc) {
             const wchar_t *profile = nullptr;
             for (int j = 1; j + 1 < argc; ++j) {
@@ -1925,6 +2085,8 @@ int wmain(int argc, wchar_t **argv)
             settingsPath = argv[++i];
         } else if (arg == L"--status" && i + 1 < argc) {
             statusPath = argv[++i];
+        } else if (arg == L"--embed") {
+            embedMode = true;
         } else if (arg == L"--log" && i + 1 < argc) {
             std::string error;
             if (!logFile.open(std::filesystem::path(argv[++i]), 1u << 20, &error))
@@ -2005,7 +2167,23 @@ int wmain(int argc, wchar_t **argv)
     wallClass.lpszClassName = kWallClass;
     RegisterClassW(&wallClass);
     loadLogo(logoPathFor(profilePath));
-    wall.window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWallClass, L"WonderWall wall", WS_POPUP,
+    {
+        wchar_t env[8] = {};
+        if (GetEnvironmentVariableW(L"WONDERWALL_EMBED", env, 8) && env[0] == L'1')
+            embedMode = true;
+    }
+    if (embedMode) {
+        WNDCLASSW hostClass{};
+        hostClass.lpfnWndProc = hostProc;
+        hostClass.hInstance = instance;
+        hostClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        hostClass.lpszClassName = kHostClass;
+        RegisterClassW(&hostClass);
+        log(L"embed mode: app windows become part of the wall (experiment)");
+    }
+    wall.window = CreateWindowExW(embedMode ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), kWallClass,
+                                  embedMode ? L"WonderWall" : L"WonderWall wall",
+                                  embedMode ? (WS_POPUP | WS_CLIPCHILDREN) : WS_POPUP,
                                   area.left, area.top, area.right - area.left, area.bottom - area.top, nullptr,
                                   nullptr, instance, nullptr);
     SetWindowPos(wall.window, wallInsertAfter(), area.left, area.top, area.right - area.left, area.bottom - area.top,
@@ -2041,6 +2219,7 @@ int wmain(int argc, wchar_t **argv)
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(ww::Clock::now());
     updateCellMasks(); // cells scrambled in the profile are covered from the start
+    log(L"WonderWall %ls", widen(ww::version()).c_str());
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
 
@@ -2068,6 +2247,8 @@ int wmain(int argc, wchar_t **argv)
     }
     for (auto hook : hooks)
         UnhookWinEvent(hook);
+    if (embedMode)
+        releaseEmbedded();
     for (auto &cell : cells) {
         if (cell.job) {
             TerminateJobObject(cell.job, 0);

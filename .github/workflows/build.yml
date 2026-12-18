@@ -223,6 +223,14 @@ jobs:
       - name: Real browsers (Edge, Chrome) on the desktop session
         shell: pwsh
         run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
+      # Experiment: app windows as children of the wall (no frames from
+      # Windows, fullscreen clipped to the cell). Reported, not yet required.
+      - name: Real browsers in embed mode (experiment)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WONDERWALL_EMBED: "1"
+        run: ./tests/e2e/win32_browsers.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
       - name: Make the delivery folder (x64)
         run: cmake --install build --config Release --prefix dist/WonderWall
       - name: Keep the Windows build (x64)

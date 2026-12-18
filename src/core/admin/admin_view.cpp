@@ -1,6 +1,7 @@
 #include "core/admin/admin_view.h"
 
 #include "core/admin/profile_edit.h"
+#include "core/version.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -463,6 +464,9 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
                                                                          : c::textDim;
         out->text(px, panel_.y + kMargin + 2 * (m.lineHeight + 4), color, fit(selectedState, pw, m));
     }
+    // Which build this is, just above Save / Discard / Close.
+    out->text(px, panel_.y + panel_.height - kMargin - (m.lineHeight + 12) - m.lineHeight - 6, c::textDim,
+              fit("Version " + version(), pw, m));
     bool headingDone = false;
     for (const auto &button : buttons()) {
         if (!headingDone && button.id.rfind("app", 0) == 0) {
