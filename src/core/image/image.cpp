@@ -576,6 +576,14 @@ bool parseStoyStyle(const std::string &name, StoyStyle *out)
     return false;
 }
 
+std::string stoyLookList()
+{
+    std::string list = "static";
+    for (int n = 1; n <= kMaxStoyLook; ++n)
+        list += std::string(n == kMaxStoyLook ? " or " : ", ") + stoyStyleName(static_cast<StoyStyle>(n));
+    return list;
+}
+
 const char *stoyStyleName(StoyStyle style)
 {
     static const char *const names[] = {"static", "v1", "v2", "v3", "v4"};

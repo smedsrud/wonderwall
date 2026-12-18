@@ -38,6 +38,9 @@
 #include <X11/keysym.h>
 
 #include <dirent.h>
+#ifdef __GLIBC__
+#include <malloc.h> // malloc_trim
+#endif
 #include <fcntl.h>
 #include <sys/file.h>
 #include <signal.h>
@@ -441,9 +444,11 @@ ww::image::Gray crawlText; // v4: painted once from scramble-v4.txt, see loadCra
 Clock::time_point crawlStart = Clock::now();
 void loadCrawlText();
 
+std::vector<std::uint8_t> crawlBuffer; // the crawl's frame before it becomes a pixmap; kept while one runs
+
 void crawlFrameFor(Mask &m)
 {
-    static std::vector<std::uint8_t> frame;
+    std::vector<std::uint8_t> &frame = crawlBuffer;
     const int w = std::max(1, m.rect.width), h = std::max(1, m.rect.height);
     ww::image::crawlFrame(crawlText, w, h, std::chrono::duration<double>(Clock::now() - crawlStart).count(), &frame);
     GC gc = XCreateGC(dpy, m.window, 0, nullptr);
@@ -521,6 +526,8 @@ void raiseStoy()
         XRaiseWindow(dpy, stoyMask);
 }
 
+void releaseStoyMemory();
+
 // Cells scrambled in the profile (Admin View: "Scramble this cell", then
 // Save; or config scramble CELL LOOK): made at start, and again after Save.
 void updateCellMasks()
@@ -556,8 +563,23 @@ void updateCellMasks()
     raiseStoy();
     drawStoy();
     XFlush(dpy);
+    releaseStoyMemory(); // the masks that went away
     if (!list.empty())
         log("scrambled cells: %s", list.c_str());
+}
+
+// Once no mask needs them, the crawl's text and frame and the freed picture
+// memory go back to the system (glibc keeps freed heap otherwise).
+void releaseStoyMemory()
+{
+    const auto crawls = [](const Mask &m) { return m.look == ww::image::StoyStyle::Crawl; };
+    if (!(stoyOn && crawls(screenMask)) && std::none_of(cellMasks.begin(), cellMasks.end(), crawls)) {
+        crawlText = {};
+        std::vector<std::uint8_t>().swap(crawlBuffer);
+    }
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
 }
 
 // F9: the whole screen, whatever the cells are set to.
@@ -592,6 +614,7 @@ void setStoy(bool on)
         if (screenMask.picture != None)
             XFreePixmap(dpy, screenMask.picture);
         screenMask.picture = None;
+        releaseStoyMemory();
         log("scramble off");
     }
     XFlush(dpy);

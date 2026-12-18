@@ -43,10 +43,18 @@ std::vector<std::uint8_t> noiseTile(int size, std::uint32_t seed, int grain = 2)
 // Scramble looks: TV static (the default); v1 .. v3: the operator's own
 // pictures scramble-v1.png .. scramble-v3.png next to the profile; v4: a text
 // crawl (scramble-v4.txt).
+// The lite build (WONDERWALL_LITE) has only TV static: no pictures, no crawl.
 enum class StoyStyle : int { Static = 0, V1 = 1, V2 = 2, V3 = 3, Crawl = 4 };
+#ifdef WONDERWALL_LITE
+inline constexpr int kMaxStoyLook = 0;
+#else
 inline constexpr int kMaxStoyLook = 4;
-// "static", "v1" .. "v4"; false for anything else.
+#endif
+// "static", "v1" .. "v4" (up to kMaxStoyLook); false for anything else.
 bool parseStoyStyle(const std::string &name, StoyStyle *out);
+// The looks this build has, for messages and help: "static, v1, v2, v3 or v4"
+// ("static" in the lite build).
+std::string stoyLookList();
 const char *stoyStyleName(StoyStyle style);
 // The file of a look: "scramble-v1.png" ..., "scramble-v4.txt" for the crawl
 // (v4), empty for static.

@@ -153,7 +153,7 @@ jobs:
   linux-x86_64:
     needs: e2e-x11
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -184,7 +184,7 @@ jobs:
       # tar so the program and start.sh stay executable after download.
       - name: Make the delivery folder (x86_64)
         run: |
-          cmake --install build --prefix dist/WonderWall
+          cmake --install build --prefix dist/WonderWall --strip
           tar -C dist -czf WonderWall-linux-x86_64.tar.gz WonderWall
       - name: Keep the Linux build (x86_64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -193,12 +193,29 @@ jobs:
           path: WonderWall-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 30
+      # The lite build: TV static as the only scramble, no pictures (about a third the size).
+      - name: Lite build (x86_64)
+        run: |
+          cmake -S . -B build-lite -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11 -DWONDERWALL_LITE=ON
+          cmake --build build-lite
+          ctest --test-dir build-lite --output-on-failure
+          tests/check_linux_deps.sh build-lite/wonderwall 2.35
+          cmake --install build-lite --prefix dist-lite/WonderWall --strip
+          test ! -e dist-lite/WonderWall/scramble-v1.png
+          tar -C dist-lite -czf WonderWall-linux-x86_64-lite.tar.gz WonderWall
+      - name: Keep the Linux lite build (x86_64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-x86_64-lite
+          path: WonderWall-linux-x86_64-lite.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
 
   # Linux on ARM64: for an Ubuntu VM on an Apple-silicon Mac (UTM).
   linux-arm64:
     runs-on: ubuntu-22.04-arm # glibc 2.35: see linux-x86_64
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -217,7 +234,7 @@ jobs:
         run: tests/check_linux_deps.sh build/wonderwall 2.35
       - name: Make the delivery folder (ARM64)
         run: |
-          cmake --install build --prefix dist/WonderWall
+          cmake --install build --prefix dist/WonderWall --strip
           tar -C dist -czf WonderWall-linux-arm64.tar.gz WonderWall
       - name: Keep the Linux build (ARM64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -226,12 +243,29 @@ jobs:
           path: WonderWall-linux-arm64.tar.gz
           if-no-files-found: error
           retention-days: 30
+      # The lite build: TV static as the only scramble, no pictures (about a third the size).
+      - name: Lite build (ARM64)
+        run: |
+          cmake -S . -B build-lite -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11 -DWONDERWALL_LITE=ON
+          cmake --build build-lite
+          ctest --test-dir build-lite --output-on-failure
+          tests/check_linux_deps.sh build-lite/wonderwall 2.35
+          cmake --install build-lite --prefix dist-lite/WonderWall --strip
+          test ! -e dist-lite/WonderWall/scramble-v1.png
+          tar -C dist-lite -czf WonderWall-linux-arm64-lite.tar.gz WonderWall
+      - name: Keep the Linux lite build (ARM64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-linux-arm64-lite
+          path: WonderWall-linux-arm64-lite.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   e2e-win32:
     # WonderWall for Windows uses only Win32; tested on the runner's desktop
     # session with notepad.exe, so no physical test machine is needed.
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -264,5 +298,25 @@ jobs:
         with:
           name: wonderwall-windows-x64
           path: dist/WonderWall
+          if-no-files-found: error
+          retention-days: 30
+      # The lite build: TV static as the only scramble, no pictures.
+      - name: Lite build (x64)
+        shell: pwsh
+        run: |
+          cmake -S . -B build-lite -G "Visual Studio 17 2022" -A x64 -DWONDERWALL_LITE=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-lite --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build-lite -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --install build-lite --config Release --prefix dist-lite/WonderWall
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path dist-lite/WonderWall/scramble-v1.png) { throw "the lite build has no scramble pictures" }
+      - name: Keep the Windows lite build (x64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-windows-x64-lite
+          path: dist-lite/WonderWall
           if-no-files-found: error
           retention-days: 30

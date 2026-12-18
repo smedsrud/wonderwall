@@ -96,6 +96,8 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 `cmake --install build --prefix /path/to/WonderWall` makes one folder with the program, the profile, the app catalog, `logo.png`, the scramble pictures and text and a start script. The files come from [package/](package/README.md): put your own `logo.png` and `scramble-v1.png` .. `scramble-v3.png` in `package/common/`.
 
+**Lite build** (`-DWONDERWALL_LITE=ON`): TV static is the only scramble look — no pictures, no crawl, in the program (Admin View, F9 keys, `config scramble`, `--send`) and in the folder, which is then about 2.6 MB instead of 9 MB. CI keeps both, as `wonderwall-<platform>` and `wonderwall-<platform>-lite`; Admin View and `--version` say "lite".
+
 ## Documentation
 
 - [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)

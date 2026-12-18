@@ -468,7 +468,7 @@ bool LayoutModel::setScramble(int cellId, const std::string &look, std::string *
     }
     image::StoyStyle style{};
     if (look != "" && look != "off" && !image::parseStoyStyle(look, &style)) {
-        setError(error, "Unknown scramble look '" + look + "': off, static, v1, v2, v3 or v4.");
+        setError(error, "Unknown scramble look '" + look + "': off or " + image::stoyLookList() + ".");
         return false;
     }
     cells_[static_cast<std::size_t>(index)].scramble = look == "off" ? std::string() : look;
