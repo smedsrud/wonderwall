@@ -49,6 +49,21 @@ const CatalogApp *Settings::find(const std::string &id) const noexcept
     return nullptr;
 }
 
+std::vector<std::string> Settings::groups() const
+{
+    std::vector<std::string> out;
+    bool ungrouped = false;
+    for (const auto &app : apps) {
+        if (app.group.empty())
+            ungrouped = true;
+        else if (std::find(out.begin(), out.end(), app.group) == out.end())
+            out.push_back(app.group);
+    }
+    if (ungrouped)
+        out.emplace_back();
+    return out;
+}
+
 bool Settings::validate(std::string *error) const
 {
     std::set<std::string> ids;

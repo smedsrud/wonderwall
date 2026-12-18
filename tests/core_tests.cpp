@@ -655,6 +655,10 @@ void testSettingsAndCatalog()
     require(!settings.allowCustomCommands && settings.find("browser") && !settings.find("nope"),
             "catalog lookup");
     require(settings.find("browser")->group == "Web" && settings.find("clock")->group.empty(), "a catalog app may name its group");
+    settings.apps.push_back({"tv", "TV", {"x"}, "TV"});
+    settings.apps.push_back({"web2", "Web 2", {"y"}, "Web"});
+    require(settings.groups() == std::vector<std::string>{"Web", "TV", ""}, "groups in catalog order, ungrouped last");
+    settings.apps.resize(2);
     Settings again;
     require(Settings::fromJson(settings.toJson(), &again, &error) && again.toJson() == settings.toJson(),
             "settings round trip");

@@ -36,6 +36,9 @@ struct Settings
     std::vector<CatalogApp> apps;
 
     const CatalogApp *find(const std::string &id) const noexcept;
+    // The groups in catalog order, each once; apps without a group come last,
+    // under "".
+    std::vector<std::string> groups() const;
     bool validate(std::string *error = nullptr) const;
     std::string toJson() const;
     static bool fromJson(const std::string &text, Settings *out, std::string *error = nullptr);
