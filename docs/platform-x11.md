@@ -9,7 +9,8 @@ standing in for GNOME, with xterm, Chrome and Firefox.
 
 | What | How |
 |---|---|
-| Which windows | Only those whose `_NET_WM_PID` belongs to a cell's process tree; the user's own windows are never touched |
+| Which windows | Only those whose `_NET_WM_PID` belongs to a cell's process tree, or to its session (every cell app starts its own session; a helper left behind by D-Bus activation or a daemon, such as `gnome-terminal-server`, keeps it); the user's own windows are never touched |
+| GNOME apps (Terminal, Files, Maps) | Started as `dbus-run-session -- APP`: in a D-Bus session of their own they open a new window instead of handing over to an instance already running in the desktop; `GDK_BACKEND=x11` keeps them X11 apps under Wayland too |
 | Taking a window | ICCCM withdrawal first (unmap, wait until the desktop's manager has put it back on the root), then `XReparentWindow` into WonderWall's window; inside it WonderWall has `SubstructureRedirect` and places it like on a screen of its own |
 | WonderWall dies | The windows are in the save set: the X server gives them back to the desktop |
 | Keys | F10 / F9 while WonderWall has the keyboard |

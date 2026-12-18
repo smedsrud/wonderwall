@@ -49,7 +49,12 @@ it again says so.
            unsigned program (Smart App Control) until it is allowed.
   Ubuntu:  runs in the desktop (GNOME, Xfce, KDE) by itself, in an Xorg
            session. Needs Ubuntu 22.04 or newer. The clock and the news use
-           the DejaVu font that comes with Ubuntu.
+           the DejaVu font that comes with Ubuntu. settings.json also offers
+           Terminal, Files and Maps from GNOME: each is started in a D-Bus
+           session of its own, so it opens a new window in its cell instead
+           of handing over to one already open. Maps needs gnome-maps
+           installed. Take Terminal out of settings.json on a screen others
+           use: it is a shell.
 
 
 Keys

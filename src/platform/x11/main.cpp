@@ -221,7 +221,7 @@ Rect cellRect(const Cell &cell)
     return {r.x, r.y, r.width, r.height};
 }
 
-struct ProcStat { pid_t ppid = 0; unsigned long long start = 0; };
+struct ProcStat { pid_t ppid = 0; pid_t session = 0; unsigned long long start = 0; };
 
 bool readProcStat(pid_t pid, ProcStat *out)
 {
@@ -238,6 +238,8 @@ bool readProcStat(pid_t pid, ProcStat *out)
     for (int index = 3; rest >> field; ++index) {
         if (index == 4)
             out->ppid = static_cast<pid_t>(std::stol(field));
+        if (index == 6)
+            out->session = static_cast<pid_t>(std::stol(field));
         if (index == 22) {
             out->start = std::stoull(field);
             return true;
@@ -322,11 +324,27 @@ pid_t windowPid(Window window)
     return pid;
 }
 
+// The cell a process belongs to when its parents are gone: every cell app
+// starts its own session (setsid), and a helper that a D-Bus or launcher
+// process started and then left (gnome-terminal-server, a browser's
+// background process) keeps that session.
+int cellBySession(pid_t pid)
+{
+    ProcStat stat;
+    if (pid <= 1 || !readProcStat(pid, &stat))
+        return -1;
+    for (size_t i = 0; i < cells.size(); ++i)
+        if (cells[i].pid > 0 && cells[i].pid == stat.session)
+            return static_cast<int>(i);
+    return -1;
+}
+
 // Map a window to the cell whose process tree owns it. Browsers and launchers
 // open windows from child processes, so walk up the parent chain.
 int cellForWindow(Window window)
 {
-    pid_t pid = windowPid(window);
+    const pid_t windowOwner = windowPid(window);
+    pid_t pid = windowOwner;
     for (int depth = 0; pid > 1 && depth < 32; ++depth) {
         for (size_t i = 0; i < cells.size(); ++i) {
             if (cells[i].pid > 0 && cells[i].pid == pid)
@@ -334,6 +352,8 @@ int cellForWindow(Window window)
         }
         pid = parentOf(pid);
     }
+    if (const int bySession = cellBySession(windowOwner); bySession >= 0)
+        return bySession;
     // Fallback for clients that do not set _NET_WM_PID: the first running
     // cell that still waits for its window. Never in embed mode: there the
     // desktop is full of the user's own windows.
@@ -1964,14 +1984,15 @@ bool hasPid(Window window)
 // The cell whose process tree owns the window, by its _NET_WM_PID only.
 int cellByPid(Window window)
 {
-    pid_t pid = windowPid(window);
+    const pid_t windowOwner = windowPid(window);
+    pid_t pid = windowOwner;
     for (int depth = 0; pid > 1 && depth < 32; ++depth) {
         for (size_t i = 0; i < cells.size(); ++i)
             if (cells[i].pid > 0 && cells[i].pid == pid)
                 return static_cast<int>(i);
         pid = parentOf(pid);
     }
-    return -1;
+    return cellBySession(windowOwner);
 }
 
 // Take a cell's app window out of the desktop into the stage. First the

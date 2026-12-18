@@ -59,7 +59,8 @@ cat > "$WORK/profile.json" <<PROFILE
    {"id": 3, "row": 1, "column": 1, "rowSpan": 1, "columnSpan": 1}]},
  "apps": [
    {"cell": 1, "command": ["xterm", "-T", "cell1", "-e", "sleep", "600"]},
-   {"cell": 2, "command": ["xterm", "-T", "cell2", "-e", "sleep", "600"]}]}
+   {"cell": 2, "command": ["xterm", "-T", "cell2", "-e", "sleep", "600"]},
+   {"cell": 3, "command": ["sh", "-c", "(xterm -T cell3 -e sleep 600 &); sleep 600"]}]}
 PROFILE
 
 "$WW" --profile "$WORK/profile.json" --log "$WORK/ww.log" 2> "$WORK/stderr.log" &
@@ -78,6 +79,11 @@ kill -0 "$WM_PID" 2>/dev/null && pass "the desktop window manager keeps running"
     || fail "app windows inside WonderWall (cell1 in '$(parent_name cell1)', cell2 in '$(parent_name cell2)')"
 [[ "$(geometry cell1)" == "0 0 640 800" ]] && pass "cell 1 fills the left half" || fail "cell 1 fills the left half (got '$(geometry cell1)')"
 [[ "$(geometry cell2)" == "640 0 640 400" ]] && pass "cell 2 fills the top right" || fail "cell 2 fills the top right (got '$(geometry cell2)')"
+wait_for "cell 3" bash -c "xwininfo -name cell3 -tree 2>/dev/null | grep -q 'Parent window id.*\"WonderWall\"'" || true
+sleep 0.5
+[[ "$(geometry cell3)" == "640 400 640 400" ]] \
+    && pass "a window from a process its parent left behind (D-Bus activation, a daemon) lands in its cell" \
+    || fail "a left-behind process's window lands in its cell (got '$(geometry cell3)' in '$(parent_name cell3)')"
 [[ "$(parent_name mine)" != "WonderWall" && "$(geometry mine)" == "$mine_before" ]] \
     && pass "the user's own window is left alone" || fail "the user's own window is left alone (in '$(parent_name mine)', at '$(geometry mine)')"
 
