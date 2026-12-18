@@ -16,6 +16,7 @@
 #import <Carbon/Carbon.h>
 #import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
 
+#include "core/version.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -2155,6 +2156,10 @@ int main(int argc, char **argv)
     std::string sendLine; // --send "stoy on": for the WonderWall that runs with this profile
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--version") {
+            std::printf("WonderWall %s\n", ww::version().c_str());
+            return 0;
+        }
         if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];
             continue;

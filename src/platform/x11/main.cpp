@@ -12,6 +12,7 @@
 //
 // No Qt, no toolkit, no extra libraries.
 
+#include "core/version.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -1965,6 +1966,9 @@ int main(int argc, char **argv)
                 std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
         } else if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];
+        } else if (arg == "--version") {
+            std::printf("WonderWall %s\n", ww::version().c_str());
+            return 0;
         } else {
             usage();
             return 2;
@@ -2095,6 +2099,7 @@ int main(int argc, char **argv)
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     updateCellMasks(); // cells scrambled in the profile are covered from the start
+    log("WonderWall %s", ww::version().c_str());
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
 
     if (profileSource != ww::ProfileSource::Profile)

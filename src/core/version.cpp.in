@@ -1,0 +1,11 @@
+#include "core/version.h"
+
+namespace ww {
+
+const std::string &version()
+{
+    static const std::string text = "@WW_VERSION_TEXT@";
+    return text;
+}
+
+} // namespace ww

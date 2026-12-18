@@ -33,6 +33,7 @@
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
+#include "core/version.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
@@ -2060,6 +2061,10 @@ int wmain(int argc, wchar_t **argv)
     std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
+        if (arg == L"--version") {
+            std::printf("WonderWall %s\n", ww::version().c_str());
+            return 0;
+        }
         if (arg == L"--send" && i + 1 < argc) {
             const wchar_t *profile = nullptr;
             for (int j = 1; j + 1 < argc; ++j) {
@@ -2214,6 +2219,7 @@ int wmain(int argc, wchar_t **argv)
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(ww::Clock::now());
     updateCellMasks(); // cells scrambled in the profile are covered from the start
+    log(L"WonderWall %ls", widen(ww::version()).c_str());
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
         area.left, area.top);
 
