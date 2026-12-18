@@ -2056,6 +2056,7 @@ void usage()
 int wmain(int argc, wchar_t **argv)
 {
     const wchar_t *profilePath = nullptr;
+    const wchar_t *logPath = nullptr;
     std::wstring settingsPath;
     bool configCommand = false;
     std::vector<std::string> configArgs;
@@ -2088,9 +2089,7 @@ int wmain(int argc, wchar_t **argv)
         } else if (arg == L"--embed") {
             embedMode = true;
         } else if (arg == L"--log" && i + 1 < argc) {
-            std::string error;
-            if (!logFile.open(std::filesystem::path(argv[++i]), 1u << 20, &error))
-                std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+            logPath = argv[++i]; // opened once this is known to be the only WonderWall
         } else {
             usage();
             return 2;
@@ -2114,6 +2113,26 @@ int wmain(int argc, wchar_t **argv)
     if (!profilePath) {
         usage();
         return 2;
+    }
+    // One WonderWall per Windows session: a second start (from a cell's own
+    // command line, a double click) would fight the first over the same
+    // windows. It brings the running one forward and leaves. Released by
+    // Windows when the process ends, also after a crash.
+    HANDLE single = CreateMutexW(nullptr, FALSE, L"Local\\WonderWall.Running");
+    if (single && GetLastError() == ERROR_ALREADY_EXISTS) {
+        std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
+                             "--send and config control it\n");
+        if (const HWND running = FindWindowW(kWallClass, nullptr);
+            running && !(GetWindowLongPtrW(running, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+            ShowWindow(running, SW_RESTORE);
+            SetForegroundWindow(running);
+        }
+        return 3;
+    }
+    if (logPath) {
+        std::string error;
+        if (!logFile.open(std::filesystem::path(logPath), 1u << 20, &error))
+            std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
     }
     // Never a black screen: a broken profile falls back to the last good one,
     // or to a safe default, and the status says so.
