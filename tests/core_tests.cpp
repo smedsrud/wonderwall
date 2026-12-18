@@ -1677,8 +1677,10 @@ void testChangeLogAndWatchdog()
                      std::chrono::milliseconds(300));
         dog.beat("busy with a test");
         std::this_thread::sleep_for(std::chrono::milliseconds(1300));
-        dog.beat("going again");
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        for (int i = 0; i < 20; ++i) { // the loop runs again: it beats often
+            dog.beat("going again");
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
     }
     require(reports.size() == 2 && reports[0].find("busy with a test") != std::string::npos &&
                 reports[1].find("moves again") != std::string::npos,

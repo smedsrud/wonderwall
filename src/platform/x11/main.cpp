@@ -702,7 +702,13 @@ void manage(Window window)
     if (!client.tiled)
         XRaiseWindow(dpy, window);
     raiseStoy();
-    focus(window);
+    // A window that comes later (an app restarting, a slow app starting)
+    // does not take the keyboard from the app last clicked; a dialog of that
+    // app does.
+    if (focusedClient == None || !clients.count(focusedClient) || owner == focusedClient)
+        focus(window);
+    else if (embedMode)
+        writeNetWmState(window, client.fullscreen); // tiled: maximized, see writeNetWmState
     log("managed window 0x%lx in cell %d (%s)", window,
         client.cell >= 0 ? cells[client.cell].id : -1, client.tiled ? "tiled" : "floating");
 }
