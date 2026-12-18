@@ -33,6 +33,7 @@ inline constexpr Color button{64, 70, 82};
 inline constexpr Color buttonActive{37, 99, 235};
 inline constexpr Color buttonDisabled{44, 47, 54};
 inline constexpr Color divider{120, 128, 140};
+inline constexpr Color guide{56, 189, 248}; // where a dragged grid line snapped
 } // namespace colors
 
 struct DrawCommand
@@ -89,6 +90,7 @@ struct InputEvent
     int y = 0;
     Key key = Key::Unknown;
     int rows = 0; // Scroll: rows to move at x,y; positive shows what is further down
+    bool shift = false; // mouse events: Shift is held (a dragged grid line does not snap)
 };
 
 // Number of UTF-8 code points, so fixed-width text measures correctly.

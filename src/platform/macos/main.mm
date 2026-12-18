@@ -22,6 +22,7 @@
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
+#include "core/layout/fit.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
@@ -42,6 +43,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -144,6 +146,10 @@ std::string appBundleOf(const std::string &program)
 std::vector<WallCell> cells;
 // Which cell may be heard (at most one; at start none).
 ww::ui::AudioFocus audioFocus;
+// Cells fitted to the video they play, while the wall runs; the layout as
+// saved, while the wall shows a fitted one (Admin View offers the change).
+ww::fitting::VideoFit videoFit;
+std::optional<ww::LayoutModel> layoutBeforeFit;
 
 WallCell *findCell(int id)
 {
@@ -353,6 +359,7 @@ public:
         cell.soundButton = nil;
         cell.soundFrames.clear();
         audioFocus.forget(cell.id);
+        videoFit.forget(cell.id);
         cell.webDelegate = nil;
         cell.webExited = true; // reported on the next tick, like a process exit
     }
@@ -378,6 +385,7 @@ public:
 namespace {
 void showSound(WallCell &cell);
 void showSoundEverywhere();
+void fitVideo(int cellId, double shape);
 bool playsSound(const WallCell &cell)
 {
     for (const auto &frame : cell.soundFrames)
@@ -416,6 +424,12 @@ bool playsSound(const WallCell &cell)
     if (!cell || cell->web != message.webView || ![message.body isKindOfClass:NSDictionary.class])
         return;
     NSDictionary *body = message.body;
+    if ([message.name isEqualToString:@"wwVideo"]) { // the shape of the video filling the cell (0: none)
+        NSNumber *shape = body[@"shape"];
+        if (message.frameInfo.isMainFrame && [shape isKindOfClass:NSNumber.class])
+            fitVideo(self.cellId, shape.doubleValue);
+        return;
+    }
     NSString *frame = body[@"frame"];
     NSNumber *sound = body[@"sound"];
     if (![frame isKindOfClass:NSString.class] || ![sound isKindOfClass:NSNumber.class])
@@ -455,6 +469,7 @@ bool playsSound(const WallCell &cell)
         cell->soundButton = nil;
         cell->soundFrames.clear();
         audioFocus.forget(self.cellId);
+        videoFit.forget(self.cellId);
     }
 }
 
@@ -675,6 +690,41 @@ const char *const kSoundInCell = R"JS((() => {
   if (window.top === window) window.__wwSetMuted = set;
 })();)JS";
 
+// Measures the video that fills the cell: a playing video covering most of
+// its page, or a frame that does while a video covers most of that frame
+// (frames tell their parent; the main frame tells WonderWall). Its shape
+// (width / height) goes to "wwVideo" every two seconds, and 0 once when
+// there is none any more; the wall fits the cell to it if it is a little off.
+const char *const kVideoShape = R"JS((() => {
+  if (window.__wwShape) return;
+  window.__wwShape = true;
+  const top = window.top === window;
+  const frames = new Map(); // a child frame's window -> the shape it reports
+  const fills = (r) => r.width >= innerWidth * 0.8 && r.height >= innerHeight * 0.8;
+  const shape = () => {
+    for (const v of document.querySelectorAll('video'))
+      if (!v.paused && !v.ended && v.readyState > 1 && v.videoWidth > 0 && v.videoHeight > 0 &&
+          fills(v.getBoundingClientRect()))
+        return v.videoWidth / v.videoHeight;
+    for (const f of document.querySelectorAll('iframe')) {
+      const s = frames.get(f.contentWindow);
+      if (s > 0 && fills(f.getBoundingClientRect())) return s;
+    }
+    return 0;
+  };
+  window.addEventListener('message', (e) => {
+    if (e.source && e.data && typeof e.data.wwShape === 'number') frames.set(e.source, e.data.wwShape);
+  });
+  let last = 0;
+  setInterval(() => {
+    const s = shape();
+    if (!top) { try { window.parent.postMessage({wwShape: s}, '*'); } catch (e) {} return; }
+    if (s === 0 && last === 0) return;
+    last = s;
+    try { window.webkit.messageHandlers.wwVideo.postMessage({shape: s}); } catch (e) {}
+  }, 2000);
+})();)JS";
+
 // The speaker in a web cell's top left corner (players keep their controls
 // at the bottom). It shows while the page
 // plays sound, or while the cell is the one heard: crossed out when muted.
@@ -749,7 +799,12 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
                                           forMainFrameOnly:NO]];
     WebCellDelegate *delegate = [[WebCellDelegate alloc] init];
     delegate.cellId = cell.id;
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoShape)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                          forMainFrameOnly:NO]];
     [config.userContentController addScriptMessageHandler:delegate name:@"wwAudio"];
+    [config.userContentController addScriptMessageHandler:delegate name:@"wwVideo"];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];
@@ -968,6 +1023,8 @@ void loadEverything()
     logoWatch.reset(fs);
     ww::LoadedProfile loaded = ww::loadProfile(fs, profilePath);
     profile = std::move(loaded.profile);
+    videoFit.reset(); // a profile as saved: nothing fitted yet
+    layoutBeforeFit.reset();
     profileSource = loaded.source;
     profileProblem.clear();
     for (const auto &problem : loaded.problems)
@@ -1515,6 +1572,7 @@ static void makeCrawlText()
     input.kind = kind;
     input.x = static_cast<int>(p.x);
     input.y = static_cast<int>(p.y);
+    input.shift = (event.modifierFlags & NSEventModifierFlagShift) != 0; // a dragged line does not snap
     return input;
 }
 
@@ -1632,6 +1690,109 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     });
     return noErr;
 }
+
+namespace {
+
+// Puts every web cell where the layout says (during a fit: every frame).
+void placeWebCells()
+{
+    const ww::Rect area{0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)};
+    for (const auto &cell : cells)
+        if (cell.web) {
+            const ww::Rect r = profile.layout.cellRect(cell.id, area);
+            cell.web.frame = NSMakeRect(r.x, r.y, r.width, r.height);
+        }
+    [wallHost setNeedsDisplay:YES]; // clocks, news and empty cells are drawn by the wall
+}
+
+// A note at the bottom of the wall for a few seconds, fading in and out.
+void showWallNote(NSString *text)
+{
+    static NSView *note = nil;
+    [note removeFromSuperview];
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:16 weight:NSFontWeightMedium];
+    label.textColor = NSColor.whiteColor;
+    [label sizeToFit];
+    const NSSize size = NSMakeSize(label.frame.size.width + 36, label.frame.size.height + 20);
+    const NSRect bounds = wallHost.bounds;
+    const CGFloat y = wallHost.isFlipped ? bounds.size.height - size.height - 28 : 28;
+    note = [[NSView alloc] initWithFrame:NSMakeRect((bounds.size.width - size.width) / 2, y, size.width, size.height)];
+    note.wantsLayer = YES;
+    note.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.85].CGColor;
+    note.layer.cornerRadius = 12;
+    label.frame = NSMakeRect(18, 10, label.frame.size.width, label.frame.size.height);
+    [note addSubview:label];
+    note.alphaValue = 0;
+    [wallHost addSubview:note positioned:NSWindowAbove relativeTo:nil];
+    NSView *shown = note;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.3;
+        shown.animator.alphaValue = 1;
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [NSAnimationContext
+            runAnimationGroup:^(NSAnimationContext *context) {
+                context.duration = 0.6;
+                shown.animator.alphaValue = 0;
+            }
+            completionHandler:^{
+                [shown removeFromSuperview];
+            }];
+    });
+}
+
+bool fitting = false; // a fit is being animated
+
+// A web cell plays a video of this shape filling it (0: none). When the
+// cell is a little off, the rows or columns glide to where it fits, the cell
+// lights up and a note says what happened. Not while Admin View is open.
+void fitVideo(int cellId, double shape)
+{
+    if (fitting || stoyOn || !wallHost || (appDelegate.adminWindow.visible && adminView))
+        return;
+    const ww::Rect area{0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)};
+    ww::fitting::VideoFit::Change change;
+    if (!videoFit.videoShown(profile.layout, area, cellId, shape, &change))
+        return;
+    log("cell %d: fitted to its %s video", cellId, ww::fitting::aspectName(shape).c_str());
+    if (!layoutBeforeFit)
+        layoutBeforeFit = profile.layout;
+    fitting = true;
+    const ww::LayoutModel from = profile.layout, to = change.layout;
+    WKWebView *lit = findCell(cellId) ? findCell(cellId)->web : nil;
+    lit.wantsLayer = YES;
+    lit.layer.borderColor = NSColor.systemGreenColor.CGColor;
+    lit.layer.borderWidth = 3;
+    showWallNote([NSString stringWithUTF8String:change.message.c_str()]);
+    const CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), duration = selfTest ? 0.2 : 0.8;
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 60
+                                    repeats:YES
+                                      block:^(NSTimer *timer) {
+                                          const double t = std::min(1.0, (CFAbsoluteTimeGetCurrent() - start) / duration);
+                                          if (!layoutBeforeFit) { // the profile was loaded again meanwhile
+                                              [timer invalidate];
+                                              fitting = false;
+                                              return;
+                                          }
+                                          const double eased = t * t * (3 - 2 * t);
+                                          profile.layout = t < 1 ? ww::fitting::blend(from, to, eased) : to;
+                                          placeWebCells();
+                                          if (t < 1)
+                                              return;
+                                          [timer invalidate];
+                                          fitting = false;
+                                          [appDelegate updateCellMasks];
+                                          placeWindows();
+                                          dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                                       static_cast<int64_t>(1.5 * NSEC_PER_SEC)),
+                                                         dispatch_get_main_queue(), ^{
+                                                             lit.layer.borderWidth = 0;
+                                                         });
+                                      }];
+}
+
+} // namespace
 
 @implementation WonderWallDelegate
 
@@ -1916,7 +2077,12 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
     }
     const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                           static_cast<int>(self.adminWidget.bounds.size.height)};
-    adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+    ww::Profile saved = profile;
+    if (layoutBeforeFit)
+        saved.layout = *layoutBeforeFit; // the wall fitted cells to their video: offered below
+    adminView = std::make_unique<ww::AdminView>(saved, loadedSettings, bounds, [self adminMetrics]);
+    if (layoutBeforeFit)
+        adminView->offerLayout(profile.layout, "The wall fitted cells to their video. Save keeps it, Discard goes back.");
     if (stoyBeforeAdmin)
         adminView->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     self.adminWidget.admin = adminView.get();
@@ -2331,6 +2497,42 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
             check(!audioFocus.muted(1) && !speaker.hidden, "a click on the speaker lets the cell be heard");
             [speaker performClick:nil];
             check(audioFocus.muted(1) && speaker.hidden, "a second click mutes it again");
+        }
+        // A video a little off the cell's shape: the cell glides to fit it,
+        // and Admin View offers the change for Save.
+        if (cell && cell->web) {
+            const bool adminShown = self.adminWindow.visible;
+            [self.adminWindow orderOut:nil];
+            const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
+                                static_cast<int>(self.wallView.bounds.size.height)};
+            const ww::LayoutModel before = profile.layout;
+            const ww::Rect r = profile.layout.cellRect(1, area);
+            const double shape = static_cast<double>(r.width) / r.height * 1.15;
+            fitVideo(1, shape); // reported twice: a shape that stays
+            fitVideo(1, shape);
+            const bool started = fitting;
+            const auto until = Clock::now() + std::chrono::seconds(2);
+            while (fitting && Clock::now() < until)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            const ww::Rect fitted = profile.layout.cellRect(1, area);
+            const NSRect frame = cell->web ? cell->web.frame : NSZeroRect;
+            check(started && !fitting && std::fabs(ww::fitting::mismatch(fitted, shape)) < 0.02 &&
+                      std::fabs(frame.size.width - fitted.width) < 1 && std::fabs(frame.size.height - fitted.height) < 1,
+                  "a cell playing a video a little off its shape glides to fit it");
+            fitVideo(1, shape);
+            check(!fitting, "it fits once");
+            ww::Profile saved = profile;
+            saved.layout = before;
+            ww::AdminView offered(saved, loadedSettings, area);
+            offered.offerLayout(profile.layout, "fitted");
+            check(offered.dirty() && layoutBeforeFit && layoutBeforeFit->toJson() == before.toJson(),
+                  "Admin View offers the fitted layout for Save");
+            profile.layout = before; // back as it was for the checks below
+            layoutBeforeFit.reset();
+            videoFit.reset();
+            placeWebCells();
+            if (adminShown)
+                [self.adminWindow orderFront:nil];
         }
         backend.requestStop(1);
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");

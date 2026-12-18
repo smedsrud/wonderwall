@@ -1616,6 +1616,7 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                                            : ww::ui::InputEvent::Kind::MouseMove;
         input.x = static_cast<short>(LOWORD(lparam));
         input.y = static_cast<short>(HIWORD(lparam));
+        input.shift = (wparam & MK_SHIFT) != 0; // a dragged line does not snap
         if (msg == WM_LBUTTONDOWN)
             SetCapture(hwnd);
         else if (msg == WM_LBUTTONUP)

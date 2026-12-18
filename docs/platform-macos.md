@@ -20,6 +20,14 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   click it to hear that cell (the others are muted), click again to mute it.
   The page cannot unmute itself. Other programs and Ubuntu/Windows are not
   covered yet.
+- **Cells fit their video:** when a web cell plays a video that fills it
+  (fullscreen in the cell, or `--wonderwall-video-fullscreen`) and the cell
+  is a little off the video's shape (3 to 50 %), the rows or columns glide
+  until it fits, the cell lights up and a note at the bottom of the wall says
+  so. The shape must be seen twice, two seconds apart (not a short ad); each
+  cell is fitted once per shape, and never in a way that spoils a cell fitted
+  before. The saved profile is not changed: Admin View (F10) shows the fitted
+  layout as an unsaved change, Save keeps it, Discard goes back.
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
   does not let one app take over another app's windows.
@@ -63,7 +71,7 @@ Admin View saves over the profile.
 | Action | How |
 |---|---|
 | Select a cell | Click it, or use the arrow keys |
-| Resize | Drag a grid line |
+| Resize | Drag a grid line. It snaps to 1/2, 1/3, 2/3, 1/4, 3/4 of the screen and to where a cell beside it is 16:9 (a blue line says which); hold Shift to place it freely. *Fit cell to 16:9 video* changes the rows (or columns) so the selected cell is 16:9 |
 | Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
 | Choose an app | Click it in the *Application* list (from `settings.json`); with groups in the catalog, a tab per group above the list. A long list scrolls with the mouse wheel or two fingers on the trackpad |
 | Start / stop a cell | *Start* / *Stop* |

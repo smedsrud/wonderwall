@@ -14,7 +14,7 @@ What the user sees and can do is in the delivered [README.txt](package/common/RE
 
 - Native desktop application; no browser-based UI, iframe, or embedded web engine.
 - One shared C++ codebase for Windows and Ubuntu Linux. macOS is used for development and feasibility testing, not as a production target.
-- Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers.
+- Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers that snap to even parts of the screen and to 16:9 cells; one button makes a cell 16:9.
 - Per-cell application selection, launch, and a dedicated stop action.
 - JSON files for profiles and settings; no database.
 - Fullscreen kiosk operation with a global visual-noise privacy mask and an F10 recovery path to Admin View.
@@ -75,6 +75,7 @@ Two cells with the same browser need separate profile directories (`--user-data-
 - A video's fullscreen button fills its cell, not the screen; Esc (in the cell last clicked) or the button again leaves it.
 - `--wonderwall-video-fullscreen` in the command makes the page's video fill the cell by itself: a cookie question is answered with its reject button, a live page's play button is pressed, and a player inside a frame of the page fills the cell too. The Mac catalog has TV news this way (NRK1, NRK2, Al Jazeera, Sky News, DW, Euronews, Bloomberg, CGTN, NHK World), each from its own live page. Chrome on Ubuntu and Windows ignores the flag.
 - Every web cell starts muted and only one cell can be heard: a cell playing sound shows a speaker in its top left corner; click it to hear that cell (the others are muted), click again to mute it. The page cannot unmute itself.
+- A cell a little off the shape of the video that fills it glides until it fits (the rows or columns move, the cell lights up, a note says so). The saved profile stays as it is: Admin View (F10) shows the fitted layout as an unsaved change for Save or Discard.
 
 ## Build
 

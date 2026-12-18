@@ -6,6 +6,7 @@
 #include "core/json/json.h"
 #include "core/log/log_file.h"
 #include "core/layout/layout_model.h"
+#include "core/layout/fit.h"
 #include "core/process/command_line.h"
 #include "core/profile/profile.h"
 #include "core/settings/settings.h"
@@ -835,6 +836,114 @@ void clickCell(AdminView &view, int id)
     click(view, r.x + r.width / 2, r.y + r.height / 2);
 }
 
+void testFitting()
+{
+    using namespace ww::fitting;
+    require(std::abs(mismatch({0, 0, 1920, 1080}, kVideo)) < 1e-9 && mismatch({0, 0, 960, 1080}, kVideo) < -0.4 &&
+                mismatch({0, 0, 1920, 600}, kVideo) > 0.5,
+            "fit: mismatch says how far off a cell is, and which way");
+    require(aspectName(kVideo) == "16:9" && aspectName(4.0 / 3) == "4:3" && aspectName(2.39) == "2.39:1",
+            "fit: shapes have names");
+
+    // 2 x 2 on a 16:10 screen: every cell is 960 x 600, a little too tall for 16:9.
+    const Rect area{0, 0, 1920, 1200};
+    LayoutModel grid(2, 2);
+    const int topLeft = grid.cells()[0].id, topRight = grid.cells()[1].id, bottomLeft = grid.cells()[2].id;
+    LayoutModel fitted = grid;
+    require(fitCell(&fitted, topLeft, area, kVideo), "fit: a cell can be made 16:9");
+    require(std::abs(mismatch(fitted.cellRect(topLeft, area), kVideo)) < 0.01, "fit: the cell is 16:9");
+    require(fitted.columnWeights() == grid.columnWeights() && fitted.cellRect(topLeft, area).width == 960,
+            "fit: the cheaper way is taken (the rows here; the columns stay)");
+    LayoutModel tall = LayoutModel::standardThreeCell();
+    require(!fitCell(&tall, tall.cells()[0].id, {0, 0, 1920, 1080}, kVideo) &&
+                tall.toJson() == LayoutModel::standardThreeCell().toJson(),
+            "fit: a cell that cannot be 16:9 leaves the layout as it was");
+
+    // Blending, for the animation.
+    const LayoutModel half = blend(grid, fitted, 0.5);
+    const int h0 = grid.cellRect(topLeft, area).height, h1 = fitted.cellRect(topLeft, area).height;
+    require(blend(grid, fitted, 0).cellRect(topLeft, area) == grid.cellRect(topLeft, area) &&
+                blend(grid, fitted, 1).cellRect(topLeft, area) == fitted.cellRect(topLeft, area) &&
+                std::abs(half.cellRect(topLeft, area).height - (h0 + h1) / 2) <= 1,
+            "fit: blend goes from one layout to the other");
+
+    // The wall: a cell playing video is fitted once; other fitted cells are kept.
+    VideoFit wall;
+    VideoFit::Change change;
+    // The page reports every two seconds: a shape counts the second time.
+    const auto shown = [&](const LayoutModel &layout, int cell, double shape) {
+        wall.videoShown(layout, area, cell, shape, &change);
+        return wall.videoShown(layout, area, cell, shape, &change);
+    };
+    require(!VideoFit().videoShown(grid, area, topLeft, kVideo, &change), "fit: one report is not enough (an ad?)");
+    require(shown(grid, topLeft, kVideo) &&
+                std::abs(mismatch(change.layout.cellRect(topLeft, area), kVideo)) < 0.01 &&
+                change.message.find("16:9") != std::string::npos,
+            "fit: a video in a cell that is a little off fits it");
+    const LayoutModel now = change.layout;
+    require(!shown(now, topLeft, kVideo), "fit: once is enough");
+    require(!shown(now, topRight, kVideo), "fit: a neighbour that fits now is left alone");
+    require(!shown(now, bottomLeft, kVideo),
+            "fit: no change that would spoil a cell fitted before");
+    require(!shown(grid, bottomLeft, 9.0 / 16) && !shown(grid, bottomLeft, 0),
+            "fit: a shape far off, or no video, changes nothing");
+    wall.reset();
+    require(shown(now, bottomLeft, kVideo), "fit: after a reset every cell can fit again");
+
+    // Admin View: "Fit cell to 16:9 video", and grid lines that snap.
+    Settings settings;
+    Profile profile;
+    profile.layout = LayoutModel(2, 2);
+    const Rect screen{0, 0, 1920, 1200};
+    AdminView view(profile, settings, screen);
+    const int left = profile.layout.cells()[0].id;
+    clickCell(view, left);
+    clickButton(view, "fit-video");
+    require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), kVideo)) < 0.01 && view.dirty(),
+            "admin: Fit 16:9 makes the selected cell 16:9");
+    bool lit = false;
+    for (const auto &b : view.buttons())
+        lit = lit || (b.id == "fit-video" && b.active);
+    require(lit, "admin: the button shows the cell is 16:9 already");
+
+    // What the wall fitted while it ran shows as an unsaved change.
+    AdminView offered(profile, settings, screen);
+    offered.offerLayout(now, "fitted");
+    require(offered.dirty() && offered.message() == "fitted" &&
+                offered.profile().layout.cellRect(topLeft, area) == now.cellRect(topLeft, area),
+            "admin: a layout the wall fitted is offered for Save");
+    clickButton(offered, "discard");
+    require(!offered.dirty(), "admin: Discard goes back to the saved layout");
+    AdminView other(profile, settings, screen);
+    other.offerLayout(LayoutModel(3, 1), "x");
+    require(!other.dirty(), "admin: another layout's sizes are not offered");
+
+    AdminView drag(profile, settings, screen);
+    const Rect p = drag.previewRect();
+    const auto xs = drag.profile().layout.columnEdges(p);
+    const int third = p.x + p.width / 3, y = p.y + p.height / 2;
+    drag.handle({ui::InputEvent::Kind::MouseDown, xs[1], y});
+    drag.handle({ui::InputEvent::Kind::MouseMove, third + 5, y});
+    ui::DisplayList guide;
+    drag.render(&guide);
+    drag.handle({ui::InputEvent::Kind::MouseUp, third + 5, y});
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - third) <= 1 &&
+                drag.message().find("1/3") != std::string::npos,
+            "admin: a grid line near a third snaps to it");
+    drag.handle({ui::InputEvent::Kind::MouseDown, third, y});
+    ui::InputEvent freeUp{ui::InputEvent::Kind::MouseUp, third + 5, y};
+    freeUp.shift = true;
+    drag.handle(freeUp);
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - (third + 5)) <= 1, "admin: with Shift it does not snap");
+    // A cell beside the line snaps to 16:9: a left cell half as tall as the preview.
+    const int video = p.x + static_cast<int>(std::lround(drag.previewCellRect(left).height * kVideo));
+    drag.handle({ui::InputEvent::Kind::MouseDown, third + 5, y});
+    drag.handle({ui::InputEvent::Kind::MouseUp, video - 4, y});
+    require(std::abs(drag.profile().layout.columnEdges(p)[1] - video) <= 1 &&
+                drag.message().find("16:9") != std::string::npos,
+            "admin: a grid line snaps to where the cell beside it is 16:9");
+}
+
 void testConfigCli()
 {
     MemoryFs fs;
@@ -1015,8 +1124,8 @@ void testAdminView()
             "the pointer becomes a resize arrow over a grid line, only there");
     const double before = view.profile().layout.columnWeights()[0];
     view.handle({ui::InputEvent::Kind::MouseDown, lineX, lineY});
-    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY});
-    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY});
+    view.handle({ui::InputEvent::Kind::MouseMove, lineX + 100, lineY, ui::Key::Unknown, 0, true}); // Shift: no snapping
+    view.handle({ui::InputEvent::Kind::MouseUp, lineX + 200, lineY, ui::Key::Unknown, 0, true}); // Shift: no snapping
     const auto after = view.profile().layout.columnEdges(p);
     require(std::abs(after[1] - (lineX + 200)) <= 1, "dragging a grid line moves it with the mouse");
     require(view.profile().layout.columnWeights()[0] > before, "the left column grew");
@@ -1158,8 +1267,8 @@ void testAdminView()
         if (b.id == "discard") // back to two columns, mouse still held
             dragging.handle({ui::InputEvent::Kind::MouseDown, b.rect.x + 2, b.rect.y + 2});
     }
-    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy});
-    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy});
+    dragging.handle({ui::InputEvent::Kind::MouseMove, edges3[2] + 50, dy, ui::Key::Unknown, 0, true}); // Shift: no snapping
+    dragging.handle({ui::InputEvent::Kind::MouseUp, edges3[2] + 60, dy, ui::Key::Unknown, 0, true}); // Shift: no snapping
     require(dragging.profile().layout.columns() == 2 && dragging.profile().layout.validate(),
             "a layout change during a drag cancels the drag safely");
 
@@ -1994,6 +2103,7 @@ int main()
     testBrowserAppUrl();
     testAudioFocus();
     testAdminView();
+    testFitting();
     testConfigCli();
     testPngDecoder();
     testImageScaleAndNoise();

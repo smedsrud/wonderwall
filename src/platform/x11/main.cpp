@@ -2088,6 +2088,7 @@ bool handleAdminEvent(const XEvent &event)
                                                : ww::ui::InputEvent::Kind::MouseUp;
         input.x = event.xbutton.x;
         input.y = event.xbutton.y;
+        input.shift = (event.xbutton.state & ShiftMask) != 0; // a dragged line does not snap
         break;
     case MotionNotify:
         if (event.xmotion.window != admin.window)
@@ -2107,6 +2108,7 @@ bool handleAdminEvent(const XEvent &event)
         input.kind = ww::ui::InputEvent::Kind::MouseMove;
         input.x = event.xmotion.x;
         input.y = event.xmotion.y;
+        input.shift = (event.xmotion.state & ShiftMask) != 0;
         break;
     case KeyPress:
         input.kind = ww::ui::InputEvent::Kind::KeyDown;

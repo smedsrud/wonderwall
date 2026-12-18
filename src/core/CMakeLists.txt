@@ -41,6 +41,8 @@ add_library(wonderwall_core STATIC
     json/json.cpp
     json/json.h
     layout/layout_model.cpp
+    layout/fit.cpp
+    layout/fit.h
     layout/layout_model.h
     profile/profile.cpp
     profile/profile.h

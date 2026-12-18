@@ -68,6 +68,8 @@ Keys
         Quit WonderWall (press twice). Close or Esc leaves without saving.
         The apps are listed by group (a tab each, from "group" in
         settings.json); a long list scrolls with the mouse wheel.
+        Dragged grid lines snap to halves, thirds, quarters and to 16:9
+        cells (Shift: no snapping); "Fit cell to 16:9 video" does it for you.
         While the screen is scrambled Admin View first asks: Enter opens it,
         Esc keeps the screen scrambled. Closing Admin View always returns to
         the mode it was opened in.
@@ -113,6 +115,10 @@ cell by itself (cookie questions are rejected, the play button pressed).
 Every web cell starts muted, and only one can be heard. A cell that plays
 sound shows a speaker in its top left corner: click it to hear that cell
 (the others go quiet), click it again to mute it.
+
+A cell a little off the shape of the video in it glides until the video
+fits, and a note at the bottom says so. It is not saved: press F10 and
+Save to keep it, or Discard.
 
 
 A screen of its own (Ubuntu, optional)

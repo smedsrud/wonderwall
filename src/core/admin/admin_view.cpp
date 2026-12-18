@@ -1,9 +1,11 @@
 #include "core/admin/admin_view.h"
 
 #include "core/admin/profile_edit.h"
+#include "core/layout/fit.h"
 #include "core/version.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iterator>
 
@@ -14,6 +16,7 @@ constexpr int kMargin = 16;
 constexpr int kGap = 8;
 constexpr int kDividerTolerance = 6;
 constexpr int kMinTrackPixels = 24;
+constexpr int kSnapPixels = 8; // a dragged grid line this close to a snap point jumps to it
 
 bool contains(const Rect &r, int x, int y)
 {
@@ -67,6 +70,21 @@ void AdminView::setScreen(Rect screen)
         w = availH * screen.width / std::max(1, screen.height);
     }
     preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
+}
+
+void AdminView::offerLayout(const LayoutModel &layout, std::string why)
+{
+    const auto &have = working_.layout;
+    if (layout.rows() != have.rows() || layout.columns() != have.columns() || layout.cells().size() != have.cells().size())
+        return;
+    for (std::size_t i = 0; i < layout.cells().size(); ++i) {
+        const LayoutCell &a = layout.cells()[i], &b = have.cells()[i];
+        if (a.id != b.id || a.row != b.row || a.column != b.column || a.rowSpan != b.rowSpan || a.columnSpan != b.columnSpan)
+            return;
+    }
+    if (!working_.layout.setRowWeights(layout.rowWeights()) || !working_.layout.setColumnWeights(layout.columnWeights()))
+        return;
+    message_ = std::move(why);
 }
 
 bool AdminView::dirty() const
@@ -135,6 +153,17 @@ std::vector<AdminView::Button> AdminView::buttons() const
         const std::string look = have ? sel->scramble : std::string();
         list.push_back({"scramble", "Scramble this cell: " + (look.empty() ? std::string("off") : look), {x, y, fullW, h}, have,
                         !look.empty()});
+        y += h + kGap;
+    }
+    {
+        // The cell gets a video's shape. Lit when it has it already.
+        bool fits = false, possible = false;
+        if (have) {
+            fits = std::abs(fitting::mismatch(working_.layout.cellRect(selected_, screen_), fitting::kVideo)) < 0.005;
+            LayoutModel trial = working_.layout;
+            possible = !fits && fitting::fitCell(&trial, selected_, screen_, fitting::kVideo);
+        }
+        list.push_back({"fit-video", fits ? "Cell is 16:9" : "Fit cell to 16:9 video", {x, y, fullW, h}, fits || possible, fits});
         y += h + kGap;
     }
 
@@ -282,7 +311,7 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
         const int left = cellAt(xs[i] - 1, y);
         const LayoutCell *cell = working_.layout.findCell(left);
         if (cell && cell->column + cell->columnSpan == static_cast<int>(i)) {
-            *drag = {true, true, static_cast<int>(i)};
+            *drag = {true, true, static_cast<int>(i), -1, {}};
             return true;
         }
     }
@@ -293,14 +322,14 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
         const int above = cellAt(x, ys[i] - 1);
         const LayoutCell *cell = working_.layout.findCell(above);
         if (cell && cell->row + cell->rowSpan == static_cast<int>(i)) {
-            *drag = {true, false, static_cast<int>(i)};
+            *drag = {true, false, static_cast<int>(i), -1, {}};
             return true;
         }
     }
     return false;
 }
 
-void AdminView::dragTo(int x, int y)
+void AdminView::dragTo(int x, int y, bool free)
 {
     const auto edges = drag_.columns ? working_.layout.columnEdges(preview_)
                                      : working_.layout.rowEdges(preview_);
@@ -313,7 +342,49 @@ void AdminView::dragTo(int x, int y)
     const int hi = edges[i + 1] - kMinTrackPixels;
     if (lo >= hi)
         return;
-    const int pos = std::clamp(drag_.columns ? x : y, lo, hi);
+    int pos = std::clamp(drag_.columns ? x : y, lo, hi);
+    drag_.snapped = -1;
+    drag_.why.clear();
+    if (!free) {
+        // Snap points near the pointer: simple parts of the screen, and where
+        // a cell beside the line would be 16:9 (the line moves only that one
+        // edge of it, so its other side stays put).
+        struct Target
+        {
+            double at;
+            std::string why;
+        };
+        std::vector<Target> targets;
+        const double from = edges.front(), length = edges.back() - edges.front();
+        for (const auto &[n, d] : {std::pair{1, 2}, {1, 3}, {2, 3}, {1, 4}, {3, 4}})
+            targets.push_back({from + length * n / d, std::to_string(n) + "/" + std::to_string(d)});
+        const auto rects = working_.layout.cellRects(preview_);
+        const auto &cells = working_.layout.cells();
+        for (std::size_t c = 0; c < cells.size(); ++c) {
+            const LayoutCell &cell = cells[c];
+            const Rect &r = rects[c];
+            const int start = drag_.columns ? cell.column : cell.row;
+            const int end = start + (drag_.columns ? cell.columnSpan : cell.rowSpan);
+            const double size = drag_.columns ? r.width : r.height;
+            const double want = drag_.columns ? r.height * fitting::kVideo : r.width / fitting::kVideo;
+            const std::string why = "Cell " + std::to_string(cell.id) + " 16:9";
+            if (end == drag_.edge)
+                targets.push_back({edges[i] + want - size, why}); // the cell before the line
+            else if (start == drag_.edge)
+                targets.push_back({edges[i] - (want - size), why}); // the cell after it
+        }
+        double best = kSnapPixels + 1;
+        for (const auto &target : targets) {
+            const int at = static_cast<int>(std::lround(target.at));
+            const int raw = drag_.columns ? x : y;
+            if (at < lo || at > hi || std::abs(at - raw) >= best)
+                continue;
+            best = std::abs(at - raw);
+            pos = at;
+            drag_.snapped = at;
+            drag_.why = target.why;
+        }
+    }
     const double first = pos - edges[i - 1];
     const double second = edges[i + 1] - pos;
     if (drag_.columns)
@@ -367,6 +438,13 @@ AdminView::Action AdminView::press(const Button &button)
             layoutChanged("Cell " + std::to_string(sel) + " split.");
         else
             message_ = error;
+    } else if (button.id == "fit-video") {
+        if (button.active)
+            message_ = "Cell " + std::to_string(sel) + " is 16:9 already.";
+        else if (fitting::fitCell(&working_.layout, sel, screen_, fitting::kVideo))
+            layoutChanged("Cell " + std::to_string(sel) + " is 16:9 now: a video fills it with no bars.");
+        else
+            message_ = "Cell " + std::to_string(sel) + " cannot be 16:9: the cells around it would get too small.";
     } else if (button.id == "merge-right" || button.id == "merge-down") {
         const int other = edit::neighbour(working_, sel, button.id == "merge-right" ? 1 : 0,
                                           button.id == "merge-down" ? 1 : 0);
@@ -504,13 +582,13 @@ AdminView::Action AdminView::handle(const ui::InputEvent &event)
         return {};
     case Kind::MouseMove:
         if (drag_.active)
-            dragTo(event.x, event.y);
+            dragTo(event.x, event.y, event.shift);
         return {};
     case Kind::MouseUp:
         if (drag_.active) {
-            dragTo(event.x, event.y);
+            dragTo(event.x, event.y, event.shift);
             drag_.active = false;
-            layoutChanged("Size changed.");
+            layoutChanged(drag_.why.empty() ? "Size changed." : "Size changed: snapped to " + drag_.why + ".");
         }
         return {};
     case Kind::KeyDown:
@@ -609,6 +687,20 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         (void)sel;
         out->frame(previewCellRect(selected_), c::selection, 3);
     }
+    // A dragged grid line that snapped: a guide across the preview, and why.
+    if (drag_.active && drag_.snapped >= 0) {
+        const Rect line = drag_.columns ? Rect{drag_.snapped - 1, preview_.y, 3, preview_.height}
+                                        : Rect{preview_.x, drag_.snapped - 1, preview_.width, 3};
+        out->fill(line, c::guide);
+        const int w = (ui::textLength(drag_.why) + 2) * m.charWidth;
+        const Rect tag = drag_.columns ? Rect{std::min(drag_.snapped + 6, preview_.x + preview_.width - w), preview_.y + 6, w,
+                                              m.lineHeight + 4}
+                                       : Rect{preview_.x + 6, std::max(preview_.y, drag_.snapped - m.lineHeight - 10), w,
+                                              m.lineHeight + 4};
+        out->fill(tag, c::panel);
+        out->frame(tag, c::guide, 1);
+        out->text(tag.x + m.charWidth, tag.y + 2, c::guide, drag_.why);
+    }
 
     // Side panel.
     out->fill(panel_, c::panel);
@@ -658,7 +750,7 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     const int bx = bar_.x + kMargin, bw = bar_.width - 2 * kMargin;
     out->text(bx, bar_.y + kGap, c::text, fit(message_, bw, m));
     out->text(bx, bar_.y + kGap + m.lineHeight, c::textDim,
-              fit("Click a cell to select it. Drag grid lines to resize. Arrows move. Esc or F10 closes.", bw, m));
+              fit("Click a cell to select it. Drag grid lines to resize (they snap; Shift: freely). Arrows move. Esc or F10 closes.", bw, m));
 }
 
 } // namespace ww
