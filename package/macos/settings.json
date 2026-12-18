@@ -37,7 +37,7 @@
         "--user-data-dir=/tmp/wonderwall-aljazeera",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@aljazeeraenglish/live",
+        "--app=https://www.aljazeera.com/live",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -50,7 +50,7 @@
         "--user-data-dir=/tmp/wonderwall-skynews",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@SkyNews/live",
+        "--app=https://news.sky.com/watch-live",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -63,7 +63,7 @@
         "--user-data-dir=/tmp/wonderwall-dwnews",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@dwnews/live",
+        "--app=https://www.dw.com/en/live-tv/channel-english",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -76,7 +76,7 @@
         "--user-data-dir=/tmp/wonderwall-euronews",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@euronews/live",
+        "--app=https://www.euronews.com/live",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -89,7 +89,7 @@
         "--user-data-dir=/tmp/wonderwall-bloomberg",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@markets/live",
+        "--app=https://www.bloomberg.com/live",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -128,7 +128,7 @@
         "--user-data-dir=/tmp/wonderwall-nhkworld",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@NHKWORLDJAPAN/live",
+        "--app=https://www3.nhk.or.jp/nhkworld/en/live/",
         "--wonderwall-video-fullscreen"
       ]
     },
@@ -141,7 +141,7 @@
         "--user-data-dir=/tmp/wonderwall-trtworld",
         "--no-first-run",
         "--no-default-browser-check",
-        "--app=https://www.youtube.com/@trtworld/live",
+        "--app=https://www.trtworld.com/live",
         "--wonderwall-video-fullscreen"
       ]
     },

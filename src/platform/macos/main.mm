@@ -419,7 +419,10 @@ const char *const kFullscreenInCell = R"JS((() => {
   const css = document.createElement('style');
   css.textContent = '[data-ww-fullscreen]{position:fixed!important;inset:0!important;width:100vw!important;' +
     'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
-    'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}';
+    'transform:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain}' +
+    // The rest of the page is hidden, so its menus and ads cannot cover it.
+    'html[data-ww-fs] body *:not([data-ww-fullscreen]):not(:has([data-ww-fullscreen])):not([data-ww-fullscreen] *)' +
+    '{visibility:hidden!important}';
   const fire = (target) => {
     for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
       (target.isConnected ? target : document).dispatchEvent(new Event(type, {bubbles: true}));
@@ -430,6 +433,7 @@ const char *const kFullscreenInCell = R"JS((() => {
       if (!css.isConnected) (document.head || document.documentElement).appendChild(css);
       current = target;
       target.setAttribute('data-ww-fullscreen', '');
+      document.documentElement.setAttribute('data-ww-fs', '');
       fire(target);
     }
     return Promise.resolve();
@@ -438,6 +442,7 @@ const char *const kFullscreenInCell = R"JS((() => {
     if (current) {
       const target = current;
       current = null;
+      document.documentElement.removeAttribute('data-ww-fs');
       target.removeAttribute('data-ww-fullscreen');
       fire(target);
     }
@@ -477,33 +482,95 @@ const char *const kFullscreenInCell = R"JS((() => {
 })();)JS";
 
 // --wonderwall-video-fullscreen: the page's video fills the cell as soon as
-// it plays. A live page that waits for its play button (NRK's "Se direkte")
-// gets it pressed, once. Leaving fullscreen (Esc or the player's own button)
-// is respected until the page loads again.
+// it plays, in every frame of the page:
+// - A cookie question is answered with its reject button, once (WebKit
+//   remembers the answer); a live page that waits for its play button
+//   (NRK's "Se direkte") gets it pressed, once.
+// - A playing video wins over a paused one, then the biggest (not a
+//   preview or an ad thumbnail).
+// - A player in a frame (YouTube or Dailymotion inside a news site) fills
+//   its frame, and the frame fills the cell.
+// Leaving fullscreen (Esc or the player's own button) is respected until the
+// page loads again.
 const char *const kVideoFullscreen = R"JS((() => {
-  let entered = null, pressed = false, done = false;
-  const play = /^(se direkte|direkte nå|spill av|play)(?![a-zæøå])/i;
+  if (window.__wwVideo) return;
+  window.__wwVideo = true;
+  const top = window.top === window;
+  let entered = null, pressed = false, started = false, declined = false, done = false, ticks = 0;
+  const play = /^(se direkte|direkte nå|spill av|play|watch live)(?![a-zæøå])/i;
+  const reject = /^(reject|reject all|deny|decline|refuse|refuse all|avvis|avvis alle|avslå|continue without agreeing|only necessary|necessary only)[^a-zæøå]*$/i;
+  const label = (b) => (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').trim();
+  // Buttons, also inside shadow roots (some cookie questions live there).
+  const buttons = (selector) => {
+    const found = [];
+    const walk = (root) => {
+      found.push(...root.querySelectorAll(selector));
+      for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot);
+    };
+    walk(document);
+    return found;
+  };
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const up = (fill) => { if (!top) try { window.parent.postMessage({wwFill: fill}, '*'); } catch (e) {} };
+  window.addEventListener('message', (e) => { // a frame inside this one has its video in fullscreen
+    if (!e.data || typeof e.data.wwFill !== 'boolean') return;
+    const frame = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
+    if (!frame) return;
+    if (e.data.wwFill && !done && !document.fullscreenElement) {
+      frame.requestFullscreen();
+      entered = frame;
+      up(true);
+    } else if (!e.data.wwFill && document.fullscreenElement === frame) {
+      document.exitFullscreen();
+    }
+  });
   const timer = setInterval(() => {
+    ++ticks;
+    if (!declined && ticks <= 30) {
+      const button = buttons('button, [role=button], a').find((b) => reject.test(label(b)) && shown(b));
+      if (button) {
+        declined = true;
+        button.click();
+        return;
+      }
+    }
+    if (entered && !entered.isConnected) { // the page replaced it (an ad ended)
+      document.exitFullscreen();
+      entered = null;
+    }
     if (entered) {
-      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); }
+      if (document.fullscreenElement !== entered) { done = true; clearInterval(timer); up(false); }
       return;
     }
     if (done || document.fullscreenElement) return;
-    const video = [...document.querySelectorAll('video')].find(
-      (v) => v.readyState > 0 && v.getBoundingClientRect().width > 0);
-    if (video) {
+    // A playing video before a paused one, then the biggest.
+    let video = null, best = -1;
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect(), area = r.width * r.height;
+      const score = area < 40 * 30 ? -1 : area + (v.paused ? 0 : 1e9);
+      if (v.readyState > 0 && score > best) { video = v; best = score; }
+    }
+    if (video && best >= 0) {
       video.requestFullscreen();
       entered = video;
+      up(true);
       return;
     }
-    const button = pressed ? null : [...document.querySelectorAll('button')].find(
-      (b) => play.test((b.getAttribute('aria-label') || b.innerText || '').trim()));
+    const button = pressed ? null : buttons('button').find((b) => play.test(label(b)) && shown(b));
     if (button) {
       pressed = true;
       button.click();
+    } else if (!started && ticks > 5) { // no button started it: start the biggest video
+      let still = null, most = 0;
+      for (const v of document.querySelectorAll('video')) {
+        const r = v.getBoundingClientRect();
+        if (r.width * r.height > most) { still = v; most = r.width * r.height; }
+      }
+      if (still) { started = true; still.play().catch(() => {}); }
     }
   }, 1000);
 })();)JS";
+
 
 bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error)
 {
@@ -526,7 +593,7 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
         [config.userContentController
             addUserScript:[[WKUserScript alloc] initWithSource:@(kVideoFullscreen)
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
-                                              forMainFrameOnly:YES]];
+                                              forMainFrameOnly:NO]];
     const ww::Rect r = profile.layout.cellRect(
         cell.id, {0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)});
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(r.x, r.y, r.width, r.height) configuration:config];

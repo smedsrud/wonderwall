@@ -9,9 +9,11 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   Chrome. Links that would open a new window load in the cell. A video's
   fullscreen button fills the cell, not the screen (Esc leaves it).
   With `--wonderwall-video-fullscreen` in the command, the video fills the
-  cell by itself once it plays; a live page's play button ("Se direkte" on
-  tv.nrk.no) is pressed first. Leaving fullscreen keeps it out until the
-  page loads again. Chrome on Ubuntu and Windows ignores the flag.
+  cell by itself once it plays, also a player inside a frame of the page. A
+  cookie question is answered with its reject button, and a live page's play
+  button ("Se direkte" on tv.nrk.no) is pressed. Leaving fullscreen keeps it
+  out until the page loads again. Chrome on Ubuntu and Windows ignores the
+  flag.
 - **Other programs** run as their own apps. Their windows are held in their
   cells on top of the wall, but keep the macOS frame and title bar: macOS
   does not let one app take over another app's windows.
