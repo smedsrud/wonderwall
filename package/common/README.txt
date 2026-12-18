@@ -115,6 +115,7 @@ Built-in apps
 -------------
 
   wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:incidents      a "days without incidents" sign; a note on it says 0
   wonderwall:rss URL ...    news from RSS or Atom feeds: a ticker in a low cell,
                             one story at a time in a bigger one
 

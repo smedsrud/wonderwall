@@ -194,6 +194,14 @@
       ]
     },
     {
+      "id": "days-without-incidents",
+      "name": "Days without incidents",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:incidents"
+      ]
+    },
+    {
       "id": "calendar",
       "name": "Kalender",
       "group": "Verktøy",

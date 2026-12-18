@@ -15,6 +15,7 @@
 #include "core/feed/rss.h"
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "core/ui/truetype.h"
 #include "core/log/changes.h"
@@ -2067,6 +2068,48 @@ ww::ui::FontMetrics testMeasure(int size)
     return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
 }
 
+void testIncidentsSign()
+{
+    using namespace ww::ui;
+    require(isIncidentsCommand({"wonderwall:incidents"}) && !isIncidentsCommand({"wonderwall:incidents", "3"}) &&
+                !isIncidentsCommand({"wonderwall:clock"}),
+            "incidents: its command");
+    const auto look = [](const Rect &area, int *yellow, std::string *words) {
+        DisplayList list;
+        renderIncidents(&list, area, testMeasure);
+        *yellow = 0;
+        words->clear();
+        for (const auto &c : list.commands()) {
+            if (c.kind == DrawCommand::Kind::Fill && c.color.r == 253 && c.color.g == 224)
+                ++*yellow;
+            if (c.kind == DrawCommand::Kind::Text && words->find(c.text) == std::string::npos)
+                *words += c.text + "|";
+            require(c.kind == DrawCommand::Kind::Text ||
+                        (c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
+                         c.rect.y + c.rect.height <= area.y + area.height),
+                    "incidents: everything inside its cell");
+        }
+    };
+    int yellow = 0;
+    std::string words;
+    look({0, 0, 1200, 500}, &yellow, &words);
+    require(yellow > 0 && words == "DAYS WITHOUT|INCIDENTS|", "incidents: a wide cell has the note and the words");
+    look({100, 50, 500, 900}, &yellow, &words);
+    require(yellow > 0 && words == "DAYS WITHOUT|INCIDENTS|", "incidents: a tall cell too");
+    DisplayList tiny;
+    renderIncidents(&tiny, {0, 0, 20, 20}, testMeasure);
+    require(!tiny.commands().empty(), "incidents: a tiny cell gets its background, without crashing");
+
+    Settings settings;
+    std::vector<std::string> out;
+    require(sourceKind({"wonderwall:incidents"}) == SourceKind::Incidents && !sourceHasAddress(SourceKind::Incidents) &&
+                sourceHasAddress(SourceKind::Web) && !sourceHasAddress(SourceKind::Clock),
+            "incidents: a source with nothing to set");
+    require(sourceCommand(settings, SourceKind::Incidents, "x", "", nullptr, "", &out) &&
+                out == std::vector<std::string>{"wonderwall:incidents"},
+            "incidents: the editor makes its command");
+}
+
 void testFeedParsing()
 {
     feed::Feed f;
@@ -2502,6 +2545,7 @@ int main()
     testImageScaleAndNoise();
     testLogFile();
     testClock();
+    testIncidentsSign();
     testFeedParsing();
     testTicker();
     std::printf("All %d WonderWall core checks passed.\n", checks);

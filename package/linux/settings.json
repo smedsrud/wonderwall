@@ -15,6 +15,7 @@
     {"id": "maps", "name": "Kart (GNOME Maps)",
      "command": ["env", "GDK_BACKEND=x11", "dbus-run-session", "--", "gnome-maps"]},
     {"id": "clock", "name": "Klokke", "command": ["wonderwall:clock"]},
+    {"id": "days-without-incidents", "name": "Days without incidents", "command": ["wonderwall:incidents"]},
     {"id": "news", "name": "Nyheter (NRK)", "command": ["wonderwall:rss", "https://www.nrk.no/toppsaker.rss"]},
     {"id": "cert-eu", "name": "CERT-EU security advisories",
      "command": ["wonderwall:rss", "https://cert.europa.eu/publications/security-advisories-rss"]}

@@ -38,6 +38,8 @@ add_library(wonderwall_core STATIC
     ui/clock.cpp
     ui/clock.h
     ui/display_list.h
+    ui/incidents.cpp
+    ui/incidents.h
     ui/ticker.cpp
     ui/truetype.cpp
     ui/truetype.h
