@@ -94,19 +94,6 @@
       ]
     },
     {
-      "id": "france24",
-      "name": "France 24",
-      "group": "TV",
-      "command": [
-        "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-france24",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--app=https://www.youtube.com/@France24_en/live",
-        "--wonderwall-video-fullscreen"
-      ]
-    },
-    {
       "id": "cgtn",
       "name": "CGTN",
       "group": "TV",
