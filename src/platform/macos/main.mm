@@ -83,6 +83,7 @@ std::string controlPath;
 int controlFd = -1;
 std::string controlBuffer;
 bool stoyOn = false;
+bool startScrambled = false; // --scrambled LOOK
 bool stoyBeforeAdmin = false; // the whole screen was scrambled when Admin View opened: back on when it closes
 ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "scramble on v1" changes it
 bool selfTest = false;
@@ -1523,6 +1524,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
         [self openAdmin:"the profile has no apps yet"];
     else
         log("running; Cmd+, opens Admin View, Cmd+Q quits");
+    if (startScrambled)
+        [self setStoy:YES];
 
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25
                                                   target:self
@@ -2170,9 +2173,24 @@ int main(int argc, char **argv)
     std::string sendLine; // --send "stoy on": for the WonderWall that runs with this profile
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h" || (arg == "help" && i == 1)) {
+            std::fputs(ww::cli::programHelp(
+                           "  --control FIFO         read commands from a named pipe; the state goes to FIFO.status\n"
+                           "  --keep-other-apps      do not hide the other apps while WonderWall is in front\n")
+                           .c_str(),
+                       stdout);
+            return 0;
+        }
         if (arg == "--version") {
             std::printf("WonderWall %s\n", ww::version().c_str());
             return 0;
+        }
+        if (arg == "--scrambled" && i + 1 < argc) {
+            startScrambled = true;
+            const int look = std::atoi(argv[++i]);
+            if (look >= 0 && look <= ww::image::kMaxStoyLook)
+                stoyStyle = static_cast<ww::image::StoyStyle>(look);
+            continue;
         }
         if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];

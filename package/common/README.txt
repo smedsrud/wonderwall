@@ -1,25 +1,102 @@
 WonderWall
 ==========
 
-This folder is complete: the program and everything it reads.
+Real application windows (browsers, programs) in a grid of cells on one
+screen, with a clock, news, a logo and a privacy scramble. Everything is in
+this folder; nothing is installed and nothing is downloaded.
+
+    wonderwall --help      everything below, in the terminal
+    wonderwall --version   which build this is (also in Admin View and the log)
+
+
+Files
+-----
 
   wonderwall / wonderwall.exe   the program
   start.sh / start.cmd          starts it with the files below
-  profile.json                  the layout and the app in every cell
-  settings.json                 the app catalog (what Admin View offers)
+  profile.json                  the layout and the app in every cell (Admin View saves it)
+  settings.json                 the app catalog: the apps Admin View offers, and the only
+                                ones that may run
+  settings-edge.json            Windows: the same apps in Edge, used by start.cmd when
+                                Chrome is not installed
+  install.sh, session.sh        Ubuntu, optional: see "A screen of its own" below
   logo.png                      shown in cells without an app
-  scramble-v1.png .. scramble-v3.png    scramble pictures (optional; "scramble on v1")
-  scramble-v4.txt               the text of the scramble crawl ("scramble on v4")
-  wonderwall.log                written while it runs
+  scramble-v1.png .. v3.png     scramble pictures
+  scramble-v4.txt               the text of the scramble crawl
+  wonderwall.log                written while it runs: send it along with a problem
 
-Copy the whole folder to the machine (for example /opt/wonderwall or
-C:\WonderWall) rather than running it from the stick: WonderWall saves the
-profile and its log next to itself.
+Copy the whole folder to the machine (for example ~/WonderWall or
+C:\WonderWall) rather than running it from the USB stick: WonderWall saves
+the profile and its log next to itself.
 
-Change it from a terminal, also over SSH:
-  wonderwall --profile profile.json config help
+
+Start
+-----
+
+  Windows:  start.cmd --embed
+  Ubuntu:   ./start.sh
+  Mac:      ./wonderwall --profile profile.json
+
+WonderWall is an ordinary program: one window that fills the screen, with
+the apps of its cells inside it. Alt+Tab (Super on Ubuntu) switches to other
+programs as usual; closing the window, or Quit WonderWall in Admin View,
+stops WonderWall and its apps. Only one WonderWall runs at a time: starting
+it again says so.
+
+  Windows: --embed puts the app windows inside the WonderWall window (no
+           frames, fullscreen video stays in its cell). Without it they are
+           placed over it as windows of their own. Windows may refuse an
+           unsigned program (Smart App Control) until it is allowed.
+  Ubuntu:  runs in the desktop (GNOME, Xfce, KDE) by itself, in an Xorg
+           session. Needs Ubuntu 22.04 or newer. The clock and the news use
+           the DejaVu font that comes with Ubuntu.
+
+
+Keys
+----
+
+  F10   Admin View: the layout, the app in each cell, Start / Stop, Save,
+        Quit WonderWall (press twice). Close or Esc leaves without saving.
+        While the screen is scrambled Admin View first asks: Enter opens it,
+        Esc keeps the screen scrambled. Closing Admin View always returns to
+        the mode it was opened in.
+  F9    scramble the whole screen; F9 again shows it. While scrambled the
+        keys 0 .. 4 pick the look: 0 TV static, 1 .. 3 the pictures, 4 the
+        text crawl. The apps get no keys while the screen is scrambled.
+
+Single cells can be scrambled all the time: Admin View, select the cell,
+"Scramble this cell" until it shows the look, Save.
+
+
+From a terminal (also over SSH)
+-------------------------------
+
   wonderwall --profile profile.json --send "scramble on v1"
+  wonderwall --profile profile.json --send "restart 2"
+  wonderwall --profile profile.json --send quit
+  wonderwall --profile profile.json config help     change layout, apps, logo
 
-Keys: F9 scrambles the whole screen; then 0 is TV static, 1 .. 3 the
-pictures and 4 the text crawl. Single cells: Admin View, "Scramble this
-cell" (off, static, v1 .. v4), then Save; or "config scramble 2 v4". F10 opens Admin View.
+A running WonderWall picks a command up within a second; a changed profile
+is applied at once (its apps restart).
+
+
+Built-in apps
+-------------
+
+  wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:rss URL ...    news from RSS or Atom feeds: a ticker in a low cell,
+                            one story at a time in a bigger one
+
+Two cells with the same browser need separate profile folders
+(--user-data-dir= for Chrome and Edge); settings.json already has them.
+
+
+A screen of its own (Ubuntu, optional)
+--------------------------------------
+
+For a screen that shows only WonderWall: sudo ./install.sh copies this folder
+to /opt/WonderWall (owned by root, so the app catalog cannot be changed from
+the screen) and adds the login session "WonderWall" (the cog on the login
+screen). That session has no desktop behind WonderWall; the layout and the
+log are then in ~/.config/wonderwall. sudo ./install.sh --remove takes both
+away again. Without sudo, use ./start.sh in the desktop.

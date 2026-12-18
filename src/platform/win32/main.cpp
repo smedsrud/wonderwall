@@ -2055,13 +2055,18 @@ int sendCommand(const wchar_t *command, const wchar_t *profile)
     return result ? 0 : 1;
 }
 
+std::string helpText()
+{
+    return ww::cli::programHelp(
+        "  --embed                the app windows become part of the WonderWall window: no\n"
+        "                         frames, fullscreen video stays in its cell (recommended)\n"
+        "  --log FILE             write the log to FILE (start.cmd: wonderwall.log)\n"
+        "  --status FILE          write the state of every cell to FILE, all the time\n");
+}
+
 void usage()
 {
-    std::fwprintf(stderr,
-                  L"usage: wonderwall --profile FILE.json [--settings FILE.json] [--status FILE] [--log FILE]\n"
-                  L"Settings default to settings.json next to the profile.\n"
-                  L"       wonderwall [--profile FILE.json] --send \"stop 2\"\n"
-                  L"       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n");
+    std::fputs(helpText().c_str(), stderr);
 }
 
 } // namespace
@@ -2075,6 +2080,11 @@ int wmain(int argc, wchar_t **argv)
     std::vector<std::string> configArgs;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
+        if (arg == L"--help" || arg == L"-h" || arg == L"/?" || (arg == L"help" && i == 1)) {
+            SetConsoleOutputCP(CP_UTF8);
+            std::fputs(helpText().c_str(), stdout);
+            return 0;
+        }
         if (arg == L"--version") {
             std::printf("WonderWall %s\n", ww::version().c_str());
             return 0;

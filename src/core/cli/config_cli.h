@@ -32,4 +32,9 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
 
 std::string usage();
 
+// `wonderwall --help`: everything a user can do from a terminal, the keys and
+// the files. `platformOptions` lists the start options of this platform
+// (lines of "  --option   what it does").
+std::string programHelp(const std::string &platformOptions, const std::string &environment = {});
+
 } // namespace ww::cli

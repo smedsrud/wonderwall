@@ -1,4 +1,23 @@
-# Windows: WonderWall as the shell
+# Windows
+
+## Embed mode (`--embed`, recommended)
+
+Tested on Windows 11. Each app window becomes a child window of a host window
+for its cell inside WonderWall's own window (`SetParent`, `WS_CHILD`).
+
+| What | How |
+|---|---|
+| No frame, border line, shadow or rounded corners | Windows draws none of them on a child window (Windows 11 refuses `DwmSetWindowAttribute` on another program's window) |
+| A caption or resize band the app draws itself (Chrome, Edge) | Measured with `WM_NCHITTEST` and left outside the host, which clips it |
+| Fullscreen video | Stays in its cell: a child is always clipped to its parent |
+| Keyboard | The host gives the focus to its app on a click (`WM_PARENTNOTIFY`, `WM_MOUSEACTIVATE`); the WonderWall window hands it back when activated again |
+| An ordinary program | WonderWall's window is in the taskbar and Alt+Tab; no z-order tricks; on exit the windows are handed back to the desktop |
+| Risk | Windows joins the input of WonderWall and an embedded app: an app that hangs can stall WonderWall's input |
+
+Without `--embed` the app windows stay top-level and are placed over WonderWall's
+window; the rest of this page describes that mode, which embed mode builds on.
+
+## Windows placed over WonderWall
 
 **Question:** Can WonderWall place real, interactive application windows in
 grid cells on Windows and start, stop and restart them reliably, using only
@@ -30,5 +49,8 @@ cmake --build build --config Release
 ./tests/e2e/win32_test.ps1 -Spike build/Release/wonderwall.exe -Probe build/Release/win32_probe.exe
 ```
 
-For production WonderWall would be registered with Shell Launcher (Windows
-Enterprise/IoT) instead of `explorer.exe`.
+## Other
+
+- **One WonderWall per session**: a named mutex (`Local\WonderWall.Running`); a second start brings the running one forward and exits with 3. A restart (Save, a changed profile) releases it first.
+- **Browsers**: `settings.json` names `chrome.exe`, found like Win+R does (PATH, then the App Paths registry, per user and per machine). `start.cmd` uses `settings-edge.json` when Chrome is not installed.
+- **Unsigned program**: Smart App Control / WDAC may block `wonderwall.exe` until it is signed or allowed.

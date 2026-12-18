@@ -14,7 +14,7 @@ artifacts of a run are this folder.
 | Folder | What | Goes to |
 |---|---|---|
 | `common/` | `logo.png` (empty cells), `scramble-v1.png`, `scramble-v2.png`, `scramble-v3.png` (scramble looks, optional), `scramble-v4.txt` (the text of the crawl), `README.txt` | every platform |
-| `linux/` | `profile.json`, `settings.json` (Chromium), `start.sh` | Ubuntu |
+| `linux/` | `profile.json`, `settings.json` (Chromium), `start.sh`, `install.sh` (sudo: program in `/opt/WonderWall` and a "WonderWall" login session), `session.sh` (that session: layout and log in `~/.config/wonderwall`) | Ubuntu |
 | `windows/` | `profile.json`, `settings.json` (Chrome), `settings-edge.json` (the same apps in Edge, used by `start.cmd` when Chrome is missing), `start.cmd` | Windows |
 | `macos/` | `profile.json`, `settings.json` (Chrome) | the development Mac |
 

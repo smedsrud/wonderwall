@@ -1,4 +1,31 @@
-# Ubuntu: WonderWall as the X11 window manager
+# Ubuntu (X11)
+
+## In a desktop: embed mode
+
+When a desktop window manager runs (GNOME, Xfce, KDE on Xorg), or with
+`--embed`, WonderWall opens one ordinary window (fullscreen, closable, in
+Alt+Tab) and is the window manager *inside* it. Tested in CI with openbox
+standing in for GNOME, with xterm, Chrome and Firefox.
+
+| What | How |
+|---|---|
+| Which windows | Only those whose `_NET_WM_PID` belongs to a cell's process tree; the user's own windows are never touched |
+| Taking a window | ICCCM withdrawal first (unmap, wait until the desktop's manager has put it back on the root), then `XReparentWindow` into WonderWall's window; inside it WonderWall has `SubstructureRedirect` and places it like on a screen of its own |
+| WonderWall dies | The windows are in the save set: the X server gives them back to the desktop |
+| Keys | F10 / F9 while WonderWall has the keyboard |
+| Wayland desktops | Through Xwayland, for apps that run as X11 apps (Chromium: `--ozone-platform=x11`) |
+
+Without a desktop WonderWall is the window manager of the whole screen, as
+described below. `install.sh` (sudo) adds a login session for that.
+
+## Text
+
+The clock and the news are drawn from a TrueType font on the system
+(DejaVu Sans Mono; `WONDERWALL_FONT=FILE` to choose) by WonderWall's own
+rasterizer in `core/ui/truetype` (no FreeType, no Xft), anti-aliased and
+blended into the wall. Admin View uses the X core fonts.
+
+## The whole screen: WonderWall as the window manager
 
 **Question:** Can WonderWall own the Ubuntu session as the window manager and
 place real, interactive application windows in grid cells, with no dependency
@@ -36,8 +63,11 @@ split or expanded by a shell. F9 toggles scramble of the whole screen in WonderW
 
 ## Admin View
 
-F10 opens Admin View (and turns scramble off); it also opens by itself when the
-profile could not be used. It is an override-redirect window above all cells,
+F10 opens Admin View; it also opens by itself when the profile could not be
+used. Opened while the whole screen is scrambled it first only asks (Enter
+opens it, Esc keeps the screen scrambled), and closing it returns to the mode
+it was opened in; Save restarts WonderWall with `--scrambled LOOK` then.
+"Quit WonderWall" (pressed twice) stops WonderWall and its apps. It is an override-redirect window above all cells,
 painted from the core's `ww::AdminView` display list with core X fonts
 (`xfonts-base`; the Unicode fixed font if present, else Latin-1). Save writes
 the profile atomically, stops every cell and restarts WonderWall with the new
