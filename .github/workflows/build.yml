@@ -119,7 +119,7 @@ jobs:
           # repository on the runner image must not break the build.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool
+          sudo apt-get install -y cmake ninja-build libx11-dev xvfb xterm x11-utils xdotool openbox
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_PLATFORM=x11 -DWONDERWALL_E2E=ON
       - name: Build
@@ -127,6 +127,15 @@ jobs:
       - name: Test (core + end to end in Xvfb)
         run: ctest --test-dir build --output-on-failure
       - name: Real browsers (Chrome, Firefox) in Xvfb
+        run: tests/e2e/x11_browsers.sh build/wonderwall
+      # Under a desktop window manager (openbox here, GNOME on a real
+      # machine) WonderWall is a window in the desktop and takes its cells'
+      # app windows into it (embed mode). openbox is only for the test.
+      - name: Embed mode in a desktop (openbox)
+        run: tests/e2e/x11_embed.sh build/wonderwall
+      - name: Real browsers in embed mode (openbox)
+        env:
+          WW_DESKTOP_WM: openbox
         run: tests/e2e/x11_browsers.sh build/wonderwall
 
   # The Ubuntu delivery is built on the oldest supported Ubuntu (22.04,
