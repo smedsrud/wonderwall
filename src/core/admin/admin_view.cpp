@@ -43,6 +43,14 @@ AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMe
     : working_(std::move(profile)), settings_(std::move(settings)), screen_(screen), metrics_(metrics)
 {
     savedJson_ = working_.toJson();
+    setScreen(screen);
+    if (!working_.layout.cells().empty())
+        selected_ = working_.layout.cells().front().id;
+}
+
+void AdminView::setScreen(Rect screen)
+{
+    screen_ = screen;
     const int panelWidth = std::clamp(screen.width / 4, 300, 440);
     const int barHeight = metrics_.lineHeight * 2 + kGap * 2;
     panel_ = {screen.x + screen.width - panelWidth, screen.y, panelWidth, screen.height - barHeight};
@@ -56,8 +64,6 @@ AdminView::AdminView(Profile profile, Settings settings, Rect screen, ui::FontMe
         w = availH * screen.width / std::max(1, screen.height);
     }
     preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
-    if (!working_.layout.cells().empty())
-        selected_ = working_.layout.cells().front().id;
 }
 
 bool AdminView::dirty() const

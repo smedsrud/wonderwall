@@ -81,6 +81,25 @@ kill -0 "$WM_PID" 2>/dev/null && pass "the desktop window manager keeps running"
 [[ "$(parent_name mine)" != "WonderWall" && "$(geometry mine)" == "$mine_before" ]] \
     && pass "the user's own window is left alone" || fail "the user's own window is left alone (in '$(parent_name mine)', at '$(geometry mine)')"
 
+echo "--- a smaller WonderWall window (a desktop that keeps a bar free)"
+cc -o "$WORK/send_fullscreen" "$(dirname "$0")/x11_send_fullscreen.c" -lX11
+stage=$(xdotool search --name '^WonderWall$' | head -1)
+"$WORK/send_fullscreen" "$stage" off
+sleep 0.5
+xdotool windowsize "$stage" 1000 600
+sleep 1
+[[ "$(geometry cell2 | cut -d' ' -f3-)" == "500 300" ]] && pass "the cells follow the size the desktop gives WonderWall" \
+    || fail "the cells follow the WonderWall window (cell 2: '$(geometry cell2)', window: '$(geometry WonderWall)')"
+xdotool search --name '^cell1$' windowfocus --sync 2>/dev/null || true
+xdotool key F10
+sleep 1
+read -r cx cy cw ch <<< "$(geometry 'WonderWall Admin View')"
+[[ "$cw $ch" == "1000 600" ]] && pass "Admin View fits the smaller window" || fail "Admin View fits the smaller window (got $cw x $ch)"
+xdotool key Escape
+sleep 0.5
+"$WORK/send_fullscreen" "$stage"
+sleep 1
+
 echo "--- an app that crashes comes back in its cell"
 pkill -f "xterm -T cell2" || true
 if wait_for "cell 2 again" bash -c "[[ \"\$(xwininfo -name cell2 -tree 2>/dev/null | awk -F'\"' '/Parent window id/ {print \$2}')\" == WonderWall ]]" && sleep 3 \
