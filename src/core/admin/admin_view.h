@@ -61,6 +61,8 @@ public:
     // scrambled" closes it again. The platform turns the scramble back on
     // when Admin View closes, either way.
     void requireConfirmation(std::string question);
+    // The window changed size: lay the view out again, keeping every edit.
+    void setScreen(Rect screen);
     bool awaitingConfirmation() const noexcept { return !gate_.empty(); }
     // A notice from the platform, shown in the message bar (e.g. a missing permission).
     void setMessage(std::string message) { message_ = std::move(message); }

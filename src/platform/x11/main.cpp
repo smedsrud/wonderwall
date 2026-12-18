@@ -2102,9 +2102,54 @@ void createStage()
                     reinterpret_cast<const unsigned char *>(&fullscreen), 1);
     XSetWMProtocols(dpy, stage, &aWmDeleteWindow, 1); // closing the window quits WonderWall
     XMapWindow(dpy, stage);
+    // Ask again once it is shown: some desktops (GNOME after a restart)
+    // only honour a request made to a mapped window.
+    XClientMessageEvent fs{};
+    fs.type = ClientMessage;
+    fs.window = stage;
+    fs.message_type = aNetWmState;
+    fs.format = 32;
+    fs.data.l[0] = 1; // add
+    fs.data.l[1] = static_cast<long>(aNetWmStateFullscreen);
+    fs.data.l[3] = 1; // from an application
+    XSendEvent(dpy, desktopRoot, False, SubstructureRedirectMask | SubstructureNotifyMask,
+               reinterpret_cast<XEvent *>(&fs));
     // Fullscreen requests from the apps and the desktop's list of windows.
     XSelectInput(dpy, desktopRoot, SubstructureNotifyMask | PropertyChangeMask);
     root = stage;
+}
+
+// Embed mode: everything is laid out for the size the desktop actually gives
+// the WonderWall window (it may keep a top bar or a dock free, or not make
+// it fullscreen at all), and laid out again when that changes.
+void followStageSize(int w, int h)
+{
+    if (w <= 0 || h <= 0 || (w == screenW && h == screenH))
+        return;
+    log("the WonderWall window is %dx%d: laying out the wall for it", w, h);
+    screenW = w;
+    screenH = h;
+    const auto depth = static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy)));
+    XResizeWindow(dpy, wall.window, static_cast<unsigned>(w), static_cast<unsigned>(h));
+    XFreePixmap(dpy, wall.buffer);
+    wall.buffer = XCreatePixmap(dpy, wall.window, static_cast<unsigned>(w), static_cast<unsigned>(h), depth);
+    wall.dirty = true;
+    XResizeWindow(dpy, admin.window, static_cast<unsigned>(w), static_cast<unsigned>(h));
+    XFreePixmap(dpy, admin.buffer);
+    admin.buffer = XCreatePixmap(dpy, admin.window, static_cast<unsigned>(w), static_cast<unsigned>(h), depth);
+    if (admin.view)
+        admin.view->setScreen({0, 0, w, h});
+    XResizeWindow(dpy, stoyMask, static_cast<unsigned>(w), static_cast<unsigned>(h));
+    if (stoyOn) { // the whole-screen look is made for its size
+        setStoy(false);
+        setStoy(true);
+    }
+    updateCellMasks();
+    for (auto &[window, client] : clients)
+        applyGeometry(client);
+    if (admin.open)
+        drawAdmin();
+    drawWall();
 }
 
 void handleEvent(XEvent &event)
@@ -2138,15 +2183,8 @@ void handleEvent(XEvent &event)
         break;
     }
     case ConfigureNotify:
-        if (embedMode && event.xconfigure.window == stage &&
-            (event.xconfigure.width != screenW || event.xconfigure.height != screenH)) {
-            static int lastW = 0, lastH = 0;
-            if (event.xconfigure.width != lastW || event.xconfigure.height != lastH)
-                log("the desktop gave the WonderWall window %dx%d (the wall is laid out for %dx%d)",
-                    event.xconfigure.width, event.xconfigure.height, screenW, screenH);
-            lastW = event.xconfigure.width;
-            lastH = event.xconfigure.height;
-        }
+        if (embedMode && event.xconfigure.window == stage)
+            followStageSize(event.xconfigure.width, event.xconfigure.height);
         // Something changed its stacking (e.g. an override-redirect popup
         // raising itself): the masks must stay on top, Admin View above the
         // cell masks.
