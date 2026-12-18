@@ -66,6 +66,8 @@ Keys
 
   F10   Admin View: the layout, the app in each cell, Start / Stop, Save,
         Quit WonderWall (press twice). Close or Esc leaves without saving.
+        The apps are listed by group (a tab each, from "group" in
+        settings.json); a long list scrolls with the mouse wheel.
         While the screen is scrambled Admin View first asks: Enter opens it,
         Esc keeps the screen scrambled. Closing Admin View always returns to
         the mode it was opened in.
@@ -98,6 +100,19 @@ Built-in apps
 
 Two cells with the same browser need separate profile folders
 (--user-data-dir= for Chrome and Edge); settings.json already has them.
+
+
+TV and sound (Mac)
+------------------
+
+On the Mac WonderWall shows web pages itself. A video's fullscreen button
+fills its cell, not the screen; Esc in that cell leaves it. The TV channels
+in settings.json carry --wonderwall-video-fullscreen: their video fills the
+cell by itself (cookie questions are rejected, the play button pressed).
+
+Every web cell starts muted, and only one can be heard. A cell that plays
+sound shows a speaker in its top left corner: click it to hear that cell
+(the others go quiet), click it again to mute it.
 
 
 A screen of its own (Ubuntu, optional)
