@@ -1,5 +1,7 @@
 # WonderWall
 
+[![Shamelessly Vibe Coded](https://img.shields.io/badge/shamelessly-vibe%20coded-ff69b4)](https://vibecoded.fyi/)
+
 WonderWall is a native, fullscreen multi-window workspace. It shows selected external applications (browsers, programs) in configurable screen cells, with a built-in clock, news, a logo and a privacy scramble, and an administration view for the layout.
 
 ## Project status
