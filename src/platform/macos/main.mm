@@ -101,7 +101,7 @@ struct WallCell {
     WKWebView *web = nil;            // set for a web cell (browser --app=URL)
     NSObject *webDelegate = nil;     // keeps the web view's delegate alive
     bool webExited = false;          // web cell stopped or its page process died
-    NSButton *soundButton = nil;     // web cell: the speaker in its bottom right corner
+    NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
     std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
@@ -675,7 +675,8 @@ const char *const kSoundInCell = R"JS((() => {
   if (window.top === window) window.__wwSetMuted = set;
 })();)JS";
 
-// The speaker in a web cell's bottom right corner. It shows while the page
+// The speaker in a web cell's top left corner (players keep their controls
+// at the bottom). It shows while the page
 // plays sound, or while the cell is the one heard: crossed out when muted.
 // A click lets the cell be heard (and mutes the others), or mutes it again.
 NSButton *makeSoundButton(WKWebView *web, id target)
@@ -689,9 +690,8 @@ NSButton *makeSoundButton(WKWebView *web, id target)
     button.contentTintColor = NSColor.whiteColor;
     button.imageScaling = NSImageScaleProportionallyDown;
     const NSRect bounds = web.bounds;
-    button.frame = NSMakeRect(bounds.size.width - size - margin,
-                              web.isFlipped ? bounds.size.height - size - margin : margin, size, size);
-    button.autoresizingMask = NSViewMinXMargin | (web.isFlipped ? NSViewMinYMargin : NSViewMaxYMargin);
+    button.frame = NSMakeRect(margin, web.isFlipped ? margin : bounds.size.height - size - margin, size, size);
+    button.autoresizingMask = NSViewMaxXMargin | (web.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
     button.hidden = YES;
     [web addSubview:button positioned:NSWindowAbove relativeTo:nil];
     return button;
@@ -2325,8 +2325,8 @@ static OSStatus onHotKey(EventHandlerCallRef, EventRef event, void *)
               "a web cell starts muted, its speaker hidden until the page plays sound");
         if (speaker) {
             const NSRect s = speaker.frame, b = cell->web.bounds;
-            const bool bottom = cell->web.isFlipped ? NSMaxY(s) > b.size.height - 60 : s.origin.y < 60;
-            check(NSMaxX(s) > b.size.width - 60 && bottom, "the speaker sits in the bottom right corner");
+            const bool top = cell->web.isFlipped ? s.origin.y < 60 : NSMaxY(s) > b.size.height - 60;
+            check(s.origin.x < 60 && top, "the speaker sits in the top left corner");
             [speaker performClick:nil];
             check(!audioFocus.muted(1) && !speaker.hidden, "a click on the speaker lets the cell be heard");
             [speaker performClick:nil];
