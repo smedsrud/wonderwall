@@ -3,11 +3,15 @@
 # The version shown in Admin View and the log. On GitHub Actions it names
 # the run, the branch (or PR) and the commit, so a download can be matched
 # to its build.
+set(WW_EDITION "")
+if(WONDERWALL_LITE)
+    set(WW_EDITION " lite")
+endif()
 if(DEFINED ENV{GITHUB_RUN_NUMBER})
     string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 WW_COMMIT)
-    set(WW_VERSION_TEXT "${PROJECT_VERSION} (build $ENV{GITHUB_RUN_NUMBER}, $ENV{GITHUB_REF_NAME}, ${WW_COMMIT})")
+    set(WW_VERSION_TEXT "${PROJECT_VERSION}${WW_EDITION} (build $ENV{GITHUB_RUN_NUMBER}, $ENV{GITHUB_REF_NAME}, ${WW_COMMIT})")
 else()
-    set(WW_VERSION_TEXT "${PROJECT_VERSION} (local build)")
+    set(WW_VERSION_TEXT "${PROJECT_VERSION}${WW_EDITION} (local build)")
 endif()
 configure_file(version.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/version.cpp @ONLY)
 
@@ -56,6 +60,9 @@ add_library(wonderwall_core STATIC
     supervisor/supervisor.cpp
     supervisor/supervisor.h
 )
+if(WONDERWALL_LITE)
+    target_compile_definitions(wonderwall_core PUBLIC WONDERWALL_LITE=1)
+endif()
 target_compile_features(wonderwall_core PUBLIC cxx_std_20)
 target_include_directories(wonderwall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 if(MSVC)

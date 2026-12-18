@@ -1,6 +1,7 @@
 #include "core/admin/admin_view.h"
 
 #include "core/admin/profile_edit.h"
+#include "core/image/image.h"
 #include "core/layout/fit.h"
 #include "core/version.h"
 
@@ -675,12 +676,14 @@ AdminView::Action AdminView::press(const Button &button)
         }
     } else if (button.id == "scramble") {
         // off -> static -> v1 .. v4 -> off; Save shows it on the wall.
-        static const char *const looks[] = {"", "static", "v1", "v2", "v3", "v4"};
+        std::vector<std::string> looks{""}; // off, then the looks this build has
+        for (int n = 0; n <= image::kMaxStoyLook; ++n)
+            looks.push_back(image::stoyStyleName(static_cast<image::StoyStyle>(n)));
         const LayoutCell *cell = working_.layout.findCell(sel);
         std::size_t next = 0;
-        for (std::size_t i = 0; cell && i < std::size(looks); ++i)
+        for (std::size_t i = 0; cell && i < looks.size(); ++i)
             if (cell->scramble == looks[i])
-                next = (i + 1) % std::size(looks);
+                next = (i + 1) % looks.size();
         working_.layout.setScramble(sel, looks[next], &error);
         layoutChanged(next == 0 ? "Cell " + std::to_string(sel) + " is not scrambled."
                                 : "Cell " + std::to_string(sel) + " is scrambled with " + looks[next] + " (Save to show it).");

@@ -21,7 +21,8 @@ Files
                                 Chrome is not installed
   install.sh, session.sh        Ubuntu, optional: see "A screen of its own" below
   logo.png                      shown in cells without an app
-  scramble-v1.png .. v3.png     scramble pictures
+  scramble-v1.png .. v3.png     scramble pictures (not in the lite build, where TV
+                                static is the only look)
   scramble-v4.txt               the text of the scramble crawl
   wonderwall.log                written while it runs: send it along with a problem.
                                 It says which apps started and stopped (and why),

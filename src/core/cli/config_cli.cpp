@@ -166,7 +166,7 @@ std::string usage()
            "  delete CELL                   delete CELL and its app; a neighbour takes its place\n"
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
            "  borders on|off                lines between the cells\n"
-           "  scramble CELL LOOK|off        cover CELL, always: LOOK static, v1, v2, v3 or v4\n"
+           "  scramble CELL LOOK|off        cover CELL, always: LOOK " + image::stoyLookList() + "\n"
            "  check                         check the profile as Save would\n"
            "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
            "                                next to the profile), or no picture\n"
@@ -187,8 +187,11 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
            "  --settings FILE.json   the app catalog Admin View offers (default: settings.json\n"
            "                         next to the profile)\n" +
            platformOptions +
-           "  --scrambled LOOK       start with the whole screen scrambled (0 static, 1 .. 3 the\n"
-           "                         pictures, 4 the text crawl; used when Save restarts WonderWall)\n"
+           (image::kMaxStoyLook > 0
+                ? "  --scrambled LOOK       start with the whole screen scrambled (0 static, 1 .. 3 the\n"
+                  "                         pictures, 4 the text crawl; used when Save restarts WonderWall)\n"
+                : "  --scrambled 0          start with the whole screen scrambled (TV static; used when\n"
+                  "                         Save restarts WonderWall)\n") +
            "  --version              which build this is (also in Admin View and the log)\n"
            "  --help                 this text\n" +
            (environment.empty() ? std::string() : "Environment:\n" + environment) +
@@ -196,7 +199,7 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
            "Control a running WonderWall (from any terminal, also over SSH):\n"
            "  wonderwall --profile FILE.json --send \"COMMAND\"\n"
            "    start N | stop N | restart N          the app in cell N\n"
-           "    scramble on|off|toggle [LOOK]         the whole screen (LOOK: static, v1 .. v4)\n"
+           "    scramble on|off|toggle [LOOK]         the whole screen (LOOK: " + image::stoyLookList() + ")\n"
            "    quit                                  stop WonderWall and every app in its cells\n"
            "  wonderwall --profile FILE.json config COMMAND\n"
            "    change the layout, the apps, scrambled cells and the logo, like Admin View\n"
@@ -205,13 +208,16 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
            "Keys:\n"
            "  F10      Admin View: layout, apps, Start / Stop, Save, Quit WonderWall.\n"
            "           While the screen is scrambled it first asks: Enter opens it, Esc keeps\n"
-           "           the screen scrambled. Closing Admin View returns to the mode it came from.\n"
-           "  F9       scramble the whole screen, F9 again to show it; while scrambled 0 .. 4\n"
-           "           pick the look (0 TV static, 1 .. 3 scramble-v1..3.png, 4 the text crawl)\n"
+           "           the screen scrambled. Closing Admin View returns to the mode it came from.\n" +
+           (image::kMaxStoyLook > 0
+                ? "  F9       scramble the whole screen, F9 again to show it; while scrambled 0 .. 4\n"
+                  "           pick the look (0 TV static, 1 .. 3 scramble-v1..3.png, 4 the text crawl)\n"
+                : "  F9       scramble the whole screen with TV static, F9 again to show it\n"
+                  "           (the lite build has no other looks)\n") +
            "\n"
            "Files next to the profile:\n"
-           "  logo.png                    shown in cells without an app\n"
-           "  scramble-v1.png .. v3.png   scramble pictures; scramble-v4.txt the crawl text\n"
+           "  logo.png                    shown in cells without an app\n" +
+           (image::kMaxStoyLook > 0 ? "  scramble-v1.png .. v3.png   scramble pictures; scramble-v4.txt the crawl text\n" : "") +
            "  PROFILE.last-good           the last profile that worked (used if the profile breaks)\n"
            "\n"
            "Only one WonderWall runs at a time: a second start says so and exits with 3.\n"
@@ -365,7 +371,7 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
                ": new " + (added.size() == 1 ? "cell " : "cells ") + list + ".";
     } else if (verb == "scramble") {
         if (args.size() != 3)
-            return usageError("usage: scramble CELL static|v1|v2|v3|v4|off");
+            return usageError("usage: scramble CELL " + image::stoyLookList() + " or off");
         const std::string look = args[2] == "on" ? "static" : args[2]; // on: TV static
         if (!profile.layout.setScramble(cell, look, &error))
             return withWarning(failed(error));

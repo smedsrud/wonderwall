@@ -1,5 +1,7 @@
 #include "core/supervisor/supervisor.h"
 
+#include "core/image/image.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -61,9 +63,11 @@ Command parseCommand(const std::string &line)
         return command;
     }
     if (verb == "scramble" || verb == "stoy") { // "stoy" is the old name
-        // scramble on [LOOK]: the whole screen; LOOK static or v1 .. v4. (Single
-        // cells are scrambled in the profile: config scramble CELL LOOK.)
-        const std::string usage = "usage: scramble on|off|toggle [static|v1 .. v4]";
+        // scramble on [LOOK]: the whole screen; LOOK static or v1 .. v4 (lite:
+        // static). (Single cells are scrambled in the profile: config scramble
+        // CELL LOOK.)
+        const std::string usage = image::kMaxStoyLook > 0 ? "usage: scramble on|off|toggle [static|v1 .. v4]"
+                                                           : "usage: scramble on|off|toggle [static]";
         if (words.size() < 2 || words.size() > 3)
             return error(usage);
         if (words[1] == "on") command.toggle = Command::Toggle::On;
@@ -72,7 +76,8 @@ Command parseCommand(const std::string &line)
         else return error(usage);
         if (words.size() == 3) {
             const std::string &w = words[2];
-            const bool look = w == "static" || (w.size() == 2 && w[0] == 'v' && w[1] >= '1' && w[1] <= '4'); // v1 .. v4, as image::kMaxStoyLook
+            image::StoyStyle style{};
+            const bool look = image::parseStoyStyle(w, &style); // static, v1 .. v4 (lite: static)
             if (words[1] == "off" || !look)
                 return error(usage);
             command.style = w;
