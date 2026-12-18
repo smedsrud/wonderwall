@@ -30,6 +30,8 @@ add_library(wonderwall_core STATIC
     ui/clock.h
     ui/display_list.h
     ui/ticker.cpp
+    ui/truetype.cpp
+    ui/truetype.h
     ui/ticker.h
     json/json.cpp
     json/json.h

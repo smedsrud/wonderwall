@@ -14,6 +14,7 @@
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
 #include "core/ui/ticker.h"
+#include "core/ui/truetype.h"
 
 #include <chrono>
 #include <clocale>
@@ -1539,6 +1540,43 @@ void testTicker()
     }
 }
 
+// The TrueType reader: broken input is refused without a crash; a real font
+// (when the system has one) gives smooth glyphs, also composite ones (å).
+void testTrueType()
+{
+    ui::TrueTypeFont none;
+    require(!none.load({}), "an empty file is not a font");
+    require(!none.load(std::vector<std::uint8_t>(64, 0xFF)), "garbage is not a font");
+    require(none.render(U'A', 32).alpha.empty(), "no font gives no glyph");
+    for (const char *path : {"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                             "C:/Windows/Fonts/consola.ttf", "/System/Library/Fonts/Monaco.ttf"}) {
+        ui::TrueTypeFont font;
+        if (!font.loadFile(path))
+            continue;
+        const auto a = font.render(U'A', 32);
+        require(a.width > 8 && a.height > 12 && a.advance > 8, "a real font renders A");
+        int full = 0, partial = 0;
+        for (auto v : a.alpha) {
+            full += v == 255;
+            partial += v > 0 && v < 255;
+        }
+        require(full > 20 && partial > 10, "A is solid with smooth edges");
+        require(!font.render(U'\u00e5', 32).alpha.empty(), "a composite glyph (a-ring) renders");
+        require(font.advance(U'i', 32) == font.advance(U'W', 32), "a monospaced font measures evenly");
+        require(font.ascent(32) > 16 && font.ascent(32) < 32, "the ascent is part of the line");
+        // Every cut-off length of the file is refused or renders without crashing.
+        std::ifstream in(path, std::ios::binary);
+        std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        for (std::size_t cut : {std::size_t(12), std::size_t(300), bytes.size() / 3, bytes.size() / 2, bytes.size() - 7}) {
+            ui::TrueTypeFont cutFont;
+            if (cutFont.load(std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(cut))))
+                (void)cutFont.render(U'\u00e5', 24);
+        }
+        require(true, "a cut-off font file never crashes");
+        break;
+    }
+}
+
 void testDeleteCellAndBorders()
 {
     using namespace ww;
@@ -1634,6 +1672,7 @@ void testDeleteCellAndBorders()
 int main()
 {
     testDeleteCellAndBorders();
+    testTrueType();
     testBasicEditing();
     testConstructorsAreValid();
     testJsonRejectsOverflowAndFractions();

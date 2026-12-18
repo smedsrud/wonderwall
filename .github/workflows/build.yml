@@ -83,6 +83,8 @@ jobs:
           mkdir -p corpus
           ./build-fuzz/fuzz_profile corpus -max_total_time=60 -max_len=4096
           ./build-fuzz/fuzz_admin -max_total_time=60 -max_len=2048
+          mkdir -p font-corpus && cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf font-corpus/ 2>/dev/null || true
+          ./build-fuzz/fuzz_truetype font-corpus -max_total_time=60 -max_len=400000 -rss_limit_mb=4096
 
   # Optional Qt development shell, built so it does not rot.
   qt-shell:

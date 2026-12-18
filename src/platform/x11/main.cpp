@@ -13,6 +13,7 @@
 // No Qt, no toolkit, no extra libraries.
 
 #include "core/version.h"
+#include "core/ui/truetype.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -1371,10 +1372,125 @@ SizedFont fontFor(int size)
     return best;
 }
 
+// Big text (clock, news) is drawn smoothly from a TrueType font already on
+// the system, with WonderWall's own rasterizer: X11's core fonts are bitmaps
+// that turn jagged when large. Without such a font the core fonts are used.
+ww::ui::TrueTypeFont textFont;
+std::map<std::pair<char32_t, int>, ww::ui::GlyphBitmap> glyphCache;
+
+void loadTextFont()
+{
+    std::vector<std::string> candidates;
+    if (const char *own = std::getenv("WONDERWALL_FONT"); own && *own)
+        candidates.emplace_back(own);
+    for (const char *path : {"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                             "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+                             "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                             "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+                             "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+                             "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
+                             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                             "/usr/share/fonts/dejavu/DejaVuSansMono.ttf"})
+        candidates.emplace_back(path);
+    for (const auto &path : candidates) {
+        if (textFont.loadFile(path)) {
+            log("text font: %s", path.c_str());
+            return;
+        }
+    }
+    log("no TrueType font found: big text uses the X core fonts");
+}
+
+const ww::ui::GlyphBitmap &glyphFor(char32_t cp, int lineHeight)
+{
+    if (glyphCache.size() > 4000)
+        glyphCache.clear();
+    const auto key = std::make_pair(cp, lineHeight);
+    auto it = glyphCache.find(key);
+    if (it == glyphCache.end())
+        it = glyphCache.emplace(key, textFont.render(cp, lineHeight)).first;
+    return it->second;
+}
+
+unsigned long channelOf(unsigned long pixel, unsigned long mask)
+{
+    if (!mask)
+        return 0;
+    int shift = 0;
+    while (!((mask >> shift) & 1))
+        ++shift;
+    const unsigned long max = mask >> shift;
+    return ((pixel & mask) >> shift) * 255 / max;
+}
+
+unsigned long toChannel(unsigned long value, unsigned long mask)
+{
+    if (!mask)
+        return 0;
+    int shift = 0;
+    while (!((mask >> shift) & 1))
+        ++shift;
+    const unsigned long max = mask >> shift;
+    return ((value * max + 127) / 255) << shift;
+}
+
+// Draws text with the TrueType font: the area under the text is read back,
+// the glyphs blended in, and the area put back (the GC's clip still holds).
+void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, const std::vector<char32_t> &text,
+                    int lineHeight, const XRectangle *clip)
+{
+    const int cw = textFont.advance(U'0', lineHeight);
+    int bx = x, by = y, bw = cw * static_cast<int>(text.size()) + lineHeight / 2, bh = lineHeight + lineHeight / 4;
+    int cx = 0, cy = 0, cw2 = screenW, ch2 = screenH; // the drawable is never larger than the screen
+    if (clip) {
+        cx = clip->x;
+        cy = clip->y;
+        cw2 = clip->width;
+        ch2 = clip->height;
+    }
+    const int x0 = std::max({bx, cx, 0}), y0 = std::max({by, cy, 0});
+    const int x1 = std::min({bx + bw, cx + cw2, screenW}), y1 = std::min({by + bh, cy + ch2, screenH});
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    XImage *img = XGetImage(dpy, target, x0, y0, static_cast<unsigned>(x1 - x0), static_cast<unsigned>(y1 - y0),
+                            AllPlanes, ZPixmap);
+    if (!img)
+        return;
+    const Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy)); // an image of a pixmap has no masks of its own
+    const int baseline = y + textFont.ascent(lineHeight);
+    int pen = x;
+    for (char32_t cp : text) {
+        const auto &g = glyphFor(cp, lineHeight);
+        for (int gy = 0; gy < g.height; ++gy) {
+            const int py = baseline - g.top + gy - y0;
+            if (py < 0 || py >= img->height)
+                continue;
+            for (int gx = 0; gx < g.width; ++gx) {
+                const int px = pen + g.left + gx - x0;
+                const unsigned a = g.alpha[static_cast<std::size_t>(gy) * g.width + gx];
+                if (!a || px < 0 || px >= img->width)
+                    continue;
+                const unsigned long under = XGetPixel(img, px, py);
+                const auto mix = [&](unsigned long mask, unsigned fg) {
+                    const unsigned long bg = channelOf(under, mask);
+                    return toChannel((bg * (255 - a) + fg * a + 127) / 255, mask);
+                };
+                XPutPixel(img, px, py, mix(visual->red_mask, color.r) | mix(visual->green_mask, color.g) |
+                                           mix(visual->blue_mask, color.b));
+            }
+        }
+        pen += cw;
+    }
+    XPutImage(dpy, target, gc, img, 0, 0, x0, y0, static_cast<unsigned>(x1 - x0), static_cast<unsigned>(y1 - y0));
+    XDestroyImage(img);
+}
+
 ww::ui::FontMetrics x11Measure(int size)
 {
     if (size <= 0)
         return admin.metrics;
+    if (textFont.valid())
+        return {textFont.advance(U'0', size), size};
     const SizedFont f = fontFor(size);
     if (!f.font)
         return admin.metrics;
@@ -1384,6 +1500,8 @@ ww::ui::FontMetrics x11Measure(int size)
 // Paints a core DisplayList into a drawable with core X calls.
 void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
 {
+    XRectangle clipRect{};
+    bool clipped = false;
     for (const auto &cmd : list.commands()) {
         XSetForeground(dpy, gc, pixelFor(cmd.color));
         const auto &r = cmd.rect;
@@ -1400,6 +1518,10 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
             break;
         case ww::ui::DrawCommand::Kind::Text: {
             const auto codePoints = decodeUtf8(cmd.text);
+            if (cmd.size > 0 && textFont.valid() && DefaultVisual(dpy, DefaultScreen(dpy))->c_class == TrueColor) {
+                drawSmoothText(target, gc, r.x, r.y, cmd.color, codePoints, cmd.size, clipped ? &clipRect : nullptr);
+                break;
+            }
             const SizedFont f = fontFor(cmd.size);
             const int ascent = f.font ? f.font->ascent : admin.ascent;
             if (f.font)
@@ -1426,8 +1548,11 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
                 XRectangle clip{static_cast<short>(r.x), static_cast<short>(r.y), static_cast<unsigned short>(r.width),
                                 static_cast<unsigned short>(r.height)};
                 XSetClipRectangles(dpy, gc, 0, 0, &clip, 1, Unsorted);
+                clipRect = clip;
+                clipped = true;
             } else {
                 XSetClipMask(dpy, gc, None);
+                clipped = false;
             }
             break;
         }
@@ -2313,6 +2438,7 @@ int main(int argc, char **argv)
     }
 
     initAdmin();
+    loadTextFont();
     initWall(profilePath);
     initStoy();
     grabKey(XK_F10);
