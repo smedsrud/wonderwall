@@ -91,6 +91,10 @@ Wait-For 'bad exit' { $badProc.HasExited } | Out-Null
 if (-not (Test-Path "$bad.last-good")) { Pass 'a broken profile is never stored as last-good' } else { Fail 'a broken profile is never stored as last-good' }
 
 $log = Join-Path $work 'spike.log'
+$help = (& $Spike --help) -join "`n"
+if ($LASTEXITCODE -eq 0 -and $help -match '--embed' -and $help -match 'F10' -and $help -match '--send') { Pass '--help explains options, keys and commands' } else { Fail '--help explains options, keys and commands' }
+if ((& $Spike --version) -match '^WonderWall ') { Pass '--version names the build' } else { Fail '--version names the build' }
+
 $proc = Start-Process -FilePath $Spike -PassThru -NoNewWindow -RedirectStandardError $log -ArgumentList @(
     '--profile', "`"$profilePath`"", '--status', "`"$status`"")
 

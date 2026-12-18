@@ -2252,12 +2252,20 @@ void handleEvent(XEvent &event)
     }
 }
 
+std::string helpText()
+{
+    return ww::cli::programHelp(
+        "  --embed                be a window in the desktop (automatic when a desktop such as\n"
+        "                         GNOME runs; without one WonderWall is the whole screen)\n"
+        "  --log FILE             write the log to FILE (start.sh: wonderwall.log)\n"
+        "  --control FIFO         read commands from a named pipe; the state goes to FIFO.status\n",
+        "  WONDERWALL_FONT=FILE   the TrueType font for the clock and the news (default: DejaVu\n"
+        "                         Sans Mono, or another monospaced font found on the system)\n");
+}
+
 void usage()
 {
-    std::fprintf(stderr, "usage: wonderwall --profile FILE.json [--settings FILE.json] [--control FIFO] [--log FILE]\n"
-                         "       wonderwall --profile FILE.json --send \"scramble on\"   (start N, stop N, restart N, scramble on|off|toggle [static|v1 .. v4], quit)\n"
-                         "       wonderwall --profile FILE.json config COMMAND   (wonderwall config help)\n"
-                         "Settings default to settings.json next to the profile.\n");
+    std::fputs(helpText().c_str(), stderr);
 }
 
 std::string defaultSettingsPath(const std::string &profilePath)
@@ -2336,6 +2344,9 @@ int main(int argc, char **argv)
             forceEmbed = true;
         } else if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];
+        } else if (arg == "--help" || arg == "-h" || (arg == "help" && i == 1)) {
+            std::fputs(helpText().c_str(), stdout);
+            return 0;
         } else if (arg == "--version") {
             std::printf("WonderWall %s\n", ww::version().c_str());
             return 0;

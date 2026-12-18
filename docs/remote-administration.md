@@ -1,5 +1,7 @@
 # Remote administration (SSH)
 
+`wonderwall --help` lists every option, command and key; `wonderwall --version` names the build.
+
 Everything Admin View can do can also be done from a terminal on the wall
 computer, for example over SSH. There are two parts:
 

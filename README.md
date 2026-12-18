@@ -1,10 +1,12 @@
 # WonderWall
 
-WonderWall is a native, fullscreen multi-window workspace for a dedicated display. It arranges selected external applications in configurable screen cells and provides an administration view for layouts and profiles.
+WonderWall is a native, fullscreen multi-window workspace. It shows selected external applications (browsers, programs) in configurable screen cells, with a built-in clock, news, a logo and a privacy scramble, and an administration view for the layout.
 
 ## Project status
 
-**Early development / proof of concept.** Window placement, process supervision, scramble and F10 are working on Ubuntu (X11, tested in Xvfb) and Windows (tested on the CI desktop). They are not yet tested on target hardware or with browsers.
+**Before alpha.** Tested on Windows 11 (embed mode: no frames, fullscreen video in its cell), on Ubuntu in CI (Xvfb, with and without a desktop window manager) and on the development Mac. Every build is tested end to end in CI on Windows and Ubuntu with real browsers. Open before alpha: code signing on Windows, testing on the target machines.
+
+What the user sees and can do is in the delivered [README.txt](package/common/README.txt) and in `wonderwall --help`.
 
 ## Product goals
 
@@ -18,11 +20,12 @@ WonderWall is a native, fullscreen multi-window workspace for a dedicated displa
 
 ## Technology direction
 
-WonderWall owns the session instead of asking another desktop for permission:
+WonderWall is an ordinary program the user starts and stops: one window filling the screen, with the app windows of its cells inside it. It does not take over the operating system.
 
-- **Ubuntu:** WonderWall is the X11 window manager ([docs](docs/platform-x11.md)). Runtime: libc, libX11, Xorg.
-- **Windows:** WonderWall is the shell; each cell runs in a Job Object ([docs](docs/platform-windows.md)). Runtime: Windows only.
-- **macOS:** development platform: Admin View in a window, apps placed through the Accessibility API ([docs](docs/platform-macos.md)). A product target later.
+- **Windows** ([docs](docs/platform-windows.md)): with `--embed` each app window becomes a child window of its cell inside WonderWall's window, so Windows draws no frame, border, shadow or rounded corners and fullscreen video stays in its cell. Each cell runs in a Job Object. Runtime: Windows only.
+- **Ubuntu** ([docs](docs/platform-x11.md)): in a desktop (GNOME, Xfce, KDE on Xorg) WonderWall is one window and the window manager *inside* it (embed mode); without a desktop it is the X11 window manager of the whole screen, optionally as its own login session (`install.sh`). Runtime: libc, libX11, Xorg. Big text uses a TrueType font already on the system, drawn by WonderWall's own rasterizer.
+- **macOS** ([docs](docs/platform-macos.md)): development platform: Admin View in a window, apps placed over it through the Accessibility API (macOS lets no program hold another program's windows). A product target later.
+- **One WonderWall at a time** per user session; a second start exits with 3. `--version` (also in Admin View and the log) names the CI run, branch and commit.
 - **Core** (`src/core`): layout, profiles, strict JSON, command lines and the cell supervisor (start/stop/restart, back-off, crash-loop guard, control protocol). C++20 standard library only.
 
 No Qt, no toolkit and no third-party libraries in the product. CMake is a build tool only.
@@ -30,9 +33,7 @@ The original Qt shell is kept as an optional development POC (`-DWONDERWALL_QT_S
 
 ## Important platform constraint
 
-Placing a real, interactive window owned by another process inside a WonderWall cell is not a portable Qt feature. Windows, macOS, and Linux Wayland have different restrictions. In particular, standard Wayland does not provide a general mechanism for arbitrary applications to be reparented into another application's window.
-
-The project will validate each platform approach before claiming that external windows can be embedded. Screenshot mirroring is not an acceptable substitute for the intended interaction model.
+Holding another program's window inside WonderWall's window works on Windows (`SetParent`) and X11 (`XReparentWindow`, also under Xwayland for X11 apps). macOS and native Wayland apps do not allow it: on macOS windows are placed over WonderWall instead; on Ubuntu with Wayland, apps must run as X11 apps (Chromium: `--ozone-platform=x11`). Screenshot mirroring is not an acceptable substitute for the intended interaction model.
 
 ## Configuration
 
@@ -90,4 +91,4 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 ## Current milestone
 
-Establish a buildable native shell and document the platform integration risks. The layout editor and genuine external-window integration will be implemented and validated as separate milestones.
+Alpha: embed mode as the default on Windows, code signing, offline delivery on a USB stick, and testing on the target machines.

@@ -56,10 +56,10 @@ Admin View saves over the profile.
 | Choose an app | Click it in the *Application* list (from `settings.json`) |
 | Start / stop a cell | *Start* / *Stop* |
 | Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
-| Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** quits and stops all apps |
+| Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** or *Quit WonderWall* (pressed twice) quits and stops all apps |
 | Scramble the whole screen | **F9** or **Ctrl+Option+Cmd+9**, whatever the cells are set to; then 0 .. 4 pick the look (0 static, 1 .. 3 the pictures, 4 the text crawl); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on v2"` |
 | Scramble single cells | Admin View: select the cell, **Scramble this cell** until it shows the look (off, static, v1 .. v4), **Save**; from a terminal `wonderwall --profile P config scramble 2 v4`. Covered all the time, above the app and below Admin View |
-| **Get out of scramble / back to Admin View** | **F10** or **Ctrl+Option+Cmd+0**, anywhere, also during scramble |
+| **Admin View during scramble** | **F10** or **Ctrl+Option+Cmd+0**, anywhere. While scrambled Admin View first asks: Enter opens it, Esc keeps the screen scrambled; closing Admin View returns to the mode it was opened in. F9 unscrambles |
 
 F9/F10 are global hotkeys; on a MacBook they need the fn key unless *Use F1,
 F2, etc. keys as standard function keys* is on, which is why Ctrl+Option+Cmd+9

@@ -175,6 +175,49 @@ std::string usage()
            "WonderWall notices the new profile and restarts its apps with it.\n";
 }
 
+std::string programHelp(const std::string &platformOptions, const std::string &environment)
+{
+    return "WonderWall: real application windows in a grid of cells on one screen.\n"
+           "\n"
+           "Start (start.sh / start.cmd do this with the files next to them):\n"
+           "  wonderwall --profile FILE.json [options]\n"
+           "\n"
+           "Options:\n"
+           "  --profile FILE.json    the layout and the app in every cell (saved by Admin View)\n"
+           "  --settings FILE.json   the app catalog Admin View offers (default: settings.json\n"
+           "                         next to the profile)\n" +
+           platformOptions +
+           "  --scrambled LOOK       start with the whole screen scrambled (0 static, 1 .. 3 the\n"
+           "                         pictures, 4 the text crawl; used when Save restarts WonderWall)\n"
+           "  --version              which build this is (also in Admin View and the log)\n"
+           "  --help                 this text\n" +
+           (environment.empty() ? std::string() : "Environment:\n" + environment) +
+           "\n"
+           "Control a running WonderWall (from any terminal, also over SSH):\n"
+           "  wonderwall --profile FILE.json --send \"COMMAND\"\n"
+           "    start N | stop N | restart N          the app in cell N\n"
+           "    scramble on|off|toggle [LOOK]         the whole screen (LOOK: static, v1 .. v4)\n"
+           "    quit                                  stop WonderWall and every app in its cells\n"
+           "  wonderwall --profile FILE.json config COMMAND\n"
+           "    change the layout, the apps, scrambled cells and the logo, like Admin View\n"
+           "    (wonderwall --profile FILE.json config help)\n"
+           "\n"
+           "Keys:\n"
+           "  F10      Admin View: layout, apps, Start / Stop, Save, Quit WonderWall.\n"
+           "           While the screen is scrambled it first asks: Enter opens it, Esc keeps\n"
+           "           the screen scrambled. Closing Admin View returns to the mode it came from.\n"
+           "  F9       scramble the whole screen, F9 again to show it; while scrambled 0 .. 4\n"
+           "           pick the look (0 TV static, 1 .. 3 scramble-v1..3.png, 4 the text crawl)\n"
+           "\n"
+           "Files next to the profile:\n"
+           "  logo.png                    shown in cells without an app\n"
+           "  scramble-v1.png .. v3.png   scramble pictures; scramble-v4.txt the crawl text\n"
+           "  PROFILE.last-good           the last profile that worked (used if the profile breaks)\n"
+           "\n"
+           "Only one WonderWall runs at a time: a second start says so and exits with 3.\n"
+           "Exit codes: 0 done, 1 failed, 2 wrong use, 3 already running.\n";
+}
+
 Result config(const std::vector<std::string> &args, FileSystem &fs, const std::string &profilePath,
               const std::string &settingsPath)
 {

@@ -35,6 +35,11 @@ geometry() {
 parent_name() { xwininfo -name "$1" -tree 2>/dev/null | awk -F'"' '/Parent window id/ {print $2}'; }
 viewable() { xwininfo -name "$1" 2>/dev/null | grep -q "Map State: IsViewable"; }
 
+echo "--- help"
+help=$("$WW" --help) && [[ "$help" == *"--embed"* && "$help" == *"F10"* && "$help" == *"--send"* ]] \
+    && pass "--help explains options, keys and commands" || fail "--help explains options, keys and commands"
+"$WW" --version | grep -q "^WonderWall " && pass "--version names the build" || fail "--version names the build"
+
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 XVFB_PID=$!
 wait_for "Xvfb" xwininfo -root
