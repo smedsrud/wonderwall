@@ -19,7 +19,7 @@ FAILURES=0
 cleanup() {
     [[ -p "$CONTROL" ]] && echo quit > "$CONTROL" 2>/dev/null || true
     sleep 1
-    kill "${WW_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
+    kill "${WW_PID:-}" "${DESKTOP_WM_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
     pkill -f "$WORK" 2>/dev/null || true
     wait 2>/dev/null || true
     rm -rf "$WORK"
@@ -82,6 +82,14 @@ echo "chrome: ${CHROME:-none}; firefox: ${FIREFOX:-none}"
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 XVFB_PID=$!
 wait_for "Xvfb" 10 xwininfo -root
+# WW_DESKTOP_WM=openbox: a desktop window manager runs first, so WonderWall
+# runs as a window in the desktop (embed mode), as under GNOME.
+if [[ -n "${WW_DESKTOP_WM:-}" ]]; then
+    "$WW_DESKTOP_WM" >/dev/null 2>&1 &
+    DESKTOP_WM_PID=$!
+    sleep 1
+    echo "desktop window manager: $WW_DESKTOP_WM"
+fi
 
 page() { echo "data:text/html,<title>$1</title><h1>$1</h1>"; }
 # Firefox refuses top-level data: URLs from the command line; use a file.

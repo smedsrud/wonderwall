@@ -53,6 +53,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -93,7 +94,19 @@ struct Client {
 };
 
 Display *dpy = nullptr;
+// The window WonderWall's own windows and the app windows live in: the
+// screen's root as the window manager, or the "stage" in embed mode.
 Window root = None;
+// Embed mode (another window manager runs, or --embed): WonderWall is one
+// ordinary window (the stage) in the desktop, and the app windows of its
+// cells are taken out of the desktop into it. Inside the stage WonderWall
+// is the window manager, just as on a screen of its own.
+bool embedMode = false;
+bool forceEmbed = false;
+Window desktopRoot = None;  // the real root window
+Window stage = None;
+std::set<Window> adopted;   // app windows taken in from the desktop
+std::map<Window, std::chrono::steady_clock::time_point> withdrawing; // asked the desktop to let go
 int screenW = 0, screenH = 0;
 Window stoyMask = None;
 bool stoyOn = false;
@@ -147,6 +160,7 @@ bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 ti
 struct Tracked { int cell; unsigned long long start; };
 std::map<pid_t, Tracked> tracked;
 
+Atom aNetClientList, aWmProtocols, aWmDeleteWindow;
 Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen, aNetSupported, aNetSupportingWmCheck, aNetWmName, aUtf8String;
 
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -318,8 +332,9 @@ int cellForWindow(Window window)
         pid = parentOf(pid);
     }
     // Fallback for clients that do not set _NET_WM_PID: the first running
-    // cell that still waits for its window.
-    for (size_t i = 0; i < cells.size(); ++i) {
+    // cell that still waits for its window. Never in embed mode: there the
+    // desktop is full of the user's own windows.
+    for (size_t i = 0; embedMode ? false : i < cells.size(); ++i) {
         if (cells[i].pid > 0 && cells[i].tiled == None)
             return static_cast<int>(i);
     }
@@ -940,6 +955,8 @@ void readInbox()
 }
 
 void nudgeAfterFullscreen();
+void adoptFromDesktop();
+void finishWithdrawals(bool timeoutOnly);
 void runTimers()
 {
     const auto now = Clock::now();
@@ -975,6 +992,9 @@ void runTimers()
     }
     if (now >= nextScan) {
         scanProcesses();
+        adoptFromDesktop(); // a window the desktop did not announce
+        if (!withdrawing.empty())
+            finishWithdrawals(false);
         nextScan = now + std::chrono::milliseconds(250);
     }
     if (now >= nextWatch) {
@@ -1788,6 +1808,167 @@ bool handleAdminEvent(const XEvent &event)
     return true;
 }
 
+// ---- Embed mode ----------------------------------------------------------
+
+bool hasPid(Window window)
+{
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    const bool has = XGetWindowProperty(dpy, window, aNetWmPid, 0, 1, False, XA_CARDINAL, &type, &format, &count,
+                                        &after, &data) == Success && data && count == 1;
+    if (data)
+        XFree(data);
+    return has;
+}
+
+// The cell whose process tree owns the window, by its _NET_WM_PID only.
+int cellByPid(Window window)
+{
+    pid_t pid = windowPid(window);
+    for (int depth = 0; pid > 1 && depth < 32; ++depth) {
+        for (size_t i = 0; i < cells.size(); ++i)
+            if (cells[i].pid > 0 && cells[i].pid == pid)
+                return static_cast<int>(i);
+        pid = parentOf(pid);
+    }
+    return -1;
+}
+
+// Take a cell's app window out of the desktop into the stage. First the
+// desktop's window manager must let go of it (ICCCM withdrawal: the window
+// is unmapped, and the manager takes it out of its frame and forgets it);
+// then it is moved into the stage. Taking it while still managed makes the
+// manager put it back. In the save set it returns to the desktop by itself
+// if WonderWall ends unexpectedly.
+void takeIn(Window window)
+{
+    withdrawing.erase(window);
+    adopted.insert(window);
+    XAddToSaveSet(dpy, window);
+    XReparentWindow(dpy, window, stage, 0, 0);
+    log("took window 0x%lx in from the desktop", window);
+    manage(window);
+}
+
+void adopt(Window window)
+{
+    if (window == stage || adopted.count(window) || withdrawing.count(window) || clients.count(window) ||
+        cellByPid(window) < 0)
+        return;
+    XWindowAttributes attrs{};
+    if (!XGetWindowAttributes(dpy, window, &attrs) || attrs.override_redirect || attrs.map_state != IsViewable)
+        return;
+    withdrawing[window] = std::chrono::steady_clock::now();
+    XSelectInput(dpy, window, StructureNotifyMask | PropertyChangeMask); // to see the manager let go
+    XUnmapWindow(dpy, window);
+    XUnmapEvent unmap{}; // the synthetic UnmapNotify ICCCM asks for, for managers that wait for it
+    unmap.type = UnmapNotify;
+    unmap.display = dpy;
+    unmap.event = desktopRoot;
+    unmap.window = window;
+    XSendEvent(dpy, desktopRoot, False, SubstructureRedirectMask | SubstructureNotifyMask,
+               reinterpret_cast<XEvent *>(&unmap));
+}
+
+// A window being withdrawn: the manager put it back on the desktop (its
+// parent is the root again), or it has had long enough.
+void finishWithdrawals(bool timeoutOnly)
+{
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<Window> ready;
+    for (const auto &[window, since] : withdrawing) {
+        Window rootReturn, parent = None, *children = nullptr;
+        unsigned n = 0;
+        if (!XQueryTree(dpy, window, &rootReturn, &parent, &children, &n)) {
+            ready.push_back(window); // gone: takeIn fails harmlessly, manage ignores it
+            continue;
+        }
+        if (children)
+            XFree(children);
+        if ((!timeoutOnly && parent == desktopRoot) || now - since > std::chrono::milliseconds(1500))
+            ready.push_back(window);
+    }
+    for (Window window : ready) {
+        XWindowAttributes attrs{};
+        if (XGetWindowAttributes(dpy, window, &attrs))
+            takeIn(window);
+        else
+            withdrawing.erase(window);
+    }
+}
+
+// Desktop windows of the cells' apps: the clients the window manager lists,
+// and (for one that keeps no list) the windows one or two levels down.
+void adoptFromDesktop()
+{
+    if (!embedMode)
+        return;
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, desktopRoot, aNetClientList, 0, 4096, False, XA_WINDOW, &type, &format, &count, &after,
+                           &data) == Success && data) {
+        const auto *list = reinterpret_cast<const unsigned long *>(data);
+        std::vector<Window> windows(list, list + (format == 32 ? count : 0));
+        XFree(data);
+        for (Window w : windows)
+            adopt(w);
+    }
+    Window rootReturn, parent, *children = nullptr;
+    unsigned n = 0;
+    if (!XQueryTree(dpy, desktopRoot, &rootReturn, &parent, &children, &n))
+        return;
+    std::vector<Window> top(children, children + n);
+    if (children)
+        XFree(children);
+    for (Window frame : top) {
+        if (frame == stage)
+            continue;
+        if (hasPid(frame)) {
+            adopt(frame);
+            continue;
+        }
+        Window *inner = nullptr;
+        unsigned m = 0;
+        if (XQueryTree(dpy, frame, &rootReturn, &parent, &inner, &m)) {
+            std::vector<Window> kids(inner, inner + m);
+            if (inner)
+                XFree(inner);
+            for (Window w : kids)
+                if (hasPid(w))
+                    adopt(w);
+        }
+    }
+}
+
+void createStage()
+{
+    XSetWindowAttributes attrs{};
+    attrs.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
+    attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | KeyPressMask;
+    stage = XCreateWindow(dpy, desktopRoot, 0, 0, static_cast<unsigned>(screenW), static_cast<unsigned>(screenH), 0,
+                          CopyFromParent, InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &attrs);
+    XStoreName(dpy, stage, "WonderWall");
+    XChangeProperty(dpy, stage, aNetWmName, aUtf8String, 8, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>("WonderWall"), 10);
+    XClassHint hint{const_cast<char *>("wonderwall"), const_cast<char *>("WonderWall")};
+    XSetClassHint(dpy, stage, &hint);
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+    XChangeProperty(dpy, stage, aNetWmPid, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&pid), 1);
+    const unsigned long fullscreen = aNetWmStateFullscreen; // the desktop shows it over the whole screen
+    XChangeProperty(dpy, stage, aNetWmState, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&fullscreen), 1);
+    XSetWMProtocols(dpy, stage, &aWmDeleteWindow, 1); // closing the window quits WonderWall
+    XMapWindow(dpy, stage);
+    // Fullscreen requests from the apps and the desktop's list of windows.
+    XSelectInput(dpy, desktopRoot, SubstructureNotifyMask | PropertyChangeMask);
+    root = stage;
+}
+
 void handleEvent(XEvent &event)
 {
     if (handleAdminEvent(event))
@@ -1819,6 +2000,15 @@ void handleEvent(XEvent &event)
         break;
     }
     case ConfigureNotify:
+        if (embedMode && event.xconfigure.window == stage &&
+            (event.xconfigure.width != screenW || event.xconfigure.height != screenH)) {
+            static int lastW = 0, lastH = 0;
+            if (event.xconfigure.width != lastW || event.xconfigure.height != lastH)
+                log("the desktop gave the WonderWall window %dx%d (the wall is laid out for %dx%d)",
+                    event.xconfigure.width, event.xconfigure.height, screenW, screenH);
+            lastW = event.xconfigure.width;
+            lastH = event.xconfigure.height;
+        }
         // Something changed its stacking (e.g. an override-redirect popup
         // raising itself): the masks must stay on top, Admin View above the
         // cell masks.
@@ -1836,6 +2026,10 @@ void handleEvent(XEvent &event)
             drawStoy();
         break;
     case MapNotify:
+        if (embedMode && event.xmap.event != root) { // a desktop window appeared
+            adoptFromDesktop();
+            break;
+        }
         if (event.xmap.window != wall.window)
             XLowerWindow(dpy, wall.window); // the wall stays under every app
         raiseStoy();
@@ -1843,13 +2037,30 @@ void handleEvent(XEvent &event)
             XRaiseWindow(dpy, admin.window); // Admin View stays on top of new windows
         break;
     case UnmapNotify:
+        if (withdrawing.count(event.xunmap.window))
+            break; // our own withdrawal from the desktop
         if (event.xunmap.event == root || clients.count(event.xunmap.window))
             unmanage(event.xunmap.window);
         break;
     case DestroyNotify:
         unmanage(event.xdestroywindow.window);
+        adopted.erase(event.xdestroywindow.window);
+        break;
+    case PropertyNotify:
+        if (embedMode && event.xproperty.window == desktopRoot && event.xproperty.atom == aNetClientList)
+            adoptFromDesktop();
+        break;
+    case ReparentNotify:
+        if (embedMode && withdrawing.count(event.xreparent.window) && event.xreparent.parent == desktopRoot)
+            finishWithdrawals(false); // the desktop let go of it
         break;
     case ClientMessage:
+        if (embedMode && event.xclient.window == stage && event.xclient.message_type == aWmProtocols &&
+            static_cast<Atom>(event.xclient.data.l[0]) == aWmDeleteWindow) {
+            log("the WonderWall window was closed");
+            keepRunning = false;
+            break;
+        }
         if (isFullscreenRequest(event.xclient)) {
             const auto it = clients.find(event.xclient.window);
             if (it != clients.end()) {
@@ -1965,6 +2176,8 @@ int main(int argc, char **argv)
             std::string error;
             if (!logFile.open(argv[++i], 1u << 20, &error))
                 std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+        } else if (arg == "--embed") {
+            forceEmbed = true;
         } else if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];
         } else if (arg == "--version") {
@@ -2054,19 +2267,13 @@ int main(int argc, char **argv)
         return 1;
     }
     fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC); // children must not inherit it
-    root = DefaultRootWindow(dpy);
+    root = desktopRoot = DefaultRootWindow(dpy);
     screenW = DisplayWidth(dpy, DefaultScreen(dpy));
     screenH = DisplayHeight(dpy, DefaultScreen(dpy));
 
-    XSetErrorHandler(startupErrorHandler);
-    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | KeyPressMask);
-    XSync(dpy, False);
-    if (otherWmRunning) {
-        log("another window manager is already running");
-        return 1;
-    }
-    XSetErrorHandler(runtimeErrorHandler);
-
+    aNetClientList = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
+    aWmProtocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
+    aWmDeleteWindow = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     aNetWmPid = XInternAtom(dpy, "_NET_WM_PID", False);
     aNetWmState = XInternAtom(dpy, "_NET_WM_STATE", False);
     aNetWmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
@@ -2074,10 +2281,23 @@ int main(int argc, char **argv)
     aNetSupportingWmCheck = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
     aNetWmName = XInternAtom(dpy, "_NET_WM_NAME", False);
     aUtf8String = XInternAtom(dpy, "UTF8_STRING", False);
-    announceEwmh();
 
-    // A kiosk screen never blanks by itself (STOY is the privacy screen).
-    XSetScreenSaver(dpy, 0, 0, DontPreferBlanking, DefaultExposures);
+    if (!forceEmbed) {
+        XSetErrorHandler(startupErrorHandler);
+        XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | KeyPressMask);
+        XSync(dpy, False);
+    }
+    embedMode = forceEmbed || otherWmRunning;
+    XSetErrorHandler(runtimeErrorHandler);
+    if (embedMode) {
+        log("%s: WonderWall runs as a window in the desktop (embed mode)",
+            forceEmbed ? "--embed" : "another window manager is running");
+        createStage();
+    } else {
+        announceEwmh();
+        // A kiosk screen never blanks by itself (STOY is the privacy screen).
+        XSetScreenSaver(dpy, 0, 0, DontPreferBlanking, DefaultExposures);
+    }
 
     initAdmin();
     initWall(profilePath);
