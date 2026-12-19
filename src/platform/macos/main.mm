@@ -2899,69 +2899,70 @@ void fitVideo(int cellId, double shape)
         check(cell && !cell->web && cell->webExited, "stopping a web cell removes the page");
     }
     // Where a video was: a page that loads again goes on there, and a page
-    // that plays tells where it is. The page's video is an hour long (faked).
+    // that plays tells where it is. The page's video is an hour long, faked
+    // by the test once the page is there (WebKit on macOS 26 runs no script
+    // of a data: page of its own; what the test evaluates it runs).
     {
-        const std::string page =
-            "data:text/html,<video></video><script>window.__fake=1;try{const%20v=document.querySelector('video');let%20t=TIME;"
-            "Object.defineProperty(v,'duration',{get:()=>3600});Object.defineProperty(v,'readyState',{get:()=>4});"
-            "Object.defineProperty(v,'currentTime',{get:()=>t,set:(x)=>{t=x;}});window.__fake=2;}catch(e){window.__fake=String(e);}</script>";
-        const auto at = [&](const std::string &time) {
-            std::string p = page;
-            p.replace(p.find("TIME"), 4, time);
-            return p;
+        const auto at = [](const std::string &time) { // a page of its own for each time
+            return "data:text/html,<video></video><!--" + time + "-->";
         };
-        const auto currentTime = [&](WallCell *cell) {
-            __block double value = -1;
+        const auto run = [](WallCell *cell, NSString *script) { // the result as text, or empty
+            __block std::string value;
             __block bool done = false;
-            [cell->web evaluateJavaScript:@"document.querySelector('video').currentTime"
+            [cell->web evaluateJavaScript:script
                         completionHandler:^(id result, NSError *) {
-                            if ([result isKindOfClass:NSNumber.class])
-                                value = [result doubleValue];
+                            if (result)
+                                value = [result description].UTF8String ?: "";
                             done = true;
                         }];
-            const auto until = Clock::now() + std::chrono::seconds(2);
-            while (!done && Clock::now() < until)
+            for (auto until = Clock::now() + std::chrono::seconds(2); !done && Clock::now() < until;)
                 [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
             return value;
         };
-        // The page must be seen: WebKit holds back the timers of a page that is
-        // covered (Admin View covers the whole of a small screen, as in CI).
+        // The video, once: an hour long, ready, at `time` seconds.
+        const auto fake = [&](WallCell *cell, int time) {
+            run(cell, [NSString stringWithFormat:
+                                    @"(() => { const v = document.querySelector('video'); if (!v || window.__fake) return;"
+                                     " window.__fake = true; let t = %d;"
+                                     " Object.defineProperty(v, 'duration', {get: () => 3600});"
+                                     " Object.defineProperty(v, 'readyState', {get: () => 4});"
+                                     " Object.defineProperty(v, 'currentTime', {get: () => t, set: (x) => { t = x; }}); })()",
+                                    time]);
+        };
+        const auto explain = [&](WallCell *cell) { // what the page saw, when a check fails
+            std::printf("  page: %s\n",
+                        !cell || !cell->web
+                            ? "(none)"
+                            : run(cell, @"(() => { const v = document.querySelector('video'); return JSON.stringify({fake: "
+                                         "!!window.__fake, script: !!window.__wwPlace, want: window.__wwResumeAt || null, "
+                                         "d: v && v.duration, rs: v && v.readyState, t: v && v.currentTime}); })()")
+                                  .c_str());
+        };
+        // The page must be seen: WebKit holds back the timers of a covered page.
         const bool adminShown = self.adminWindow.visible;
         [self.adminWindow orderOut:nil];
-        const std::string resumed = at("0");
+        const std::string resumed = at("resume");
         videoPlaces.remember(resumed, 600, 3600, static_cast<std::int64_t>(std::time(nullptr)));
         std::string error;
         backend.start(1, {"/Applications/Google Chrome.app", "--app=" + resumed}, &error);
         WallCell *cell = findCell(1);
-        double t = -1;
-        for (auto until = Clock::now() + std::chrono::seconds(8); cell && cell->web && Clock::now() < until && t != 600;) {
+        std::string t;
+        for (auto until = Clock::now() + std::chrono::seconds(10); cell && cell->web && Clock::now() < until && t != "600";) {
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
-            t = currentTime(cell);
+            fake(cell, 0);
+            t = run(cell, @"String(document.querySelector('video').currentTime)");
         }
-        const auto explain = [&](WallCell *c) { // what the page saw, when a check fails
-            if (!c || !c->web) {
-                std::printf("  (no page)\n");
-                return;
-            }
-            __block bool done = false;
-            [c->web evaluateJavaScript:@"(() => { const v = document.querySelector('video'); return JSON.stringify({fake: window.__fake || null, script: !!window.__wwPlace, want: window.__wwResumeAt || null, video: !!v, d: v && v.duration, rs: v && v.readyState, t: v && v.currentTime, hidden: document.hidden, state: document.visibilityState, href: location.href.slice(0, 30)}); })()"
-                     completionHandler:^(id result, NSError *err) {
-                         std::printf("  page: %s %s\n", [result description].UTF8String ?: "-",
-                                     err ? err.localizedDescription.UTF8String : "");
-                         done = true;
-                     }];
-            for (auto until = Clock::now() + std::chrono::seconds(2); !done && Clock::now() < until;)
-                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-        };
-        check(t == 600, "a page that loads again goes on where its video was");
-        if (t != 600)
+        check(t == "600", "a page that loads again goes on where its video was");
+        if (t != "600")
             explain(cell);
         backend.requestStop(1);
-        const std::string told = at("700");
+        const std::string told = at("told");
         backend.start(1, {"/Applications/Google Chrome.app", "--app=" + told}, &error);
         cell = findCell(1);
-        for (auto until = Clock::now() + std::chrono::seconds(8); Clock::now() < until && !videoPlaces.placeFor(told);)
+        for (auto until = Clock::now() + std::chrono::seconds(10); cell && cell->web && Clock::now() < until && !videoPlaces.placeFor(told);) {
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+            fake(cell, 700);
+        }
         const auto place = videoPlaces.placeFor(told);
         check(place && place->time == 700 && place->duration == 3600, "a page that plays tells where its video is");
         if (!place)
