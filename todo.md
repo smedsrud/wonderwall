@@ -22,6 +22,12 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
 
 ## WonderWall selv
 
+- [x] Støtte for HTML-applets: `apps/<mappe>/index.html`, godkjent i Admin View
+      (hash av mappen i katalogen), egen nettleserprofil per celle, uten
+      nettverk og popup-vinduer som standard. Se docs/applets.md.
+- [ ] CPU og minne per celle i Admin View, og grenser som starter en applet
+      på nytt eller stopper den.
+- [ ] Applets testet med ekte Chrome/Edge/Chromium på alle tre plattformer.
 - [ ] Refresh: celler (nettsider og applets) må kunne ha et refresh-intervall,
       og det må kunne skrus helt av.
 - [ ] Scheduling av celler?

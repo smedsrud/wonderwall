@@ -28,6 +28,7 @@
 // field; Tab/Enter go to the next field, Esc leaves edit mode.
 
 #include "core/profile/profile.h"
+#include "core/applet/applet.h"
 #include "core/settings/settings.h"
 #include "core/ui/display_list.h"
 
@@ -91,6 +92,10 @@ public:
 
     const Profile &profile() const noexcept { return working_; }
     const Settings &settings() const noexcept { return settings_; }
+    // The applets in apps/ (findApplets), so Edit sources can approve them;
+    // the platform hands them over when Admin View opens.
+    void setApplets(std::vector<AppletInfo> applets);
+    const std::vector<AppletInfo> &applets() const noexcept { return applets_; }
     // Edit sources: on, and the source in the editor ("" for a new one not yet
     // saved; nothing chosen yet: editingSource() false).
     bool editingSources() const noexcept { return src_.open; }
@@ -190,6 +195,8 @@ private:
     std::string gate_; // the question asked before Admin View opens; empty: open
     std::string message_;
     SourceEditor src_;
+    std::vector<AppletInfo> applets_;
+    const AppletInfo *foundApplet(const std::string &address) const; // by the address's first word
     Rect editor_;
     bool restartPending_ = false; // saved sources change what running cells run: Save restarts them
 };

@@ -185,4 +185,26 @@ bool NativeFileSystem::remove(const std::string &path, std::string *error)
     return true;
 }
 
+bool NativeFileSystem::list(const std::string &path, std::vector<Entry> *entries, std::string *error)
+{
+    entries->clear();
+    std::error_code ec;
+    std::filesystem::directory_iterator it(std::filesystem::path(std::u8string(path.begin(), path.end())), ec);
+    if (ec)
+        return fail(error, path + ": " + ec.message());
+    for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (ec)
+            return fail(error, path + ": " + ec.message());
+        const auto status = it->symlink_status(ec); // a link is not followed
+        if (ec)
+            continue;
+        const bool folder = std::filesystem::is_directory(status);
+        if (!folder && !std::filesystem::is_regular_file(status))
+            continue;
+        const std::u8string name = it->path().filename().u8string();
+        entries->push_back({std::string(name.begin(), name.end()), folder});
+    }
+    return true;
+}
+
 } // namespace ww

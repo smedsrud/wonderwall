@@ -1,5 +1,6 @@
 #include "core/settings/settings.h"
 
+#include "core/applet/applet.h"
 #include "core/json/json.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
@@ -83,6 +84,13 @@ bool Settings::validate(std::string *error) const
             return fail(error, "Catalog app '" + app.id + "' has a group that is too long.");
         if (app.command.empty() || app.command.front().empty() || app.command.size() > 64)
             return fail(error, "Catalog app '" + app.id + "' needs a command of 1-64 arguments.");
+        const bool applet = app.command.front() == kAppletCommand;
+        if (applet && (app.command.size() < 2 || !isValidAppletFolder(app.command[1])))
+            return fail(error, "Catalog applet '" + app.id + "' needs the name of its folder in apps/.");
+        if (!app.sha256.empty() &&
+            (!applet || app.sha256.size() != 64 ||
+             app.sha256.find_first_not_of("0123456789abcdef") != std::string::npos))
+            return fail(error, "Catalog app '" + app.id + "': 'sha256' is an applet's hash, 64 hex digits.");
     }
     return true;
 }
@@ -106,6 +114,8 @@ std::string Settings::toJson() const
         for (const auto &arg : app.command)
             command.push(json::Value::string(arg));
         item.set("command", command);
+        if (!app.sha256.empty())
+            item.set("sha256", json::Value::string(app.sha256));
         list.push(item);
     }
     root.set("apps", list);
@@ -159,6 +169,11 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
             }
             if (!readCommand(item.find("command"), &app.command, error, "Catalog app '" + app.id + "'"))
                 return false;
+            if (const json::Value *hash = item.find("sha256")) {
+                if (!hash->isString())
+                    return fail(error, "Catalog 'sha256' must be a string.");
+                app.sha256 = hash->asString();
+            }
             candidate.apps.push_back(std::move(app));
         }
     }
@@ -269,6 +284,32 @@ std::vector<std::string> words(const std::string &text)
     }
     return out;
 }
+// A web page's command made from another one's (`base`, the command of source
+// `from`): the address replaced, and, for another source, its own browser
+// profile directory (from in the folder name becomes id); a template's own
+// --wonderwall-* flags left out.
+std::vector<std::string> webCommandFrom(const std::vector<std::string> &base, const std::string &from,
+                                        const std::string &id, const std::string &url, bool templated)
+{
+    std::vector<std::string> command;
+    for (const auto &arg : base) {
+        if (arg.rfind("--app=", 0) == 0) {
+            command.push_back("--app=" + url);
+        } else if (arg.rfind("--wonderwall-", 0) == 0 && templated) {
+            continue; // what that page needed, a new one may not
+        } else if (arg.rfind("--user-data-dir=", 0) == 0 && from != id) {
+            const std::string dir = arg.substr(16);
+            const std::size_t cut = dir.find_last_of("/\\") + 1;
+            std::string folder = dir.substr(cut);
+            const std::size_t at = from.empty() ? std::string::npos : folder.find(from);
+            folder = at != std::string::npos ? folder.replace(at, from.size(), id) : "wonderwall-" + id;
+            command.push_back("--user-data-dir=" + dir.substr(0, cut) + folder);
+        } else {
+            command.push_back(arg);
+        }
+    }
+    return command;
+}
 }
 
 const char *sourceKindName(SourceKind kind) noexcept
@@ -281,6 +322,7 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Countdown: return "Countdown";
     case SourceKind::Incidents: return "Days without incidents";
     case SourceKind::Globe: return "Globe";
+    case SourceKind::Applet: return "Applet";
     }
     return "?";
 }
@@ -297,6 +339,8 @@ SourceKind sourceKind(const std::vector<std::string> &command)
         return SourceKind::Globe;
     if (!command.empty() && command.front() == "wonderwall:rss")
         return SourceKind::Feed;
+    if (!command.empty() && command.front() == kAppletCommand)
+        return SourceKind::Applet;
     if (!browserAppUrl(command).empty())
         return SourceKind::Web;
     return SourceKind::Program;
@@ -307,7 +351,8 @@ std::string sourceAddress(const std::vector<std::string> &command)
     switch (sourceKind(command)) {
     case SourceKind::Web: return browserAppUrl(command);
     case SourceKind::Feed:
-    case SourceKind::Globe: {
+    case SourceKind::Globe:
+    case SourceKind::Applet: { // the folder, then key=value for the page
         std::string urls;
         for (std::size_t i = 1; i < command.size(); ++i)
             urls += (urls.empty() ? "" : " ") + command[i];
@@ -364,6 +409,17 @@ std::string newSourceId(const std::string &name, const Settings &settings)
             return id + "-" + std::to_string(n);
 }
 
+bool browserCommand(const Settings &settings, const std::string &id, const std::string &url,
+                    std::vector<std::string> *out, std::string *error)
+{
+    for (const auto &app : settings.apps)
+        if (sourceKind(app.command) == SourceKind::Web) {
+            *out = webCommandFrom(app.command, app.id, id, url, true);
+            return true;
+        }
+    return fail(error, "there is no web page in the catalog to take the browser from; add one in settings.json first");
+}
+
 bool sourceCommand(const Settings &settings, SourceKind kind, const std::string &id, const std::string &address,
                    const std::vector<std::string> *base, const std::string &baseId, std::vector<std::string> *out,
                    std::string *error)
@@ -397,6 +453,19 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     case SourceKind::Incidents:
         *out = {"wonderwall:incidents"};
         return true;
+    case SourceKind::Applet: { // its folder in apps/, then key=value for the page
+        const auto parts = words(addr);
+        if (parts.empty())
+            return fail(error, "Give the applet's folder in apps/.");
+        if (!isValidAppletFolder(parts.front()))
+            return fail(error, "'" + parts.front() + "' is not an applet folder name (letters, digits, - _ .).");
+        for (std::size_t i = 1; i < parts.size(); ++i)
+            if (parts[i].find('=') == std::string::npos || parts[i].front() == '=')
+                return fail(error, "After the folder: options as key=value, not '" + parts[i] + "'.");
+        *out = {kAppletCommand};
+        out->insert(out->end(), parts.begin(), parts.end());
+        return true;
+    }
     case SourceKind::Globe: {
         std::vector<std::string> command{"wonderwall:globe"};
         for (const auto &option : words(addr))
@@ -431,24 +500,7 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
             return fail(error, "The address must be a web address that starts with https:// or http://.");
         if (!base)
             return fail(error, "There is no web page in the catalog to take the browser from; add one in settings.json first.");
-        std::vector<std::string> command;
-        for (const auto &arg : *base) {
-            if (arg.rfind("--app=", 0) == 0) {
-                command.push_back("--app=" + addr);
-            } else if (arg.rfind("--wonderwall-", 0) == 0 && templated) {
-                continue; // what that page needed, a new one may not
-            } else if (arg.rfind("--user-data-dir=", 0) == 0 && from != id) {
-                // Its own browser profile: the folder named for this source.
-                const std::string dir = arg.substr(16);
-                const std::size_t cut = dir.find_last_of("/\\") + 1;
-                std::string folder = dir.substr(cut);
-                const std::size_t at = from.empty() ? std::string::npos : folder.find(from);
-                folder = at != std::string::npos ? folder.replace(at, from.size(), id) : "wonderwall-" + id;
-                command.push_back("--user-data-dir=" + dir.substr(0, cut) + folder);
-            } else {
-                command.push_back(arg);
-            }
-        }
+        std::vector<std::string> command = webCommandFrom(*base, from, id, addr, templated);
         *out = std::move(command);
         return true;
     }
@@ -456,7 +508,7 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     return fail(error, "Unknown kind of source.");
 }
 
-void resolveApps(Profile *profile, const Settings &settings)
+void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, const std::string &appsFolder)
 {
     for (auto &app : profile->apps) {
         if (!app.appId.empty()) {
@@ -469,6 +521,12 @@ void resolveApps(Profile *profile, const Settings &settings)
             app.command = entry->command;
             if (app.name.empty())
                 app.name = entry->name;
+            std::string why;
+            if (fs && sourceKind(entry->command) == SourceKind::Applet &&
+                !appletCommand(settings, *fs, appsFolder, *entry, app.cell, &app.command, &why)) {
+                app.command.clear();
+                app.problem = why;
+            }
         } else if (!settings.allowCustomCommands) {
             app.command.clear();
             app.problem = "custom commands are not allowed; choose an app from the catalog";

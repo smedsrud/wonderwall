@@ -106,6 +106,7 @@ const char *addressLabel(SourceKind kind)
     case SourceKind::Program: return "Program (its path, or its name if it is on the PATH)";
     case SourceKind::Countdown: return "Counts down to (2026-12-24 18:00, 24.12.2026 18:00 or 18:00)";
     case SourceKind::Globe: return "Options (rotate=6 focus=LAT,LON zoom=1 pins=pins.json; all may be left out)";
+    case SourceKind::Applet: return "Applet: its folder in apps/, then options for the page as key=value";
     case SourceKind::Clock: return "Nothing to set: the clock is built in";
     case SourceKind::Incidents: break;
     }
@@ -165,7 +166,28 @@ void AdminView::offerLayout(const LayoutModel &layout, std::string why)
 
 bool AdminView::sourceDirty() const
 {
-    return src_.open && src_.chosen && (src_.originalId.empty() || src_.draft != src_.original);
+    if (!src_.open || !src_.chosen)
+        return false;
+    if (src_.originalId.empty() || src_.draft != src_.original)
+        return true;
+    // An applet whose folder changed: Save source approves the new version.
+    const CatalogApp *entry = settings_.find(src_.originalId);
+    const AppletInfo *applet = src_.draft.kind == SourceKind::Applet ? foundApplet(src_.draft.address) : nullptr;
+    return entry && applet && applet->problem.empty() && applet->sha256 != entry->sha256;
+}
+
+void AdminView::setApplets(std::vector<AppletInfo> applets)
+{
+    applets_ = std::move(applets);
+}
+
+const AppletInfo *AdminView::foundApplet(const std::string &address) const
+{
+    const std::string folder = trim(address).substr(0, trim(address).find_first_of(" \t"));
+    for (const auto &applet : applets_)
+        if (applet.folder == folder)
+            return &applet;
+    return nullptr;
 }
 
 Rect AdminView::rowRect(int row) const
@@ -637,6 +659,16 @@ AdminView::Action AdminView::press(const Button &button)
             if (app && settings_.find(app->appId))
                 openSource(app->appId);
             message_ = "Choose a source in the list to edit it, or + New source. Use the tabs for other groups.";
+            std::string fresh; // applets in apps/ that no source runs yet
+            for (const auto &applet : applets_) {
+                bool listed = false;
+                for (const auto &entry : settings_.apps)
+                    listed = listed || (sourceKind(entry.command) == SourceKind::Applet && entry.command[1] == applet.folder);
+                if (!listed)
+                    fresh += (fresh.empty() ? "" : ", ") + applet.folder;
+            }
+            if (!fresh.empty())
+                message_ = "New in apps/: " + fresh + ". To approve one: + New source, Type: Applet, its folder.";
         }
         return action;
     }
@@ -815,8 +847,9 @@ AdminView::Action AdminView::pressSource(const Button &button)
         message_ = "New source" + (tab_.empty() ? std::string() : " in " + tab_) +
                    ": a name, its type and its address, then Save new source.";
     } else if (id == "src-kind") {
-        static const SourceKind kinds[] = {SourceKind::Web, SourceKind::Feed, SourceKind::Program, SourceKind::Clock,
-                                           SourceKind::Countdown, SourceKind::Incidents, SourceKind::Globe};
+        static const SourceKind kinds[] = {SourceKind::Web,       SourceKind::Feed,      SourceKind::Program,
+                                           SourceKind::Clock,     SourceKind::Countdown, SourceKind::Incidents,
+                                           SourceKind::Globe,     SourceKind::Applet};
         std::size_t next = 0;
         for (std::size_t i = 0; i < std::size(kinds); ++i)
             if (kinds[i] == src_.draft.kind)
@@ -866,6 +899,21 @@ AdminView::Action AdminView::pressSource(const Button &button)
         CatalogApp app;
         app.name = trim(src_.draft.name);
         app.group = trim(src_.draft.group);
+        if (src_.draft.kind == SourceKind::Applet) { // approving: the folder as it is now
+            const AppletInfo *applet = foundApplet(src_.draft.address);
+            if (!applet || !applet->problem.empty()) {
+                src_.field = Field::Address;
+                src_.caret = src_.draft.address.size();
+                message_ = "Cannot approve the applet: " +
+                           (applet ? applet->problem : "there is no folder apps/" + trim(src_.draft.address) + ".");
+                return action;
+            }
+            app.sha256 = applet->sha256;
+            if (app.name.empty())
+                app.name = applet->name;
+            if (app.group.empty())
+                app.group = applet->group;
+        }
         if (app.name.empty()) {
             src_.field = Field::Name;
             src_.caret = 0;
@@ -1136,7 +1184,11 @@ void AdminView::renderSource(ui::DisplayList *out) const
     out->fill(editor_, c::panel);
     out->frame(editor_, c::selection, 2);
     const bool isNew = src_.originalId.empty();
-    const std::string id = isNew ? newSourceId(trim(src_.draft.name), settings_) : src_.originalId;
+    std::string named = trim(src_.draft.name); // an applet without a name gets app.json's
+    if (named.empty() && src_.draft.kind == SourceKind::Applet)
+        if (const AppletInfo *applet = foundApplet(src_.draft.address); applet && applet->problem.empty())
+            named = applet->name;
+    const std::string id = isNew ? newSourceId(named, settings_) : src_.originalId;
     out->text(tx, editor_.y + kMargin, c::text,
               fit((isNew ? "New source" : "Source") + std::string("   ID: ") + id + (isNew ? " (from the name)" : "") +
                       (sourceDirty() ? "   * unsaved" : ""),
@@ -1171,7 +1223,33 @@ void AdminView::renderSource(ui::DisplayList *out) const
     const CatalogApp *base = src_.baseId.empty() ? nullptr : settings_.find(src_.baseId);
     std::vector<std::string> command;
     std::string problem;
-    if (sourceCommand(settings_, d.kind, id, d.address, base ? &base->command : nullptr, src_.baseId, &command, &problem))
+    if (d.kind == SourceKind::Applet) { // approved, changed, or what is wrong with it
+        const AppletInfo *applet = foundApplet(d.address);
+        const CatalogApp *entry = isNew ? nullptr : settings_.find(src_.originalId);
+        std::string state;
+        bool bad = false;
+        if (trim(d.address).empty())
+            state = "Write the name of a folder in apps/.";
+        else if (!applet)
+            bad = true, state = "There is no folder apps/" + trim(d.address).substr(0, trim(d.address).find(' ')) + ".";
+        else if (!applet->problem.empty())
+            bad = true, state = applet->problem;
+        else if (!entry || entry->sha256.empty())
+            state = "Not approved yet: Save approves apps/" + applet->folder + " as it is now.";
+        else if (entry->sha256 != applet->sha256)
+            bad = true, state = "apps/" + applet->folder + " has changed since it was approved: Save source approves this version.";
+        else
+            state = "Approved: apps/" + applet->folder + " is as it was approved.";
+        if (applet && applet->problem.empty())
+            state += applet->network ? "  It asks for network access." : "  No network.";
+        out->text(tx, hy, bad ? c::problem : c::textDim, fit(state, tw, m));
+        hy += m.lineHeight;
+        std::string found;
+        for (const auto &a : applets_)
+            found += (found.empty() ? "" : ", ") + a.folder;
+        out->text(tx, hy, c::textDim, fit("In apps/: " + (found.empty() ? std::string("(nothing)") : found), tw, m));
+    } else if (sourceCommand(settings_, d.kind, id, d.address, base ? &base->command : nullptr, src_.baseId, &command,
+                             &problem))
         out->text(tx, hy, c::textDim, fit("Runs: " + formatCommand(command), tw, m));
     else if (!trim(d.address).empty() || d.kind == SourceKind::Web)
         out->text(tx, hy, trim(d.address).empty() ? c::textDim : c::problem, fit(problem, tw, m));

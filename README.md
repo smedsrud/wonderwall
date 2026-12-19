@@ -84,6 +84,8 @@ Two cells with the same browser need separate profile directories (`--user-data-
 - A video goes on where it was when its page loads again: after a crash, with WonderWall started again, or with the source back in a cell later. Where each source's video is (not live streams, not videos under two minutes) is kept in `video-places.json` next to the profile, for 30 days.
 - **Save** restarts only the cells whose source changed; the others keep running and only move, so a video is not interrupted.
 
+**Applets** are web pages in `apps/<folder>/index.html` next to the profile: new tools without building WonderWall again. One runs only once it is approved in Admin View (Edit sources, Type: Applet), which stores the folder's SHA-256 in the catalog; a changed folder does not run until it is approved again. It opens in the catalog's browser with its own profile per cell, its options and cell number as the page's query, no pop-ups, and no network unless its `app.json` asks for it. See [docs/applets.md](docs/applets.md) and `apps/example/`.
+
 ## Build
 
 The core and its tests need only CMake and a C++20 compiler, on Linux, Windows and macOS.
@@ -105,6 +107,7 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 ## Documentation
 
+- [Applets: web pages as tools in the cells](docs/applets.md)
 - [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)
 - [Architecture and implementation plan](docs/architecture.md)
 - [Requirements and platform constraints](docs/requirements-and-platform-constraints.md)

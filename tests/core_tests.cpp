@@ -1,5 +1,6 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
+#include "core/applet/applet.h"
 #include "core/admin/profile_edit.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -648,6 +649,26 @@ struct MemoryFs : FileSystem
         files.erase(path);
         return true;
     }
+    bool list(const std::string &path, std::vector<Entry> *entries, std::string *error) override
+    {
+        entries->clear();
+        const std::string prefix = path + "/";
+        std::set<std::string> seen;
+        for (const auto &file : files) {
+            if (file.first.rfind(prefix, 0) != 0)
+                continue;
+            const std::string rest = file.first.substr(prefix.size());
+            const std::size_t slash = rest.find('/');
+            const std::string name = rest.substr(0, slash);
+            if (seen.insert(name).second)
+                entries->push_back({name, slash != std::string::npos});
+        }
+        if (entries->empty()) {
+            *error = "no such folder";
+            return false;
+        }
+        return true;
+    }
 };
 
 void testProfileStore()
@@ -1222,6 +1243,173 @@ void testSourceEditor()
     clickCell(view, 1);
     pressKey(view, ui::Key::Right);
     require(view.selectedCell() != 1, "after editing, arrows move the selection again");
+}
+
+void testApplets()
+{
+    using V = std::vector<std::string>;
+    require(sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" &&
+                sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
+                sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+                    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            "SHA-256 test vectors");
+    require(sha256Hex(std::string(1000, 'a')) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+            "SHA-256 over several blocks");
+    require(fileUrl("/opt/Wonder Wall/apps/æ/index.html") == "file:///opt/Wonder%20Wall/apps/%C3%A6/index.html" &&
+                fileUrl("C:\\WonderWall\\apps\\globe\\index.html") == "file:///C:/WonderWall/apps/globe/index.html",
+            "file:// URLs, POSIX and Windows");
+    require(appletsFolderFor("/media/usb/WonderWall/profile.json") == "/media/usb/WonderWall/apps" &&
+                appletsFolderFor("C:\\WW\\profile.json") == "C:\\WW\\apps" && appletsFolderFor("profile.json") == "apps",
+            "apps/ lies next to the profile");
+    require(isValidAppletFolder("globe") && isValidAppletFolder("notes_v2.1") && !isValidAppletFolder("../x") &&
+                !isValidAppletFolder(".hidden") && !isValidAppletFolder("a/b") && !isValidAppletFolder(""),
+            "applet folder names");
+
+    MemoryFs fs;
+    const std::string apps = "/ww/apps";
+    fs.files[apps + "/globe/index.html"] = "<script src=globe.js></script>";
+    fs.files[apps + "/globe/globe.js"] = "spin()";
+    fs.files[apps + "/globe/app.json"] = R"({"name": "Globus", "group": "Verktøy", "description": "Turns."})";
+    fs.files[apps + "/globe/.DS_Store"] = "junk";
+    fs.files[apps + "/news/index.html"] = "<p>news</p>";
+    fs.files[apps + "/news/app.json"] = R"({"network": true})";
+    fs.files[apps + "/empty/readme.txt"] = "no page";
+    fs.files[apps + "/typo/index.html"] = "x";
+    fs.files[apps + "/typo/app.json"] = R"({"netwrok": true})";
+    auto found = findApplets(fs, apps);
+    require(found.size() == 4 && found[0].folder == "empty" && found[1].folder == "globe", "every folder, sorted");
+    require(found[0].problem.find("index.html") != std::string::npos, "a folder without index.html is not an applet");
+    require(found[1].problem.empty() && found[1].name == "Globus" && found[1].group == "Verktøy" && !found[1].network &&
+                found[1].sha256.size() == 64,
+            "app.json gives the name and group; no network unless asked");
+    require(found[2].network && found[2].name == "news", "network: true; the name defaults to the folder");
+    require(found[3].problem.find("netwrok") != std::string::npos, "a typo in app.json is refused, not ignored");
+    require(findApplets(fs, "/nowhere").empty(), "no apps/ folder: no applets");
+
+    const std::string approved = found[1].sha256;
+    fs.files[apps + "/globe/.DS_Store"] = "other junk";
+    require(readApplet(fs, apps, "globe").sha256 == approved, ".DS_Store is not part of the applet");
+    fs.files[apps + "/globe/globe.js"] = "spin(); steal()";
+    require(readApplet(fs, apps, "globe").sha256 != approved, "a changed file changes the hash");
+    fs.files[apps + "/globe/globe.js"] = "spin()";
+    fs.files[apps + "/globe/lib/extra.js"] = "x";
+    require(readApplet(fs, apps, "globe").sha256 != approved, "an added file (in a subfolder too) changes it");
+    fs.files.erase(apps + "/globe/lib/extra.js");
+    require(readApplet(fs, apps, "globe").sha256 == approved, "back as it was: the same hash");
+
+    // The catalog: an approved applet runs in the catalog's browser, its own profile per cell.
+    Settings settings;
+    settings.apps = {{"web-1", "NRK", {"chromium", "--user-data-dir=/tmp/wonderwall-web-1", "--app=https://www.nrk.no",
+                                       "--wonderwall-video-fullscreen"}, ""},
+                     {"globe", "Globus", {"wonderwall:applet", "globe", "zoom=2", "focus=59.9 10.7"}, "", approved}};
+    std::string error;
+    require(settings.validate(&error), "an applet entry with its hash is valid");
+    Settings back;
+    require(Settings::fromJson(settings.toJson(), &back, &error) && back.apps[1].sha256 == approved,
+            "the hash is kept in settings.json");
+    V command;
+    require(appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error), "an approved applet runs");
+    require(command.size() == 7 && command[0] == "chromium" && command[1] == "--user-data-dir=/tmp/wonderwall-applet-globe-cell3" &&
+                command[2] == "--app=file:///ww/apps/globe/index.html?zoom=2&focus=59.9%2010.7&cell=3" &&
+                command[3] == "--proxy-server=127.0.0.1:9" && command.back() == "--block-new-web-contents",
+            "the browser's command: file:// with the options and the cell, no network, no pop-ups");
+    V news;
+    Settings withNews = settings;
+    withNews.apps.push_back({"news", "News", {"wonderwall:applet", "news"}, "", readApplet(fs, apps, "news").sha256});
+    require(appletCommand(withNews, fs, apps, withNews.apps[2], 1, &news, &error) &&
+                std::none_of(news.begin(), news.end(), [](const std::string &a) { return a.rfind("--proxy-server", 0) == 0; }),
+            "network: true lets it reach the network");
+
+    fs.files[apps + "/globe/globe.js"] = "spin(); steal()";
+    require(!appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error) &&
+                error.find("changed since it was approved") != std::string::npos,
+            "a changed applet does not run until it is approved again");
+    fs.files[apps + "/globe/globe.js"] = "spin()";
+    Settings unapproved = settings;
+    unapproved.apps[1].sha256.clear();
+    require(!appletCommand(unapproved, fs, apps, unapproved.apps[1], 3, &command, &error) &&
+                error.find("not approved") != std::string::npos,
+            "an applet without a hash does not run");
+    Settings noBrowser;
+    noBrowser.apps = {settings.apps[1]};
+    require(!appletCommand(noBrowser, fs, apps, noBrowser.apps[0], 3, &command, &error) &&
+                error.find("web page") != std::string::npos,
+            "without a web page in the catalog there is no browser to run it in");
+
+    // resolveApps: two cells, two browser profiles; a broken applet shows as failed.
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    require(edit::setApp(&profile, settings, 1, "globe", &error) && edit::setApp(&profile, settings, 2, "globe", &error),
+            "an applet can go in two cells");
+    Profile resolved = profile;
+    resolveApps(&resolved, settings, &fs, apps);
+    require(resolved.appForCell(1)->problem.empty() && resolved.appForCell(1)->command[1] != resolved.appForCell(2)->command[1],
+            "each cell runs it with its own browser profile");
+    fs.files.erase(apps + "/globe/index.html");
+    resolved = profile;
+    resolveApps(&resolved, settings, &fs, apps);
+    require(resolved.appForCell(1)->command.empty() && resolved.appForCell(1)->problem.find("index.html") != std::string::npos,
+            "a missing applet shows why on its cell");
+    fs.files[apps + "/globe/index.html"] = "<script src=globe.js></script>";
+
+    // Validation.
+    Settings bad = settings;
+    bad.apps[0].sha256 = approved;
+    require(!bad.validate(&error) && error.find("sha256") != std::string::npos, "only applets have a hash");
+    bad = settings;
+    bad.apps[1].command = {"wonderwall:applet", "../etc"};
+    require(!bad.validate(&error), "an applet folder cannot leave apps/");
+    bad = settings;
+    bad.apps[1].sha256 = "xyz";
+    require(!bad.validate(&error), "a hash is 64 hex digits");
+    require(sourceKind({"wonderwall:applet", "globe", "zoom=2"}) == SourceKind::Applet &&
+                sourceAddress({"wonderwall:applet", "globe", "zoom=2"}) == "globe zoom=2",
+            "an applet's address: its folder and options");
+    require(sourceCommand(settings, SourceKind::Applet, "x", " globe  zoom=2 ", nullptr, "", &command, &error) &&
+                command == V{"wonderwall:applet", "globe", "zoom=2"},
+            "the editor makes the applet's catalog command");
+    require(!sourceCommand(settings, SourceKind::Applet, "x", "globe zoom", nullptr, "", &command, &error),
+            "options are key=value");
+
+    // Admin View: a new applet is approved in Edit sources.
+    AdminView view(profile, settings, {0, 0, 1920, 1080});
+    fs.files[apps + "/notes/index.html"] = "<textarea></textarea>";
+    fs.files[apps + "/notes/app.json"] = R"({"name": "Notat til neste skift"})";
+    view.setApplets(findApplets(fs, apps));
+    clickButton(view, "sources");
+    require(view.message().find("notes") != std::string::npos && view.message().find("globe") == std::string::npos,
+            "Edit sources says which applets in apps/ are new");
+    scrollListToTop(view);
+    clickButton(view, "src-new");
+    while (view.buttons().size() && [&] {
+        for (const auto &b : view.buttons())
+            if (b.id == "src-kind")
+                return b.label.find("Applet") == std::string::npos;
+        return false;
+    }())
+        clickButton(view, "src-kind");
+    clickField(view, AdminView::Field::Address);
+    typeText(view, "nothere");
+    auto action = clickButton(view, "src-save");
+    require(action.kind == AdminView::Action::Kind::Nothing && view.message().find("apps/nothere") != std::string::npos,
+            "a folder that is not in apps/ cannot be approved");
+    for (int i = 0; i < 7; ++i)
+        view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::Backspace});
+    typeText(view, "notes");
+    action = clickButton(view, "src-save");
+    const CatalogApp *notes = action.settings.find("notat-til-neste-skift");
+    require(action.kind == AdminView::Action::Kind::SaveSettings && notes && notes->name == "Notat til neste skift" &&
+                notes->command == V{"wonderwall:applet", "notes"} && notes->sha256 == readApplet(fs, apps, "notes").sha256,
+            "Save approves the applet as it is now; its name comes from app.json");
+    view.onSettingsSaved(true, "");
+    require(!view.sourceDirty(), "approved: nothing to save");
+    fs.files[apps + "/notes/index.html"] = "<textarea autofocus></textarea>";
+    view.setApplets(findApplets(fs, apps));
+    require(view.sourceDirty() && buttonEnabled(view, "src-save"), "a changed applet can be approved again");
+    action = clickButton(view, "src-save");
+    require(action.kind == AdminView::Action::Kind::SaveSettings &&
+                action.settings.find("notat-til-neste-skift")->sha256 == readApplet(fs, apps, "notes").sha256,
+            "Save source approves the new version");
 }
 
 void testFitting()
@@ -2833,6 +3021,7 @@ int main()
     testAudioFocus();
     testAdminView();
     testSourceEditor();
+    testApplets();
     testFitting();
     testConfigCli();
     testPngDecoder();

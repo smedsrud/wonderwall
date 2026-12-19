@@ -24,6 +24,9 @@ Files
   scramble-v1.png .. v3.png     scramble pictures (not in the lite build, where TV
                                 static is the only look)
   scramble-v4.txt               the text of the scramble crawl
+  apps/                         applets: web pages that run in cells once approved
+                                in Admin View (Edit sources, + New source, Type:
+                                Applet). apps/example/ shows what one gets.
   wonderwall.log                written while it runs: send it along with a problem.
                                 It says which apps started and stopped (and why),
                                 which windows went into which cell, what an edit
