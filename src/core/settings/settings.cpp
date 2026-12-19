@@ -1,6 +1,7 @@
 #include "core/settings/settings.h"
 
 #include "core/json/json.h"
+#include "core/ui/globe.h"
 
 #include <algorithm>
 #include <cctype>
@@ -276,6 +277,7 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Feed: return "News feed";
     case SourceKind::Program: return "Program";
     case SourceKind::Clock: return "Clock";
+    case SourceKind::Globe: return "Globe";
     }
     return "?";
 }
@@ -284,6 +286,8 @@ SourceKind sourceKind(const std::vector<std::string> &command)
 {
     if (!command.empty() && command.front() == "wonderwall:clock")
         return SourceKind::Clock;
+    if (ui::isGlobeCommand(command))
+        return SourceKind::Globe;
     if (!command.empty() && command.front() == "wonderwall:rss")
         return SourceKind::Feed;
     if (!browserAppUrl(command).empty())
@@ -295,7 +299,8 @@ std::string sourceAddress(const std::vector<std::string> &command)
 {
     switch (sourceKind(command)) {
     case SourceKind::Web: return browserAppUrl(command);
-    case SourceKind::Feed: {
+    case SourceKind::Feed:
+    case SourceKind::Globe: {
         std::string urls;
         for (std::size_t i = 1; i < command.size(); ++i)
             urls += (urls.empty() ? "" : " ") + command[i];
@@ -368,6 +373,16 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     case SourceKind::Clock:
         *out = {"wonderwall:clock"};
         return true;
+    case SourceKind::Globe: {
+        std::vector<std::string> command{"wonderwall:globe"};
+        for (const auto &option : words(addr))
+            command.push_back(option);
+        std::string why;
+        if (!ui::globeOptions(command, nullptr, &why))
+            return fail(error, why);
+        *out = std::move(command);
+        return true;
+    }
     case SourceKind::Feed: {
         const auto urls = words(addr);
         if (urls.empty())

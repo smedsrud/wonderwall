@@ -115,6 +115,12 @@ Built-in apps
 -------------
 
   wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:globe OPTION.. the Earth, drawn as lines, turning, with the pins of
+                            pins.json (in this folder). Options: rotate=6
+                            (degrees a second, 0 = still), focus=LAT,LON,
+                            zoom=1 (0.5 to 8), pins=FILE. A pin:
+                            {"name": "Oslo", "lat": 59.91, "lon": 10.75,
+                             "color": "red", "status": "ok|warn|alert"}
   wonderwall:rss URL ...    news from RSS or Atom feeds: a ticker in a low cell,
                             one story at a time in a bigger one
 
