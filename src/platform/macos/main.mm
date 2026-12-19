@@ -2924,6 +2924,10 @@ void fitVideo(int cellId, double shape)
                 [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
             return value;
         };
+        // The page must be seen: WebKit holds back the timers of a page that is
+        // covered (Admin View covers the whole of a small screen, as in CI).
+        const bool adminShown = self.adminWindow.visible;
+        [self.adminWindow orderOut:nil];
         const std::string resumed = at("0");
         videoPlaces.remember(resumed, 600, 3600, static_cast<std::int64_t>(std::time(nullptr)));
         std::string error;
@@ -2946,6 +2950,8 @@ void fitVideo(int cellId, double shape)
         backend.requestStop(1);
         videoPlaces = {};
         videoPlacesDirty = false; // nothing of this in the file
+        if (adminShown)
+            [self.adminWindow orderFront:nil];
     }
     // The clock: drawn by the wall in its cell, no process.
     {
