@@ -108,9 +108,12 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
 // (wonderwall:applet FOLDER) become browser commands for their cell, if their
 // folder in `appsFolder` is still the one approved (see core/applet/applet.h);
 // without it they are left as they are (to check a profile, not to run it).
+// An applet gets the wall's text sizes (the profile's textSize, or one made
+// from `screenHeight`), and its app's aspectMin/aspectMax/minLines/textLevel
+// are set from its app.json "size".
 class FileSystem;
 void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs = nullptr,
-                 const std::string &appsFolder = {});
+                 const std::string &appsFolder = {}, int screenHeight = 1080);
 
 // Advice, not errors: e.g. two cells running the same browser without a
 // separate profile directory, so the second window would open in the first

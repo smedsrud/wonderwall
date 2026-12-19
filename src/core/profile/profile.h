@@ -6,6 +6,7 @@
 // {
 //   "version": 1,
 //   "restart": true,
+//   "textSize": 28,                     (optional: the wall's text size in px)
 //   "layout": { ...LayoutModel JSON... },
 //   "apps": [ { "cell": 1, "app": "browser" },
 //             { "cell": 2, "name": "Clock", "command": ["xclock"] } ]
@@ -30,12 +31,20 @@ struct AppSpec
     std::string appId;                // catalog reference; command filled in by resolveApps()
     std::vector<std::string> command; // argv
     std::string problem;              // set by resolveApps(); not saved
+    // An applet's wishes for its cell (its app.json "size"), set by
+    // resolveApps(); not saved. 0: no wish.
+    double aspectMin = 0, aspectMax = 0; // width / height it would like, as a range
+    int minLines = 0;                    // lines of text it needs at its text level
+    int textLevel = 1;                   // ui::TextLevel of those lines (0 display, 1 body, 2 small)
 };
 
 struct Profile
 {
     LayoutModel layout;
     bool restart = true;
+    // The wall's text size in pixels (ui::typographyFor); 0: made from the
+    // screen's height. A property of the screen and the room it is in.
+    int textSize = 0;
     std::vector<AppSpec> apps;
 
     const AppSpec *appForCell(int cellId) const noexcept;

@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace ww {
 
@@ -61,28 +63,78 @@ bool collect(FileSystem &fs, const std::string &root, const std::string &relativ
     return true;
 }
 
+using Files = std::vector<std::pair<std::string, std::string>>; // relative path, bytes; sorted by path
+
+// Every file of the applet, read once, so what is hashed is what is copied.
+bool readFolder(FileSystem &fs, const std::string &root, Files *files, std::string *error)
+{
+    std::vector<std::string> paths;
+    if (!collect(fs, root, "", 0, &paths, error))
+        return false;
+    std::sort(paths.begin(), paths.end());
+    std::size_t total = 0;
+    files->clear();
+    for (const auto &path : paths) {
+        std::string bytes;
+        if (!fs.read(join(root, path), &bytes, error))
+            return fail(error, path + ": " + (error ? *error : std::string()));
+        total += bytes.size();
+        if (total > kMaxBytes)
+            return fail(error, "larger than " + std::to_string(kMaxBytes / (1024 * 1024)) + " MB");
+        files->emplace_back(path, std::move(bytes));
+    }
+    return true;
+}
+
 // The folder's hash: every file's path, size and bytes, in path order, so
 // that a renamed, added, removed or changed file changes it.
-bool folderHash(FileSystem &fs, const std::string &root, std::string *hex, std::string *error)
+std::string hashFiles(const Files &files)
 {
-    std::vector<std::string> files;
-    if (!collect(fs, root, "", 0, &files, error))
-        return false;
-    std::sort(files.begin(), files.end());
     std::string all;
-    for (const auto &file : files) {
-        std::string bytes;
-        if (!fs.read(join(root, file), &bytes, error))
-            return fail(error, file + ": " + (error ? *error : std::string()));
-        if (all.size() + bytes.size() > kMaxBytes)
-            return fail(error, "larger than " + std::to_string(kMaxBytes / (1024 * 1024)) + " MB");
-        all += file;
+    for (const auto &[path, bytes] : files) {
+        all += path;
         all.push_back('\0');
         all += std::to_string(bytes.size());
         all.push_back('\0');
         all += bytes;
     }
-    *hex = sha256Hex(all);
+    return sha256Hex(all);
+}
+
+constexpr const char *kReserved = "__wonderwall__"; // the copy's own folder (wall.css)
+
+bool readSize(const json::Value &size, AppletInfo *info, std::string *error)
+{
+    if (!size.isObject())
+        return fail(error, "app.json: 'size' must be an object (aspect, minLines, text)");
+    for (const auto &[key, value] : size.asObject()) {
+        if (key == "aspect") {
+            std::vector<std::string> shapes;
+            if (value.isString()) {
+                shapes = {value.asString()};
+            } else if (value.isArray() && value.asArray().size() == 2 && value.asArray()[0].isString() &&
+                       value.asArray()[1].isString()) {
+                shapes = {value.asArray()[0].asString(), value.asArray()[1].asString()};
+            } else {
+                return fail(error, "app.json: 'size.aspect' is a shape (\"16:9\") or a range ([\"1:1\", \"2:1\"])");
+            }
+            double a = 0, b = 0;
+            if (!parseAspect(shapes.front(), &a) || !parseAspect(shapes.back(), &b))
+                return fail(error, "app.json: 'size.aspect' must be shapes such as \"16:9\" or \"1:1\"");
+            info->aspectMin = std::min(a, b);
+            info->aspectMax = std::max(a, b);
+        } else if (key == "minLines") {
+            if (!value.isNumber() || value.asNumber() < 1 || value.asNumber() > 200 ||
+                value.asNumber() != static_cast<int>(value.asNumber()))
+                return fail(error, "app.json: 'size.minLines' must be a whole number, 1 to 200");
+            info->minLines = static_cast<int>(value.asNumber());
+        } else if (key == "text") {
+            if (!value.isString() || !ui::parseTextLevel(value.asString(), &info->textLevel))
+                return fail(error, "app.json: 'size.text' is display, body or small");
+        } else {
+            return fail(error, "app.json: unknown field 'size." + key + "' (aspect, minLines, text)");
+        }
+    }
     return true;
 }
 
@@ -104,8 +156,11 @@ bool readManifest(const std::string &text, AppletInfo *info, std::string *error)
             if (!value.isBool())
                 return fail(error, "app.json: 'network' must be true or false");
             info->network = value.asBool();
+        } else if (key == "size") {
+            if (!readSize(value, info, error))
+                return false;
         } else {
-            return fail(error, "app.json: unknown field '" + key + "' (name, group, description, network)");
+            return fail(error, "app.json: unknown field '" + key + "' (name, group, description, network, size)");
         }
     }
     return true;
@@ -205,7 +260,8 @@ std::string appletsFolderFor(const std::string &settingsPath)
     return cut == std::string::npos ? std::string("apps") : settingsPath.substr(0, cut + 1) + "apps";
 }
 
-AppletInfo readApplet(FileSystem &fs, const std::string &appsFolder, const std::string &folder)
+namespace {
+AppletInfo readAppletFiles(FileSystem &fs, const std::string &appsFolder, const std::string &folder, Files *files)
 {
     AppletInfo info;
     info.folder = folder;
@@ -224,9 +280,24 @@ AppletInfo readApplet(FileSystem &fs, const std::string &appsFolder, const std::
         info.problem = error;
         return info;
     }
-    if (!folderHash(fs, root, &info.sha256, &error))
+    if (!readFolder(fs, root, files, &error)) {
         info.problem = "apps/" + folder + ": " + error;
+        return info;
+    }
+    for (const auto &file : *files)
+        if (file.first.rfind(std::string(kReserved) + "/", 0) == 0 || file.first == kReserved) {
+            info.problem = "apps/" + folder + " has a folder " + kReserved + ", which is WonderWall's";
+            return info;
+        }
+    info.sha256 = hashFiles(*files);
     return info;
+}
+}
+
+AppletInfo readApplet(FileSystem &fs, const std::string &appsFolder, const std::string &folder)
+{
+    Files files;
+    return readAppletFiles(fs, appsFolder, folder, &files);
 }
 
 std::vector<AppletInfo> findApplets(FileSystem &fs, const std::string &appsFolder)
@@ -252,12 +323,59 @@ std::string fileUrl(const std::string &absolutePath)
     return "file://" + percentEncode(path, true);
 }
 
+bool parseAspect(const std::string &text, double *aspect)
+{
+    const std::size_t colon = text.find(':');
+    char *end = nullptr;
+    const double w = std::strtod(text.c_str(), &end);
+    double h = 1;
+    if (colon != std::string::npos) {
+        if (end != text.c_str() + colon)
+            return false;
+        const char *rest = text.c_str() + colon + 1;
+        h = std::strtod(rest, &end);
+        if (end == rest)
+            return false;
+    }
+    if (*end != '\0' || !(w > 0) || !(h > 0) || !(w / h > 0.2 && w / h < 5))
+        return false;
+    *aspect = w / h;
+    return true;
+}
+
+std::string withWallCss(const std::string &html, const std::string &href)
+{
+    const std::string link = "<link rel=\"stylesheet\" href=\"" + href + "\">";
+    std::string lower = html;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // First in <head>, so the applet's own styles come after it and win.
+    for (const char *tag : {"<head", "<html"}) {
+        std::size_t at = lower.find(tag);
+        while (at != std::string::npos) {
+            const char next = at + std::strlen(tag) < lower.size() ? lower[at + std::strlen(tag)] : '\0';
+            if (next == '>' || next == ' ' || next == '\t' || next == '\n' || next == '\r') {
+                const std::size_t close = lower.find('>', at);
+                if (close == std::string::npos)
+                    break;
+                const bool head = std::string(tag) == "<head";
+                return html.substr(0, close + 1) + (head ? link : "<head>" + link + "</head>") + html.substr(close + 1);
+            }
+            at = lower.find(tag, at + 1);
+        }
+    }
+    return link + html;
+}
+
 bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &appsFolder, const CatalogApp &entry,
-                   int cell, std::vector<std::string> *out, std::string *error)
+                   int cell, const ui::Typography &typography, std::vector<std::string> *out, std::string *error,
+                   AppletInfo *infoOut)
 {
     if (entry.command.size() < 2 || entry.command.front() != kAppletCommand)
         return fail(error, "'" + entry.id + "' is not an applet");
-    const AppletInfo applet = readApplet(fs, appsFolder, entry.command[1]);
+    Files files;
+    const AppletInfo applet = readAppletFiles(fs, appsFolder, entry.command[1], &files);
+    if (infoOut)
+        *infoOut = applet;
     if (!applet.problem.empty())
         return fail(error, "applet '" + entry.id + "': " + applet.problem);
     if (entry.sha256.empty())
@@ -265,6 +383,36 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
     if (applet.sha256 != entry.sha256)
         return fail(error, "applet '" + entry.id + "' (apps/" + applet.folder +
                                ") has changed since it was approved; approve it again in Admin View (Edit sources)");
+    // Its own browser profile per cell: two cells can run the same applet.
+    std::vector<std::string> command;
+    if (!browserCommand(settings, "applet-" + entry.id + "-cell" + std::to_string(cell), "about:blank", &command, error))
+        return fail(error, "applet '" + entry.id + "': " + (error ? *error : std::string()));
+    std::string profileDir;
+    for (const auto &arg : command)
+        if (arg.rfind("--user-data-dir=", 0) == 0)
+            profileDir = arg.substr(16);
+    if (profileDir.empty())
+        return fail(error, "applet '" + entry.id + "': the catalog's web page has no --user-data-dir to put the applet next to");
+
+    // The copy that runs: what was hashed, with the wall's stylesheet. Its
+    // folder is named by the hash and the text size, so it never holds an
+    // older version's files.
+    const std::string copy = join(join(profileDir, "WonderWall-applet"),
+                                  applet.sha256.substr(0, 16) + "-t" + std::to_string(typography.body));
+    std::string html;
+    for (const auto &[path, bytes] : files) {
+        std::string content = bytes;
+        if (path == "index.html")
+            content = withWallCss(bytes, std::string(kReserved) + "/wall.css");
+        const std::string target = join(copy, path);
+        const std::size_t slash = target.find_last_of("/\\");
+        if (!fs.makeFolders(target.substr(0, slash), error) || !fs.writeAtomic(target, content, error))
+            return fail(error, "applet '" + entry.id + "': cannot write its copy: " + (error ? *error : std::string()));
+    }
+    if (!fs.makeFolders(join(copy, kReserved), error) ||
+        !fs.writeAtomic(join(join(copy, kReserved), "wall.css"), ui::wallCss(typography), error))
+        return fail(error, "applet '" + entry.id + "': cannot write its copy: " + (error ? *error : std::string()));
+
     std::string query;
     for (std::size_t i = 2; i < entry.command.size(); ++i) { // key=value, from the catalog
         const std::string &word = entry.command[i];
@@ -273,12 +421,12 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
         if (eq != std::string::npos)
             query += "=" + percentEncode(word.substr(eq + 1), false);
     }
-    query += (query.empty() ? "?" : "&") + std::string("cell=") + std::to_string(cell);
-    const std::string url = fileUrl(join(join(appsFolder, applet.folder), "index.html")) + query;
-    // Its own browser profile per cell: two cells can run the same applet.
-    std::vector<std::string> command;
-    if (!browserCommand(settings, "applet-" + entry.id + "-cell" + std::to_string(cell), url, &command, error))
-        return fail(error, "applet '" + entry.id + "': " + (error ? *error : std::string()));
+    query += (query.empty() ? "?" : "&") + std::string("cell=") + std::to_string(cell) +
+             "&textSize=" + std::to_string(typography.body);
+    const std::string url = fileUrl(join(copy, "index.html")) + query;
+    for (auto &arg : command)
+        if (arg.rfind("--app=", 0) == 0)
+            arg = "--app=" + url;
     if (!applet.network) { // nowhere to go: every address goes to a closed port
         command.push_back("--proxy-server=127.0.0.1:9");
         command.push_back("--proxy-bypass-list=<-loopback>");

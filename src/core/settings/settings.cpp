@@ -508,8 +508,10 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     return fail(error, "Unknown kind of source.");
 }
 
-void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, const std::string &appsFolder)
+void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, const std::string &appsFolder,
+                 int screenHeight)
 {
+    const ui::Typography typography = ui::typographyFor(profile->textSize, screenHeight);
     for (auto &app : profile->apps) {
         if (!app.appId.empty()) {
             const CatalogApp *entry = settings.find(app.appId);
@@ -522,10 +524,16 @@ void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, con
             if (app.name.empty())
                 app.name = entry->name;
             std::string why;
-            if (fs && sourceKind(entry->command) == SourceKind::Applet &&
-                !appletCommand(settings, *fs, appsFolder, *entry, app.cell, &app.command, &why)) {
-                app.command.clear();
-                app.problem = why;
+            AppletInfo applet;
+            if (fs && sourceKind(entry->command) == SourceKind::Applet) {
+                if (!appletCommand(settings, *fs, appsFolder, *entry, app.cell, typography, &app.command, &why, &applet)) {
+                    app.command.clear();
+                    app.problem = why;
+                }
+                app.aspectMin = applet.aspectMin;
+                app.aspectMax = applet.aspectMax;
+                app.minLines = applet.minLines;
+                app.textLevel = static_cast<int>(applet.textLevel);
             }
         } else if (!settings.allowCustomCommands) {
             app.command.clear();

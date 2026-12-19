@@ -68,6 +68,8 @@ std::string Profile::toJson() const
     json::Value root;
     root.set("version", json::Value::number(1));
     root.set("restart", json::Value::boolean(restart));
+    if (textSize > 0)
+        root.set("textSize", json::Value::number(textSize));
     root.set("layout", layout.toJsonValue());
     json::Value list = json::Value::array();
     for (const auto &app : apps) {
@@ -101,7 +103,7 @@ bool Profile::fromJson(const std::string &text, Profile *out, std::string *error
         return fail(error, "Unsupported profile version.");
     for (const auto &member : root.asObject()) {
         const auto &key = member.first;
-        if (key != "version" && key != "restart" && key != "layout" && key != "apps")
+        if (key != "version" && key != "restart" && key != "textSize" && key != "layout" && key != "apps")
             return fail(error, "Unknown profile field '" + key + "'.");
     }
 
@@ -110,6 +112,12 @@ bool Profile::fromJson(const std::string &text, Profile *out, std::string *error
         if (!restart->isBool())
             return fail(error, "'restart' must be true or false.");
         candidate.restart = restart->asBool();
+    }
+    if (const json::Value *size = root.find("textSize")) {
+        const double v = size->isNumber() ? size->asNumber() : -1;
+        if (v != 0 && (v < 8 || v > 400 || v != static_cast<int>(v)))
+            return fail(error, "'textSize' must be a whole number of pixels, 8 to 400 (or 0: from the screen).");
+        candidate.textSize = static_cast<int>(v);
     }
     const json::Value *layout = root.find("layout");
     if (!layout)

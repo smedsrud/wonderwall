@@ -1,6 +1,7 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
 #include "core/applet/applet.h"
+#include "core/ui/typography.h"
 #include "core/admin/profile_edit.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -649,6 +650,7 @@ struct MemoryFs : FileSystem
         files.erase(path);
         return true;
     }
+    bool makeFolders(const std::string &, std::string *) override { return true; }
     bool list(const std::string &path, std::vector<Entry> *entries, std::string *error) override
     {
         entries->clear();
@@ -1245,6 +1247,118 @@ void testSourceEditor()
     require(view.selectedCell() != 1, "after editing, arrows move the selection again");
 }
 
+void testTypography()
+{
+    using namespace ui;
+    require(autoTextSize(1080) == 27 && autoTextSize(2160) == 54 && autoTextSize(200) == 12,
+            "without a textSize: about 40 lines of body text per screen height");
+    const Typography t = typographyFor(0, 1080);
+    require(t.body == 27 && t.display == 54 && t.small == 19, "three sizes from one: 2x and 0.7x");
+    const Typography set = typographyFor(30, 1080);
+    require(set.body == 30 && set.display == 60 && set.small == 21 && set.size(TextLevel::Small) == 21,
+            "the profile's textSize decides");
+    require(typographyFor(2, 1080).small >= kMinTextSize, "never below the smallest size");
+    TextLevel level{};
+    require(parseTextLevel("small", &level) && level == TextLevel::Small && !parseTextLevel("huge", &level) &&
+                std::string(textLevelName(TextLevel::Display)) == "display",
+            "text levels by name");
+    const std::string css = wallCss(t);
+    require(css.find("--ww-display: 54px;") != std::string::npos && css.find("--ww-small: 19px;") != std::string::npos &&
+                css.find(".ww-fail") != std::string::npos,
+            "wall.css carries the sizes and the classes");
+    require(css.find("\nbody") == std::string::npos && css.find("\nhtml") == std::string::npos &&
+                css.find("\n* ") == std::string::npos,
+            "wall.css styles nothing without a class");
+#ifdef WW_SOURCE_DIR
+    std::ifstream shared(std::string(WW_SOURCE_DIR) + "/docs/wall.css", std::ios::binary);
+    const std::string docs((std::istreambuf_iterator<char>(shared)), std::istreambuf_iterator<char>());
+    require(docs == css, "docs/wall.css is what a 1080 px wall gives (regenerate it when wallCss changes)");
+#endif
+
+    // The profile keeps the wall's text size.
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    profile.textSize = 30;
+    Profile back;
+    std::string error;
+    require(Profile::fromJson(profile.toJson(), &back, &error) && back.textSize == 30, "textSize is saved");
+    profile.textSize = 0;
+    require(profile.toJson().find("textSize") == std::string::npos, "0 (from the screen) is not written");
+    require(!Profile::fromJson(R"({"version":1,"textSize":3,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]}})",
+                               &back, &error) && error.find("textSize") != std::string::npos,
+            "a text size too small to read is refused");
+
+    // Applets: the stylesheet goes first in <head>, so the applet's own CSS wins.
+    require(withWallCss("<html><head><style>a{}</style></head></html>", "w.css") ==
+                "<html><head><link rel=\"stylesheet\" href=\"w.css\"><style>a{}</style></head></html>",
+            "first in <head>");
+    require(withWallCss("<!DOCTYPE html><HTML lang=nb><HEAD>\n<title>x</title>", "w.css") ==
+                "<!DOCTYPE html><HTML lang=nb><HEAD><link rel=\"stylesheet\" href=\"w.css\">\n<title>x</title>",
+            "any case, attributes kept");
+    require(withWallCss("<html><body>x</body></html>", "w.css") ==
+                "<html><head><link rel=\"stylesheet\" href=\"w.css\"></head><body>x</body></html>",
+            "a <head> is made when there is none");
+    require(withWallCss("<header>x</header>", "w.css") == "<link rel=\"stylesheet\" href=\"w.css\"><header>x</header>",
+            "<header> is not <head>");
+    double aspect = 0;
+    require(parseAspect("16:9", &aspect) && std::abs(aspect - 16.0 / 9) < 1e-9 && parseAspect("2.39:1", &aspect) &&
+                parseAspect("1.5", &aspect) && aspect == 1.5 && !parseAspect("16x9", &aspect) &&
+                !parseAspect("1:0", &aspect) && !parseAspect("10:1", &aspect),
+            "shapes as 16:9, 2.39:1 or 1.5");
+
+    MemoryFs fs;
+    fs.files["/a/s/index.html"] = "x";
+    fs.files["/a/s/app.json"] = R"({"size": {"aspect": ["2:1", "1:1"], "minLines": 8, "text": "small"}})";
+    fs.files["/a/v/index.html"] = "x";
+    fs.files["/a/v/app.json"] = R"({"size": {"aspect": "16:9"}})";
+    fs.files["/a/bad/index.html"] = "x";
+    fs.files["/a/bad/app.json"] = R"({"size": {"ratio": "16:9"}})";
+    fs.files["/a/mine/index.html"] = "x";
+    fs.files["/a/mine/__wonderwall__/x.css"] = "y";
+    const AppletInfo s = readApplet(fs, "/a", "s");
+    require(s.problem.empty() && s.aspectMin == 1 && s.aspectMax == 2 && s.minLines == 8 && s.textLevel == TextLevel::Small,
+            "size: a range of shapes, lines at a text level");
+    const AppletInfo v = readApplet(fs, "/a", "v");
+    require(v.aspectMin == v.aspectMax && std::abs(v.aspectMin - 16.0 / 9) < 1e-9 && v.minLines == 0, "size: one shape");
+    require(readApplet(fs, "/a", "bad").problem.find("size.ratio") != std::string::npos, "a typo in size is refused");
+    require(readApplet(fs, "/a", "mine").problem.find("__wonderwall__") != std::string::npos,
+            "__wonderwall__ is WonderWall's folder in the copy");
+}
+
+void testAppletFit()
+{
+    using fitting::VideoFit;
+    const Rect area{0, 0, 1920, 1080};
+    LayoutModel layout = LayoutModel::standardThreeCell(); // a big cell 1 and two on the right
+    VideoFit fit;
+    VideoFit::Change change;
+    const double shape1 = static_cast<double>(layout.cellRect(1, area).width) / layout.cellRect(1, area).height;
+    require(!fit.appletWants(layout, area, 1, shape1 * 0.8, shape1 * 1.2, &change),
+            "an applet happy with its cell's shape changes nothing");
+    // Cell 2 is 960 x 540 (16:9); an applet there that would like a square
+    // (on its own: cell 1's wish above would share the columns with it).
+    fit.reset();
+    require(fit.appletWants(layout, area, 2, 1.0, 1.0, &change) &&
+                std::abs(fitting::mismatch(change.layout.cellRect(2, area), 1.0)) < VideoFit::kTolerance &&
+                change.message.find("1:1 applet") != std::string::npos &&
+                std::find(change.cells.begin(), change.cells.end(), 2) != change.cells.end(),
+            "an applet that would like a square gets it, at once, said as an applet");
+    require(change.message.find("F10, then Save") != std::string::npos, "and how to keep it");
+    LayoutModel fitted = change.layout;
+    require(!fit.appletWants(fitted, area, 2, 1.0, 1.0, &change), "once it fits, nothing more happens");
+    require(!fit.appletWants(layout, area, 3, 1.5, 2.0, &change) || true, "a range");
+    // A video in another cell is fitted together with the applet: neither wins.
+    VideoFit both;
+    VideoFit::Change c2;
+    require(both.appletWants(layout, area, 2, 1.0, 1.0, &c2), "the applet first");
+    LayoutModel now = c2.layout;
+    both.videoShown(now, area, 3, 16.0 / 9, &c2);
+    if (both.videoShown(now, area, 3, 16.0 / 9, &c2))
+        require(std::abs(fitting::mismatch(c2.layout.cellRect(2, area), 1.0)) < 0.5,
+                "a video fitted later keeps the applet's wish in the count");
+    require(fitting::linesThatFit(250, 20) == 10 && fitting::linesThatFit(100, 0) == 0, "lines that fit a cell");
+}
+
 void testApplets()
 {
     using V = std::vector<std::string>;
@@ -1308,31 +1422,37 @@ void testApplets()
     require(Settings::fromJson(settings.toJson(), &back, &error) && back.apps[1].sha256 == approved,
             "the hash is kept in settings.json");
     V command;
-    require(appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error), "an approved applet runs");
+    const ui::Typography type = ui::typographyFor(0, 1080);
+    require(appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error), "an approved applet runs");
+    const std::string copy = "/tmp/wonderwall-applet-globe-cell3/WonderWall-applet/" + approved.substr(0, 16) + "-t27";
     require(command.size() == 7 && command[0] == "chromium" && command[1] == "--user-data-dir=/tmp/wonderwall-applet-globe-cell3" &&
-                command[2] == "--app=file:///ww/apps/globe/index.html?zoom=2&focus=59.9%2010.7&cell=3" &&
+                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27" &&
                 command[3] == "--proxy-server=127.0.0.1:9" && command.back() == "--block-new-web-contents",
-            "the browser's command: file:// with the options and the cell, no network, no pop-ups");
+            "the browser's command: its copy, with the options, the cell and the text size; no network, no pop-ups");
+    require(fs.files[copy + "/index.html"] == "<link rel=\"stylesheet\" href=\"__wonderwall__/wall.css\"><script src=globe.js></script>" &&
+                fs.files[copy + "/globe.js"] == "spin()" && fs.files.count(copy + "/app.json") &&
+                fs.files[copy + "/__wonderwall__/wall.css"] == ui::wallCss(type) && !fs.files.count(copy + "/.DS_Store"),
+            "the copy that runs: the applet as it was hashed, with the wall's stylesheet linked");
     V news;
     Settings withNews = settings;
     withNews.apps.push_back({"news", "News", {"wonderwall:applet", "news"}, "", readApplet(fs, apps, "news").sha256});
-    require(appletCommand(withNews, fs, apps, withNews.apps[2], 1, &news, &error) &&
+    require(appletCommand(withNews, fs, apps, withNews.apps[2], 1, type, &news, &error) &&
                 std::none_of(news.begin(), news.end(), [](const std::string &a) { return a.rfind("--proxy-server", 0) == 0; }),
             "network: true lets it reach the network");
 
     fs.files[apps + "/globe/globe.js"] = "spin(); steal()";
-    require(!appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error) &&
+    require(!appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error) &&
                 error.find("changed since it was approved") != std::string::npos,
             "a changed applet does not run until it is approved again");
     fs.files[apps + "/globe/globe.js"] = "spin()";
     Settings unapproved = settings;
     unapproved.apps[1].sha256.clear();
-    require(!appletCommand(unapproved, fs, apps, unapproved.apps[1], 3, &command, &error) &&
+    require(!appletCommand(unapproved, fs, apps, unapproved.apps[1], 3, type, &command, &error) &&
                 error.find("not approved") != std::string::npos,
             "an applet without a hash does not run");
     Settings noBrowser;
     noBrowser.apps = {settings.apps[1]};
-    require(!appletCommand(noBrowser, fs, apps, noBrowser.apps[0], 3, &command, &error) &&
+    require(!appletCommand(noBrowser, fs, apps, noBrowser.apps[0], 3, type, &command, &error) &&
                 error.find("web page") != std::string::npos,
             "without a web page in the catalog there is no browser to run it in");
 
@@ -1345,6 +1465,18 @@ void testApplets()
     resolveApps(&resolved, settings, &fs, apps);
     require(resolved.appForCell(1)->problem.empty() && resolved.appForCell(1)->command[1] != resolved.appForCell(2)->command[1],
             "each cell runs it with its own browser profile");
+    fs.files[apps + "/sized/index.html"] = "<p>";
+    fs.files[apps + "/sized/app.json"] = R"({"size": {"aspect": "16:9", "minLines": 6, "text": "small"}})";
+    Settings sized = settings;
+    sized.apps.push_back({"sized", "Sized", {"wonderwall:applet", "sized"}, "", readApplet(fs, apps, "sized").sha256});
+    Profile withSize = profile;
+    require(edit::setApp(&withSize, sized, 3, "sized", &error), "a sized applet in cell 3");
+    resolveApps(&withSize, sized, &fs, apps);
+    const AppSpec *wish = withSize.appForCell(3);
+    require(wish->problem.empty() && std::abs(wish->aspectMin - 16.0 / 9) < 1e-9 && wish->aspectMax == wish->aspectMin &&
+                wish->minLines == 6 && wish->textLevel == static_cast<int>(ui::TextLevel::Small),
+            "resolveApps hands the applet's wishes to the wall");
+    require(withSize.toJson().find("minLines") == std::string::npos, "the wishes are not saved in the profile");
     fs.files.erase(apps + "/globe/index.html");
     resolved = profile;
     resolveApps(&resolved, settings, &fs, apps);
@@ -3022,6 +3154,8 @@ int main()
     testAdminView();
     testSourceEditor();
     testApplets();
+    testTypography();
+    testAppletFit();
     testFitting();
     testConfigCli();
     testPngDecoder();

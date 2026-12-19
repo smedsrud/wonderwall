@@ -64,21 +64,36 @@ public:
     // A shape counts when it is reported twice in a row (not a short ad).
     // true: the layout should become `change->layout`.
     bool videoShown(const LayoutModel &layout, const Rect &area, int cellId, double aspect, Change *change);
+    // Cell `cellId` runs an applet that would like a shape between
+    // `aspectMin` and `aspectMax` (its app.json size.aspect; equal: one
+    // shape). It counts at once, as the shape in the range nearest the
+    // cell's own, and is fitted together with every video and applet: a
+    // wish, not an order, so it gets the same treatment as the others.
+    bool appletWants(const LayoutModel &layout, const Rect &area, int cellId, double aspectMin, double aspectMax,
+                     Change *change);
     // The cell's page stopped, or a new profile came: fit again next time.
     void forget(int cellId)
     {
         shapes_.erase(cellId);
         seen_.erase(cellId);
+        applets_.erase(cellId);
     }
     void reset()
     {
         shapes_.clear();
         seen_.clear();
+        applets_.clear();
     }
 
 private:
+    bool refit(const LayoutModel &layout, const Rect &area, Change *change);
     std::map<int, double> shapes_; // cell -> the shape of the video it plays (counted in the fit)
     std::map<int, double> seen_;   // cell -> the shape it reported last
+    std::map<int, bool> applets_;  // cell -> its shape is an applet's wish, not a video
 };
+
+// How many lines of text at `fontSize` pixels fit in a cell this high
+// (lines are 1.25 times the font size, as in wall.css).
+int linesThatFit(int cellHeight, int fontSize);
 
 } // namespace ww::fitting

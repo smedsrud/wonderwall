@@ -41,6 +41,14 @@ public:
             *error = "listing folders is not supported here";
         return false;
     }
+    // Make folder `path` and any missing folders above it.
+    virtual bool makeFolders(const std::string &path, std::string *error)
+    {
+        (void)path;
+        if (error)
+            *error = "making folders is not supported here";
+        return false;
+    }
 };
 
 enum class ProfileSource { Profile, LastGood, Default };

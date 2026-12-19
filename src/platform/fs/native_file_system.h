@@ -15,6 +15,7 @@ public:
                      std::string *error) override;
     bool remove(const std::string &path, std::string *error) override;
     bool list(const std::string &path, std::vector<Entry> *entries, std::string *error) override;
+    bool makeFolders(const std::string &path, std::string *error) override;
 };
 
 } // namespace ww

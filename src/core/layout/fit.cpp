@@ -331,9 +331,26 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
         return false;
     }
     shapes_[cellId] = aspect;
+    applets_[cellId] = false;
+    return refit(layout, area, change);
+}
 
-    // Every video cell together: rows and columns are shared, so they are
-    // fitted as one, as well as the grid allows.
+bool VideoFit::appletWants(const LayoutModel &layout, const Rect &area, int cellId, double aspectMin, double aspectMax,
+                           Change *change)
+{
+    if (!(aspectMin > 0.2 && aspectMax < 5 && aspectMin <= aspectMax) || !layout.findCell(cellId))
+        return false;
+    const Rect cell = layout.cellRect(cellId, area);
+    const double now = cell.height > 0 ? static_cast<double>(cell.width) / cell.height : aspectMin;
+    shapes_[cellId] = std::clamp(now, aspectMin, aspectMax); // the shape in its range nearest the cell's
+    applets_[cellId] = true;
+    return refit(layout, area, change);
+}
+
+bool VideoFit::refit(const LayoutModel &layout, const Rect &area, Change *change)
+{
+    // Every video and applet cell together: rows and columns are shared, so
+    // they are fitted as one, as well as the grid allows.
     for (auto it = shapes_.begin(); it != shapes_.end();)
         it = layout.findCell(it->first) ? std::next(it) : shapes_.erase(it);
     const double before = worstMismatch(layout, area, shapes_);
@@ -343,11 +360,13 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
     if (!fitAll(&trial, area, shapes_) || worstMismatch(trial, area, shapes_) > before - 0.01)
         return false; // no better than it is
     std::vector<int> moved;
-    bool all = true;
+    bool all = true, videos = false, applets = false;
     for (const auto &[id, shape] : shapes_) {
         const double now = std::abs(mismatch(trial.cellRect(id, area), shape));
-        if (std::abs(now - std::abs(mismatch(layout.cellRect(id, area), shape))) > 0.005)
+        if (std::abs(now - std::abs(mismatch(layout.cellRect(id, area), shape))) > 0.005) {
             moved.push_back(id);
+            (applets_[id] ? applets : videos) = true;
+        }
         all = all && now < kTolerance;
     }
     if (moved.empty())
@@ -357,10 +376,18 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
     const bool one = moved.size() == 1;
     change->message = cellList(moved) + (all ? (one ? " now fits its " : " now fit their ")
                                              : (one ? " fits its " : " fit their "));
-    change->message += one ? aspectName(shapes_[moved.front()]) + " video" : std::string("videos");
+    if (one)
+        change->message += aspectName(shapes_[moved.front()]) + (applets ? " applet" : " video");
+    else
+        change->message += videos && applets ? "videos and applets" : applets ? "applets" : "videos";
     change->message += all ? "." : " as well as the grid allows.";
     change->message += " To keep it: F10, then Save.";
     return true;
+}
+
+int linesThatFit(int cellHeight, int fontSize)
+{
+    return fontSize > 0 ? static_cast<int>(cellHeight / (fontSize * 1.25)) : 0;
 }
 
 } // namespace ww::fitting

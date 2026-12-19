@@ -185,6 +185,13 @@ bool NativeFileSystem::remove(const std::string &path, std::string *error)
     return true;
 }
 
+bool NativeFileSystem::makeFolders(const std::string &path, std::string *error)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(std::u8string(path.begin(), path.end())), ec);
+    return ec ? fail(error, path + ": " + ec.message()) : true;
+}
+
 bool NativeFileSystem::list(const std::string &path, std::vector<Entry> *entries, std::string *error)
 {
     entries->clear();

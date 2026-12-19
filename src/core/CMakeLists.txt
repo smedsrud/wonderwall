@@ -49,6 +49,8 @@ add_library(wonderwall_core STATIC
     ui/globe_data.cpp
     ui/ticker.cpp
     ui/truetype.cpp
+    ui/typography.cpp
+    ui/typography.h
     ui/truetype.h
     ui/ticker.h
     json/json.cpp
