@@ -2938,7 +2938,24 @@ void fitVideo(int cellId, double shape)
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
             t = currentTime(cell);
         }
+        const auto explain = [&](WallCell *c) { // what the page saw, when a check fails
+            if (!c || !c->web) {
+                std::printf("  (no page)\n");
+                return;
+            }
+            __block bool done = false;
+            [c->web evaluateJavaScript:@"(() => { const v = document.querySelector('video'); return JSON.stringify({script: !!window.__wwPlace, want: window.__wwResumeAt || null, video: !!v, d: v && v.duration, rs: v && v.readyState, t: v && v.currentTime, hidden: document.hidden, state: document.visibilityState, href: location.href.slice(0, 30)}); })()"
+                     completionHandler:^(id result, NSError *err) {
+                         std::printf("  page: %s %s\n", [result description].UTF8String ?: "-",
+                                     err ? err.localizedDescription.UTF8String : "");
+                         done = true;
+                     }];
+            for (auto until = Clock::now() + std::chrono::seconds(2); !done && Clock::now() < until;)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        };
         check(t == 600, "a page that loads again goes on where its video was");
+        if (t != 600)
+            explain(cell);
         backend.requestStop(1);
         const std::string told = at("700");
         backend.start(1, {"/Applications/Google Chrome.app", "--app=" + told}, &error);
@@ -2947,6 +2964,8 @@ void fitVideo(int cellId, double shape)
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
         const auto place = videoPlaces.placeFor(told);
         check(place && place->time == 700 && place->duration == 3600, "a page that plays tells where its video is");
+        if (!place)
+            explain(cell);
         backend.requestStop(1);
         videoPlaces = {};
         videoPlacesDirty = false; // nothing of this in the file
