@@ -104,6 +104,7 @@ const char *addressLabel(SourceKind kind)
     case SourceKind::Web: return "Address (https://...)";
     case SourceKind::Feed: return "Feed address (https://...; several: separated by spaces)";
     case SourceKind::Program: return "Program (its path, or its name if it is on the PATH)";
+    case SourceKind::Countdown: return "Counts down to (2026-12-24 18:00, 24.12.2026 18:00 or 18:00)";
     case SourceKind::Globe: return "Options (rotate=6 focus=LAT,LON zoom=1 pins=pins.json; all may be left out)";
     case SourceKind::Clock: return "Nothing to set: the clock is built in";
     case SourceKind::Incidents: break;
@@ -815,7 +816,7 @@ AdminView::Action AdminView::pressSource(const Button &button)
                    ": a name, its type and its address, then Save new source.";
     } else if (id == "src-kind") {
         static const SourceKind kinds[] = {SourceKind::Web, SourceKind::Feed, SourceKind::Program, SourceKind::Clock,
-                                           SourceKind::Incidents, SourceKind::Globe};
+                                           SourceKind::Countdown, SourceKind::Incidents, SourceKind::Globe};
         std::size_t next = 0;
         for (std::size_t i = 0; i < std::size(kinds); ++i)
             if (kinds[i] == src_.draft.kind)

@@ -194,6 +194,24 @@
       ]
     },
     {
+      "id": "clock-tenths",
+      "name": "Klokke med tideler",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:clock",
+        "tenths"
+      ]
+    },
+    {
+      "id": "countdown-christmas",
+      "name": "Nedtelling til jul",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:countdown",
+        "2026-12-24 17:00"
+      ]
+    },
+    {
       "id": "days-without-incidents",
       "name": "Days without incidents",
       "group": "Verktøy",

@@ -108,6 +108,10 @@ struct WallCell {
     NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
     std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    bool clockTenths = false;        // ... with tenths of a second ("wonderwall:clock", "tenths")
+    bool countdown = false;          // the built-in countdown ("wonderwall:countdown", TARGET) is shown
+    double countdownTarget = 0;      // its target, seconds since 1970
+    double countdownWindow = 0;      // seconds over which its digits turn red
     bool incidents = false;          // the built-in sign ("wonderwall:incidents") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
@@ -176,8 +180,8 @@ bool wallFullScreen()
 {
     for (const auto &app : profile.apps) {
         if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command) &&
-            !ww::ui::isIncidentsCommand(app.command) && !ww::ui::isGlobeCommand(app.command) &&
-            !ww::ui::isTickerCommand(app.command))
+            !ww::ui::isCountdownCommand(app.command) && !ww::ui::isIncidentsCommand(app.command) &&
+            !ww::ui::isGlobeCommand(app.command) && !ww::ui::isTickerCommand(app.command))
             return false;
     }
     return true;
@@ -232,6 +236,19 @@ public:
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
             return startWeb(*cell, url, ww::wantsVideoFullscreen(command), error);
+        if (ww::ui::isCountdownCommand(command)) { // drawn by the wall itself, no process
+            std::time_t target = 0;
+            if (!ww::ui::parseCountdownTarget(command[1], std::time(nullptr), &target, error))
+                return false;
+            cell->countdown = true;
+            cell->countdownTarget = static_cast<double>(target);
+            cell->countdownWindow = std::clamp(cell->countdownTarget - ww::ui::epochSeconds(), 0.0, 3600.0);
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            log("cell %d: counting down to %s", cellId, ww::ui::countdownTargetLabel(target).c_str());
+            return true;
+        }
         if (ww::ui::isIncidentsCommand(command)) { // drawn by the wall itself, no process
             cell->incidents = true;
             cell->builtinExited = false;
@@ -243,6 +260,7 @@ public:
         }
         if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(command);
             cell->builtinExited = false;
             cell->pid = 0;
             cell->placed = true;
@@ -363,7 +381,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
+        if (cell->clock || cell->countdown || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -376,6 +394,7 @@ public:
     static void stopBuiltin(WallCell &cell)
     {
         cell.clock = false;
+        cell.countdown = false;
         cell.incidents = false;
         cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
         cell.globe.reset();
@@ -400,7 +419,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
+        if (cell->clock || cell->countdown || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -1286,8 +1305,18 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             ww::ui::FontMetrics metrics;
             metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
             metrics.lineHeight = line;
-            ww::ui::renderClock(&list, r, ww::ui::localClock(now), ww::ui::utcClock(now), ww::ui::utcOffsetMinutes(now),
-                                metrics);
+            const double precise = ww::ui::epochSeconds();
+            ww::ui::renderClock(&list, r, wc->clockTenths ? ww::ui::localClockTenths(precise) : ww::ui::localClock(now),
+                                wc->clockTenths ? ww::ui::utcClockTenths(precise) : ww::ui::utcClock(now),
+                                ww::ui::utcOffsetMinutes(now), metrics);
+            continue;
+        }
+        if (const WallCell *wc = findCell(id); wc && wc->countdown) {
+            ww::ui::FontMetrics metrics;
+            metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
+            metrics.lineHeight = line;
+            ww::ui::renderCountdown(&list, r, wc->countdownTarget - ww::ui::epochSeconds(), wc->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(wc->countdownTarget)), metrics);
             continue;
         }
         if (const WallCell *wc = findCell(id); wc && wc->ticker) {
@@ -1325,7 +1354,8 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
             const WallCell *wc = findCell(layoutCells[i].id);
-            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->incidents || wc->ticker || wc->globe)))
+            if (profile.appForCell(layoutCells[i].id) ||
+                (wc && (wc->clock || wc->countdown || wc->incidents || wc->ticker || wc->globe)))
                 continue;
             const ww::Rect r = rects[i];
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
@@ -2120,6 +2150,12 @@ void fitVideo(int cellId, double shape)
                         static_cast<int>(self.wallView.bounds.size.height)};
     const double now = wallSeconds();
     for (const auto &cell : cells) {
+        if ((cell.clock && cell.clockTenths) ||
+            (cell.countdown && cell.countdownTarget - ww::ui::epochSeconds() > -0.5)) { // tenths or hundredths run
+            const ww::Rect r = profile.layout.cellRect(cell.id, area);
+            [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+            continue;
+        }
         if (!cell.ticker && !(cell.globe && cell.globe->animating()))
             continue;
         const ww::Rect r = profile.layout.cellRect(cell.id, area);
@@ -2684,9 +2720,10 @@ void fitVideo(int cellId, double shape)
     // The clock: drawn by the wall in its cell, no process.
     {
         std::string error;
-        const bool started = backend.start(2, {"wonderwall:clock"}, &error);
+        const bool started = backend.start(2, {"wonderwall:clock", "tenths"}, &error);
         WallCell *cell = findCell(2);
-        check(started && cell && cell->clock && cell->pid == 0, "the clock starts without a process");
+        check(started && cell && cell->clock && cell->clockTenths && cell->pid == 0,
+              "the clock (with tenths) starts without a process");
         NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
         [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
         if (const char *clockOut = std::getenv("WW_SELFTEST_CLOCK_PNG"))
@@ -2706,6 +2743,38 @@ void fitVideo(int cellId, double shape)
         check(bright > 50, "the clock cell shows its digits");
         backend.requestStop(2);
         check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
+    }
+    // The countdown: drawn by the wall, the digits white, yellow, then red towards zero.
+    {
+        std::string error;
+        const std::time_t soon = std::time(nullptr) + 2 * 3600 + 5 * 60;
+        const bool started =
+            backend.start(1, {"wonderwall:countdown", ww::ui::countdownTargetLabel(soon)}, &error);
+        WallCell *cell = findCell(1);
+        check(started && cell && cell->countdown && cell->pid == 0, "the countdown starts without a process");
+        cell->countdownWindow = 2 * (cell->countdownTarget - ww::ui::epochSeconds()); // halfway to red
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *countdownOut = std::getenv("WW_SELFTEST_COUNTDOWN_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:countdownOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            1, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int reddish = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                reddish += px && px.redComponent > 0.8 && px.greenComponent > 0.6 && px.blueComponent < 0.4 ? 1 : 0;
+            }
+        check(reddish > 50, "the countdown shows its digits, yellow halfway to zero");
+        backend.requestStop(1);
+        check(!cell->countdown && cell->builtinExited, "stopping the countdown reports an exit");
+        check(!backend.start(1, {"wonderwall:countdown", "soon"}, &error) && !error.empty(),
+              "a countdown to a time it cannot read does not start");
     }
     // Days without incidents: a sign with a yellow note over its number.
     {

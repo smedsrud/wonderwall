@@ -115,6 +115,10 @@ Built-in apps
 -------------
 
   wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:clock tenths   the same, to the tenth of a second
+  wonderwall:countdown TIME hours, minutes, seconds and hundredths to TIME
+                            (2026-12-24 18:00, 24.12.2026 18:00 or 18:00, local
+                            time), white, yellow, then red over the last hour
   wonderwall:incidents      a "days without incidents" sign; a note on it says 0
   wonderwall:globe OPTION.. the Earth, drawn as lines, turning, with the pins of
                             pins.json (in this folder). Options: rotate=6

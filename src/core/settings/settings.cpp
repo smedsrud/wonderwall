@@ -1,6 +1,7 @@
 #include "core/settings/settings.h"
 
 #include "core/json/json.h"
+#include "core/ui/clock.h"
 #include "core/ui/globe.h"
 
 #include <algorithm>
@@ -277,6 +278,7 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Feed: return "News feed";
     case SourceKind::Program: return "Program";
     case SourceKind::Clock: return "Clock";
+    case SourceKind::Countdown: return "Countdown";
     case SourceKind::Incidents: return "Days without incidents";
     case SourceKind::Globe: return "Globe";
     }
@@ -287,6 +289,8 @@ SourceKind sourceKind(const std::vector<std::string> &command)
 {
     if (!command.empty() && command.front() == "wonderwall:clock")
         return SourceKind::Clock;
+    if (!command.empty() && command.front() == "wonderwall:countdown")
+        return SourceKind::Countdown;
     if (!command.empty() && command.front() == "wonderwall:incidents")
         return SourceKind::Incidents;
     if (ui::isGlobeCommand(command))
@@ -312,6 +316,7 @@ std::string sourceAddress(const std::vector<std::string> &command)
     case SourceKind::Program: return command.empty() ? std::string() : command[programIndex(command)];
     case SourceKind::Clock:
     case SourceKind::Incidents: break;
+    case SourceKind::Countdown: return command.size() > 1 ? command[1] : std::string();
     }
     return {};
 }
@@ -379,9 +384,16 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
                 break;
             }
     switch (kind) {
-    case SourceKind::Clock:
-        *out = {"wonderwall:clock"};
+    case SourceKind::Clock: // a clock with tenths stays one
+        *out = base ? *base : std::vector<std::string>{"wonderwall:clock"};
         return true;
+    case SourceKind::Countdown: {
+        std::time_t target = 0;
+        if (!ui::parseCountdownTarget(addr, std::time(nullptr), &target, error))
+            return false;
+        *out = {"wonderwall:countdown", addr};
+        return true;
+    }
     case SourceKind::Incidents:
         *out = {"wonderwall:incidents"};
         return true;

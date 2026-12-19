@@ -91,6 +91,10 @@ struct Cell {
     int regionSets = 0;          // how often the region had to be set (diagnostics)
     ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
     bool clock = false;        // the built-in clock is shown (no process)
+    bool clockTenths = false;    // ... with tenths of a second
+    bool countdown = false;      // the built-in countdown is shown (no process)
+    double countdownTarget = 0;  // its target, seconds since 1970
+    double countdownWindow = 0;  // seconds over which its digits turn red
     bool incidents = false;    // the built-in "days without incidents" sign is shown
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
@@ -835,9 +839,10 @@ constexpr ULONG_PTR jobKey(int index, unsigned generation)
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.incidents && !cell.ticker && !cell.globe)
+    if (!cell.clock && !cell.countdown && !cell.incidents && !cell.ticker && !cell.globe)
         return false;
     cell.clock = false;
+    cell.countdown = false;
     cell.incidents = false;
     cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
     cell.globe.reset();
@@ -1025,10 +1030,27 @@ public:
         }
         if (ww::ui::isClockCommand(argv)) { // drawn on the wall, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(argv);
+            if (cell->clockTenths)
+                SetTimer(controlWindow, kTimerFrame, 33, nullptr); // the tenths run
             cell->builtinStopped = false;
             if (wall.window)
                 InvalidateRect(wall.window, nullptr, FALSE);
             log(L"cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isCountdownCommand(argv)) { // drawn on the wall, no process
+            std::time_t target = 0;
+            if (!ww::ui::parseCountdownTarget(argv[1], std::time(nullptr), &target, error))
+                return false;
+            cell->countdown = true;
+            cell->countdownTarget = static_cast<double>(target);
+            cell->countdownWindow = std::clamp(cell->countdownTarget - ww::ui::epochSeconds(), 0.0, 3600.0);
+            cell->builtinStopped = false;
+            if (wall.window)
+                InvalidateRect(wall.window, nullptr, FALSE);
+            SetTimer(controlWindow, kTimerFrame, 33, nullptr); // the hundredths run
+            log(L"cell %d: counting down to %hs", cellId, ww::ui::countdownTargetLabel(target).c_str());
             return true;
         }
         if (ww::ui::isGlobeCommand(argv)) { // drawn on the wall; pins.json read on the tick
@@ -1315,6 +1337,16 @@ void animateTickers()
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && ((cell->clock && cell->clockTenths) || cell->countdown)) { // tenths or hundredths run
+            if (cell->countdown && cell->countdownTarget - ww::ui::epochSeconds() < -0.5)
+                continue;
+            any = true;
+            const ww::Rect &r = rects[i];
+            const RECT dirty{r.x, r.y, r.x + r.width, r.y + r.height};
+            if (wall.window)
+                InvalidateRect(wall.window, &dirty, FALSE);
+            continue;
+        }
         if (cell && cell->globe) {
             any = true;
             if (wall.window && cell->globe->animating()) { // it turns, or its pins pulse
@@ -2071,8 +2103,14 @@ void paintWall(HDC target)
     for (size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
         if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
+                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->countdown)
+            ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
+                                    cell->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
+                                    admin.metrics);
         else if (cell && cell->incidents)
             ww::ui::renderIncidents(&list, rects[i], winMeasure);
         else if (cell && cell->ticker)
