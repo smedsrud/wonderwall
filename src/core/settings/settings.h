@@ -74,11 +74,12 @@ std::string formatCommand(const std::vector<std::string> &command);
 // What Admin View lets an operator edit of a catalog source: its name, its
 // group and its address (a page, a feed, a program). The ID and the command
 // are WonderWall's: the command is built from the address.
-enum class SourceKind { Web, Feed, Program, Clock };
-const char *sourceKindName(SourceKind kind) noexcept; // "Web page", "News feed", "Program", "Clock"
+enum class SourceKind { Web, Feed, Program, Clock, Globe };
+const char *sourceKindName(SourceKind kind) noexcept; // "Web page", "News feed", "Program", "Clock", "Globe"
 SourceKind sourceKind(const std::vector<std::string> &command);
 // The page (--app=URL), the feed URLs (separated by spaces), the program
-// (past wrappers such as env and dbus-run-session), or empty for the clock.
+// (past wrappers such as env and dbus-run-session), the globe's options
+// (separated by spaces), or empty for the clock.
 std::string sourceAddress(const std::vector<std::string> &command);
 // A new, unused catalog ID made from a name: "NRK Sport" -> "nrk-sport".
 std::string newSourceId(const std::string &name, const Settings &settings);
