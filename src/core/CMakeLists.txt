@@ -19,6 +19,8 @@ find_package(Threads REQUIRED) # the watchdog's thread
 add_library(wonderwall_core STATIC
     ${CMAKE_CURRENT_BINARY_DIR}/version.cpp
     version.h
+    applet/applet.cpp
+    applet/applet.h
     admin/admin_view.cpp
     admin/admin_view.h
     admin/profile_edit.cpp

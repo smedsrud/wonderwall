@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- A WonderWall applet: a page in apps/<folder>/, approved in Admin View
+     (Edit sources, + New source, Type: Applet). It runs in its own cell, in
+     the browser of the catalog's first web page, without network unless
+     app.json asks for it. Open this file in any browser to work on it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Example applet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; color: #e8edf2;
+               font: 16px system-ui, sans-serif; overflow: hidden; }
+  main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4em; }
+  #time { font-size: min(18vw, 30vh); font-variant-numeric: tabular-nums; }
+  .dim { color: #8a96a3; }
+</style>
+</head>
+<body>
+<main>
+  <div id="time">--:--:--</div>
+  <div id="cell" class="dim"></div>
+  <div id="size" class="dim"></div>
+  <div id="options" class="dim"></div>
+</main>
+<script>
+  // The options from the catalog (["wonderwall:applet", "example", "key=value", ...])
+  // and the cell number come as the page's query: ?key=value&cell=3.
+  const query = new URLSearchParams(location.search);
+  const cell = query.get('cell') || '(not in WonderWall)';
+  const options = [...query].filter(([key]) => key !== 'cell').map(([k, v]) => k + '=' + v);
+  document.getElementById('cell').textContent = 'Cell ' + cell;
+  document.getElementById('options').textContent = options.length ? 'Options: ' + options.join(', ') : 'No options';
+
+  function tick() {
+    document.getElementById('time').textContent = new Date().toLocaleTimeString('nb-NO');
+    document.getElementById('size').textContent = innerWidth + ' × ' + innerHeight + ' px';
+  }
+  tick();
+  setInterval(tick, 1000);
+</script>
+</body>
+</html>

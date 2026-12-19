@@ -1,0 +1,6 @@
+{
+  "name": "Example applet",
+  "group": "Applets",
+  "description": "Shows what an applet gets from WonderWall: its cell, its size and its options.",
+  "network": false
+}

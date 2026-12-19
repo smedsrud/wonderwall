@@ -16,6 +16,7 @@
 #import <Carbon/Carbon.h>
 #import <WebKit/WebKit.h> // web cells: pages shown by WonderWall itself, without a frame // RegisterEventHotKey: global F9/F10, no extra permission
 
+#include "core/applet/applet.h"
 #include "core/version.h"
 #include "core/log/changes.h"
 #include "core/log/watchdog.h"
@@ -35,6 +36,7 @@
 #include "core/ui/video_places.h"
 #include "platform/fs/native_file_system.h"
 
+#include <filesystem>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -88,6 +90,14 @@ std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;
 std::string profilePath;
 std::string settingsPath;
+
+// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+std::string appletsFolder()
+{
+    std::error_code ec;
+    const std::filesystem::path absolute = std::filesystem::absolute(profilePath, ec);
+    return ww::appletsFolderFor(ec ? profilePath : absolute.string());
+}
 std::unique_ptr<ww::Watchdog> watchdog; // says in the log where the main loop hangs, if it does
 std::string controlPath;
 int controlFd = -1;
@@ -1237,7 +1247,10 @@ void loadEverything()
                        (settings.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
     loadedSettings = settings.settings;
-    ww::resolveApps(&profile, settings.settings);
+    {
+        ww::NativeFileSystem appsFs;
+        ww::resolveApps(&profile, settings.settings, &appsFs, appletsFolder());
+    }
     for (const auto &warning : ww::lintProfile(profile))
         log("warning: %s", warning.c_str());
 }
@@ -2368,6 +2381,10 @@ void fitVideo(int cellId, double shape)
     if (layoutBeforeFit)
         saved.layout = *layoutBeforeFit; // the wall fitted cells to their video: offered below
     adminView = std::make_unique<ww::AdminView>(saved, loadedSettings, bounds, [self adminMetrics]);
+    {
+        ww::NativeFileSystem appsFs;
+        adminView->setApplets(ww::findApplets(appsFs, appletsFolder()));
+    }
     if (layoutBeforeFit)
         adminView->offerLayout(profile.layout, "The wall fitted cells to their video. Save keeps it, Discard goes back.");
     if (stoyBeforeAdmin)
@@ -2619,6 +2636,10 @@ void fitVideo(int cellId, double shape)
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                               static_cast<int>(self.adminWidget.bounds.size.height)};
         adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        {
+            ww::NativeFileSystem appsFs;
+            adminView->setApplets(ww::findApplets(appsFs, appletsFolder()));
+        }
         self.adminWidget.admin = adminView.get();
         adminView->setMessage(profileSource == ww::ProfileSource::Profile
                                   ? message

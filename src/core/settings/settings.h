@@ -32,6 +32,7 @@ struct CatalogApp
     std::string name;
     std::vector<std::string> command;
     std::string group; // a heading in Admin View's app list, e.g. "TV"; may be empty
+    std::string sha256; // an applet (wonderwall:applet FOLDER): its folder's hash when it was approved
 };
 
 struct Settings
@@ -74,7 +75,7 @@ std::string formatCommand(const std::vector<std::string> &command);
 // What Admin View lets an operator edit of a catalog source: its name, its
 // group and its address (a page, a feed, a program). The ID and the command
 // are WonderWall's: the command is built from the address.
-enum class SourceKind { Web, Feed, Program, Clock, Countdown, Incidents, Globe };
+enum class SourceKind { Web, Feed, Program, Clock, Countdown, Incidents, Globe, Applet };
 const char *sourceKindName(SourceKind kind) noexcept; // "Web page", "News feed", "Program", "Clock", ...
 // False for the built-in apps that need nothing set (the clock, the sign).
 bool sourceHasAddress(SourceKind kind) noexcept;
@@ -92,14 +93,24 @@ std::string newSourceId(const std::string &name, const Settings &settings);
 // made like the catalog's first source of its kind (a web page: its browser
 // and flags), or from the address alone. Refuses an address that does not
 // fit the kind (a page and a feed need http:// or https://).
+// A browser command that opens `url` as an app, made like the catalog's
+// first web page (its browser and flags), with its own profile directory for
+// `id`. False if the catalog has no web page.
+bool browserCommand(const Settings &settings, const std::string &id, const std::string &url,
+                    std::vector<std::string> *out, std::string *error = nullptr);
 bool sourceCommand(const Settings &settings, SourceKind kind, const std::string &id, const std::string &address,
                    const std::vector<std::string> *base, const std::string &baseId, std::vector<std::string> *out,
                    std::string *error = nullptr);
 
 // Fills in the command of every app that refers to the catalog and enforces
 // allowCustomCommands. Cells that cannot be resolved get AppSpec::problem
-// set; they are shown as failed instead of starting.
-void resolveApps(Profile *profile, const Settings &settings);
+// set; they are shown as failed instead of starting. With `fs`, applets
+// (wonderwall:applet FOLDER) become browser commands for their cell, if their
+// folder in `appsFolder` is still the one approved (see core/applet/applet.h);
+// without it they are left as they are (to check a profile, not to run it).
+class FileSystem;
+void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs = nullptr,
+                 const std::string &appsFolder = {});
 
 // Advice, not errors: e.g. two cells running the same browser without a
 // separate profile directory, so the second window would open in the first

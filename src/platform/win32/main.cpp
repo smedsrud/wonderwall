@@ -25,6 +25,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include "core/applet/applet.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -1194,6 +1195,15 @@ std::wstring defaultSettingsPath(const std::wstring &profilePath)
 
 // Resolve catalog apps and enforce the allowlist; must run before the
 // supervisor is created.
+// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+std::string appletsFolder()
+{
+    std::error_code ec;
+    const std::filesystem::path absolute = std::filesystem::absolute(profilePathForSave, ec);
+    const std::u8string utf8 = (ec ? std::filesystem::path(profilePathForSave) : absolute).u8string();
+    return ww::appletsFolderFor(std::string(utf8.begin(), utf8.end()));
+}
+
 void applySettings(const std::wstring &path)
 {
     settingsPathInUse = path;
@@ -1208,7 +1218,7 @@ void applySettings(const std::wstring &path)
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
     loadedSettings = loaded.settings;
-    ww::resolveApps(&profile, loaded.settings);
+    ww::resolveApps(&profile, loaded.settings, &fs, appletsFolder());
     for (const auto &warning : ww::lintProfile(profile))
         log(L"warning: %ls", widen(warning).c_str());
 }
@@ -1482,6 +1492,10 @@ void openAdmin(const wchar_t *why)
     const RECT &m = admin.monitor;
     admin.view = std::make_unique<ww::AdminView>(
         profile, loadedSettings, ww::Rect{0, 0, m.right - m.left, m.bottom - m.top}, admin.metrics);
+    {
+        ww::NativeFileSystem fs;
+        admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
+    }
     if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;

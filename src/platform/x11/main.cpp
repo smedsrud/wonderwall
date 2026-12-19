@@ -12,6 +12,7 @@
 //
 // No Qt, no toolkit, no extra libraries.
 
+#include "core/applet/applet.h"
 #include "core/version.h"
 #include "core/log/changes.h"
 #include "core/log/watchdog.h"
@@ -54,6 +55,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <cerrno>
 #include <ctime>
 #include <cstdarg>
@@ -89,6 +91,14 @@ void beat(const char *phase)
         watchdog->beat(phase);
 }
 std::string profilePathForSave;  // where Admin View saves
+
+// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+std::string appletsFolder()
+{
+    std::error_code ec;
+    const std::filesystem::path absolute = std::filesystem::absolute(profilePathForSave, ec);
+    return ww::appletsFolderFor(ec ? profilePathForSave : absolute.string());
+}
 char **originalArgv = nullptr;   // to restart with the saved profile
 bool keepRunning = true;
 bool restartAfterShutdown = false;
@@ -2127,6 +2137,10 @@ void openAdmin(const char *why)
     // Start from the profile as it is now; the catalog is the app allowlist.
     admin.view = std::make_unique<ww::AdminView>(profile, loadedSettings,
                                                  ww::Rect{0, 0, screenW, screenH}, admin.metrics);
+    {
+        ww::NativeFileSystem fs;
+        admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
+    }
     if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
@@ -2838,7 +2852,7 @@ void applySettings(const std::string &path)
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
     loadedSettings = loaded.settings;
-    ww::resolveApps(&profile, loaded.settings);
+    ww::resolveApps(&profile, loaded.settings, &fs, appletsFolder());
     for (const auto &warning : ww::lintProfile(profile))
         log("warning: %s", warning.c_str());
 }

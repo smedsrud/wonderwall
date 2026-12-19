@@ -26,6 +26,21 @@ public:
                              std::string *error) = 0;
     // Delete `path`; a file that is not there counts as deleted.
     virtual bool remove(const std::string &path, std::string *error) = 0;
+    // The files and folders in `path` (not "." or ".."), names only; links
+    // and anything else that is not a plain file or folder are left out.
+    struct Entry
+    {
+        std::string name;
+        bool folder = false;
+    };
+    virtual bool list(const std::string &path, std::vector<Entry> *entries, std::string *error)
+    {
+        (void)path;
+        entries->clear();
+        if (error)
+            *error = "listing folders is not supported here";
+        return false;
+    }
 };
 
 enum class ProfileSource { Profile, LastGood, Default };
