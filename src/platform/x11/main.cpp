@@ -25,6 +25,8 @@
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
+#include "core/ui/globe.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
@@ -98,8 +100,14 @@ struct Cell {
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
     bool clock = false;            // the built-in clock is shown (no process)
+    bool clockTenths = false;      // ... with tenths of a second
+    bool countdown = false;        // the built-in countdown is shown (no process)
+    double countdownTarget = 0;    // its target, seconds since 1970
+    double countdownWindow = 0;    // seconds over which its digits turn red
+    bool incidents = false;        // the built-in "days without incidents" sign is shown
     bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
+    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
 };
 
 struct Client {
@@ -780,11 +788,39 @@ public:
         Cell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
+        if (ww::ui::isIncidentsCommand(command)) { // drawn on the wall, no process
+            cell->incidents = true;
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the days without incidents (none)", cellId);
+            return true;
+        }
         if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
             cell->clock = true;
+            cell->clockTenths = ww::ui::clockShowsTenths(command);
             cell->builtinStopped = false;
             wall.dirty = true;
             log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isCountdownCommand(command)) { // drawn on the wall, no process
+            std::time_t target = 0;
+            if (!ww::ui::parseCountdownTarget(command[1], std::time(nullptr), &target, error))
+                return false;
+            cell->countdown = true;
+            cell->countdownTarget = static_cast<double>(target);
+            cell->countdownWindow = std::clamp(cell->countdownTarget - ww::ui::epochSeconds(), 0.0, 3600.0);
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: counting down to %s", cellId, ww::ui::countdownTargetLabel(target).c_str());
+            return true;
+        }
+        if (ww::ui::isGlobeCommand(command)) { // drawn on the wall; pins.json read by the timers
+            const std::string dir = logoPathFor(profilePathForSave);
+            cell->globe = std::make_shared<ww::ui::GlobeSource>(command, dir.substr(0, dir.size() - 8)); // 8: "logo.png"
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the globe (pins: %s)", cellId, cell->globe->pinsPath().c_str());
             return true;
         }
         if (ww::ui::isTickerCommand(command)) { // drawn on the wall; the feeds are fetched by curl
@@ -869,10 +905,13 @@ std::unique_ptr<ww::Supervisor> supervisor;
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.ticker)
+    if (!cell.clock && !cell.countdown && !cell.incidents && !cell.ticker && !cell.globe)
         return false;
     cell.clock = false;
+    cell.countdown = false;
+    cell.incidents = false;
     cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+    cell.globe.reset();
     cell.builtinStopped = true;
     wall.dirty = true;
     return true;
@@ -1140,6 +1179,12 @@ void runTimers()
         readInbox();
         startFetches();
         ww::NativeFileSystem fs;
+        for (Cell &cell : cells) // globe cells: pins.json read again when it changed
+            if (cell.globe)
+                if (const std::string line = cell.globe->refresh(fs, wallSeconds()); !line.empty()) {
+                    log("cell %d: %s", cell.id, line.c_str());
+                    wall.dirty = true;
+                }
         if (logoWatch.changed(fs))
             reloadLogo();
         if (fileWatch.changed(fs)) {
@@ -1748,6 +1793,25 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
                 clipped = false;
             }
             break;
+        case ww::ui::DrawCommand::Kind::Lines:
+        case ww::ui::DrawCommand::Kind::Shape: {
+            painted.push_back({r, cmd.color, false});
+            std::vector<XPoint> points;
+            points.reserve(cmd.points.size());
+            const auto coord = [](int v) { return static_cast<short>(std::clamp(v, -32768, 32767)); };
+            for (const ww::ui::Point &p : cmd.points)
+                points.push_back({coord(p.x), coord(p.y)});
+            if (cmd.kind == ww::ui::DrawCommand::Kind::Shape) {
+                XFillPolygon(dpy, target, gc, points.data(), static_cast<int>(points.size()), Complex, CoordModeOrigin);
+            } else {
+                // Width 0 is X's fast one-pixel line; wider ones join round.
+                XSetLineAttributes(dpy, gc, static_cast<unsigned>(cmd.thickness > 1 ? cmd.thickness : 0), LineSolid,
+                                   CapRound, JoinRound);
+                XDrawLines(dpy, target, gc, points.data(), static_cast<int>(points.size()), CoordModeOrigin);
+                XSetLineAttributes(dpy, gc, 0, LineSolid, CapButt, JoinMiter);
+            }
+            break;
+        }
         }
     }
     XSetClipMask(dpy, gc, None);
@@ -1925,11 +1989,21 @@ void drawWall()
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
         if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
+            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
+                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->countdown)
+            ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
+                                    cell->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
+                                    admin.metrics);
+        else if (cell && cell->incidents)
+            ww::ui::renderIncidents(&list, rects[i], x11Measure);
         else if (cell && cell->ticker)
             ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
                                  x11Measure);
+        else if (cell && cell->globe)
+            ww::ui::renderGlobe(&list, rects[i], cell->globe->options(), cell->globe->pins(), wallSeconds(), x11Measure);
         else if (!profile.appForCell(layoutCells[i].id))
             logoCells.push_back(rects[i]);
     }
@@ -1973,9 +2047,46 @@ bool drawTickers()
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
+        if (cell && cell->clock && cell->clockTenths) { // the tenths run: a frame each time
+            any = true;
+            const double precise = ww::ui::epochSeconds();
+            const std::time_t whole = static_cast<std::time_t>(precise);
+            ww::ui::DisplayList list;
+            ww::ui::renderClock(&list, rects[i], ww::ui::localClockTenths(precise), ww::ui::utcClockTenths(precise),
+                                ww::ui::utcOffsetMinutes(whole), admin.metrics);
+            paintList(list, wall.buffer, wall.gc);
+            const ww::Rect &r = rects[i];
+            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                      static_cast<unsigned>(r.height), r.x, r.y);
+            continue;
+        }
+        if (cell && cell->countdown) { // the hundredths run: a frame each time, until a little after zero
+            const double remaining = cell->countdownTarget - ww::ui::epochSeconds();
+            if (remaining < -0.5)
+                continue;
+            any = true;
+            ww::ui::DisplayList list;
+            ww::ui::renderCountdown(&list, rects[i], remaining, cell->countdownWindow,
+                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
+                                    admin.metrics);
+            paintList(list, wall.buffer, wall.gc);
+            const ww::Rect &r = rects[i];
+            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                      static_cast<unsigned>(r.height), r.x, r.y);
+            continue;
+        }
+        const ww::Rect &r = rects[i];
+        if (cell && cell->globe && cell->globe->animating()) { // it turns, or its pins pulse
+            any = true;
+            ww::ui::DisplayList list;
+            ww::ui::renderGlobe(&list, r, cell->globe->options(), cell->globe->pins(), now, x11Measure);
+            paintList(list, wall.buffer, wall.gc);
+            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+                      static_cast<unsigned>(r.height), r.x, r.y);
+            continue;
+        }
         if (!cell || !cell->ticker)
             continue;
-        const ww::Rect &r = rects[i];
         const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
         bool &was = moving[cell->id];
         if (!animating && !was)
@@ -2171,6 +2282,13 @@ bool handleAdminEvent(const XEvent &event)
             char buffer[16];
             KeySym sym = NoSymbol;
             XLookupString(const_cast<XKeyEvent *>(&event.xkey), buffer, sizeof buffer, &sym, nullptr);
+            if ((event.xkey.state & ControlMask) && (sym == XK_v || sym == XK_V)) {
+                // Ctrl+V: ask the owner of CLIPBOARD for its text; it comes
+                // as SelectionNotify (below) and is then sent as typed text.
+                XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), aUtf8String,
+                                  XInternAtom(dpy, "WW_PASTE", False), admin.window, event.xkey.time);
+                return true;
+            }
             if (event.xkey.state & (ControlMask | Mod1Mask))
                 return true; // shortcuts, not text
             std::uint32_t cp = 0;
@@ -2185,6 +2303,35 @@ bool handleAdminEvent(const XEvent &event)
                 return true;
             input.kind = ww::ui::InputEvent::Kind::Text;
         }
+        break;
+    }
+    case SelectionNotify: { // the clipboard's text, asked for by Ctrl+V
+        if (event.xselection.requestor != admin.window)
+            return false;
+        if (event.xselection.property == None)
+            return true; // nothing on the clipboard, or not as text
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, after = 0;
+        unsigned char *data = nullptr;
+        // Up to 64 KiB, deleted once read; a bigger (INCR) transfer is not text for a field.
+        if (XGetWindowProperty(dpy, admin.window, event.xselection.property, 0, 16384, True, AnyPropertyType,
+                               &type, &format, &count, &after, &data) == Success && data) {
+            if (format == 8 && (type == aUtf8String || type == XA_STRING)) {
+                std::string clip(reinterpret_cast<const char *>(data), count);
+                if (type == XA_STRING) { // Latin-1
+                    std::string converted;
+                    for (const unsigned char c : clip)
+                        converted += c < 0x80 ? std::string(1, static_cast<char>(c)) : ww::ui::utf8(c);
+                    clip = converted;
+                }
+                input.kind = ww::ui::InputEvent::Kind::Text;
+                input.text = ww::ui::pastedText(clip);
+            }
+            XFree(data);
+        }
+        if (input.text.empty())
+            return true;
         break;
     }
     default:

@@ -15,6 +15,8 @@
 #include "core/feed/rss.h"
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
+#include "core/ui/globe.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "core/ui/video_places.h"
 #include "core/ui/truetype.h"
@@ -400,6 +402,15 @@ void testVideoPlaces()
     require(read.fromJson(places.toJson(), now + 31LL * 24 * 3600) && !read.placeFor("https://v/59"),
             "a month old place is forgotten");
     require(!read.fromJson("{broken", now) && !read.placeFor("https://v/59"), "a broken file gives no places");
+}
+
+void testPastedText()
+{
+    require(ui::pastedText("https://yr.no/\n") == "https://yr.no/", "a copied URL loses its line break");
+    require(ui::pastedText("  a\r\n\tb  c\n") == "a b c", "line breaks and tabs become one space; ends trimmed");
+    require(ui::pastedText("x\x01y\x7f") == "xy", "other control characters go");
+    require(ui::pastedText("Vær") == "Vær", "UTF-8 is kept");
+    require(ui::pastedText("\n\n").empty(), "only white space pastes nothing");
 }
 
 void testWindowsCommandLine()
@@ -2109,6 +2120,288 @@ ww::ui::FontMetrics testMeasure(int size)
     return {std::max(1, size * 6 / 10), size + 2}; // like a fixed-width font
 }
 
+void testClockTenths()
+{
+    using namespace ww::ui;
+    require(isClockCommand({"wonderwall:clock", "tenths"}) && clockShowsTenths({"wonderwall:clock", "tenths"}) &&
+                !clockShowsTenths({"wonderwall:clock"}) && !isClockCommand({"wonderwall:clock", "hundredths"}),
+            "clock: tenths are a choice");
+    require(utcClockTenths(1'800'000'003.27).tenth == 2 && utcClockTenths(1'800'000'003.27).second == 3 &&
+                utcClock(1'800'000'003).tenth == -1,
+            "clock: the tenth of the second");
+    const auto width = [](const ClockTime &local, const ClockTime &utc) {
+        DisplayList list;
+        renderClock(&list, Rect{0, 0, 1200, 500}, local, utc, 0, testMeasure(14));
+        int right = 0;
+        for (const auto &c : list.commands())
+            if (c.kind == DrawCommand::Kind::Fill && c.color.r == colors::text.r && c.color.g == colors::text.g)
+                right = std::max(right, c.rect.x + c.rect.width);
+        return right;
+    };
+    ClockTime a{2026, 12, 19, 10, 24, 5}, b = a;
+    b.tenth = 7;
+    require(width(b, b) > 0 && width(b, b) != width(a, a), "clock: tenths add a digit to both times");
+    Settings settings;
+    const std::vector<std::string> tenths{"wonderwall:clock", "tenths"};
+    std::vector<std::string> out;
+    require(sourceCommand(settings, SourceKind::Clock, "klokke", "", &tenths, "klokke", &out) && out == tenths,
+            "clock: an edited clock with tenths keeps them");
+}
+
+void testCountdown()
+{
+    using namespace ww::ui;
+    require(isCountdownCommand({"wonderwall:countdown", "18:00"}) && !isCountdownCommand({"wonderwall:countdown"}) &&
+                !isCountdownCommand({"wonderwall:clock"}),
+            "countdown: its command has a target");
+    std::tm noon{};
+    noon.tm_year = 2026 - 1900;
+    noon.tm_mon = 11;
+    noon.tm_mday = 19;
+    noon.tm_hour = 12;
+    noon.tm_isdst = -1;
+    const std::time_t now = std::mktime(&noon); // 19.12.2026 12:00, local time
+    std::time_t t = 0;
+    require(parseCountdownTarget("2026-12-24 18:00", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00",
+            "countdown: ISO date and time");
+    require(parseCountdownTarget(" 24.12.2026 18:00:30 ", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00:30",
+            "countdown: Norwegian date, seconds");
+    require(parseCountdownTarget("2026-12-24T18:00", now, &t) && countdownTargetLabel(t) == "24.12.2026 18:00",
+            "countdown: ISO with T");
+    require(parseCountdownTarget("2027-01-01", now, &t) && countdownTargetLabel(t) == "01.01.2027 00:00",
+            "countdown: a date alone is its midnight");
+    require(parseCountdownTarget("18:00", now, &t) && countdownTargetLabel(t) == "19.12.2026 18:00",
+            "countdown: a time later today");
+    require(parseCountdownTarget("09:30", now, &t) && countdownTargetLabel(t) == "20.12.2026 09:30",
+            "countdown: a time that has been today is tomorrow");
+    std::string error;
+    for (const char *bad : {"", "tomorrow", "2026-02-30 10:00", "24.12.2026 25:00", "18:60", "2026-12-24 18:00 x",
+                            "1.1.2027"})
+        require(!parseCountdownTarget(bad, now, &t, &error) && !error.empty(),
+                (std::string("countdown: refuses '") + bad + "'").c_str());
+
+    require(countdownText(3 * 3600 + 4 * 60 + 9.37) == "03:04:09,37", "countdown: hours, minutes, seconds, hundredths");
+    require(countdownText(0.001) == "00:00:00,01" && countdownText(0) == "00:00:00,00" &&
+                countdownText(-5) == "00:00:00,00",
+            "countdown: zero only when it is time, never below");
+    require(countdownText(150 * 3600) == "150:00:00,00", "countdown: more than 99 hours");
+    const Color white = countdownColor(600, 600), half = countdownColor(300, 600), red = countdownColor(0, 600);
+    require(white.r == colors::text.r && white.g == colors::text.g && red.r > 200 && red.g < 60 && red.b < 60,
+            "countdown: white at the start, red at zero");
+    require(half.r > 230 && half.g > 180 && half.b < 60, "countdown: yellow halfway");
+    require(half.g < white.g && half.g > red.g && countdownColor(-1, 600).g == red.g && countdownColor(5, 0).g == red.g,
+            "countdown: the digits redden as it runs out");
+
+    DisplayList list;
+    renderCountdown(&list, Rect{0, 0, 800, 400}, 61.5, 3600, "24.12.2026 18:00", testMeasure(14));
+    bool label = false;
+    int lit = 0;
+    for (const auto &c : list.commands()) {
+        label = label || (c.kind == DrawCommand::Kind::Text && c.text == "TO  24.12.2026 18:00");
+        lit += c.kind == DrawCommand::Kind::Fill && c.color.r != colors::background.r ? 1 : 0;
+    }
+    require(label && lit > 20, "countdown: digits and what they count down to");
+    DisplayList tiny;
+    renderCountdown(&tiny, Rect{0, 0, 10, 10}, 5, 10, "x");
+    require(!tiny.commands().empty(), "countdown: a tiny cell gets its background, without crashing");
+
+    Settings settings;
+    std::vector<std::string> out;
+    require(sourceKind({"wonderwall:countdown", "18:00"}) == SourceKind::Countdown &&
+                sourceAddress({"wonderwall:countdown", "18:00"}) == "18:00",
+            "countdown: a source whose address is its target");
+    require(sourceCommand(settings, SourceKind::Countdown, "jul", " 2026-12-24 18:00 ", nullptr, "", &out, &error) &&
+                out == std::vector<std::string>{"wonderwall:countdown", "2026-12-24 18:00"},
+            "countdown: the editor makes its command");
+    require(!sourceCommand(settings, SourceKind::Countdown, "jul", "soon", nullptr, "", &out, &error),
+            "countdown: the editor refuses a target it cannot read");
+}
+
+void testIncidentsSign()
+{
+    using namespace ww::ui;
+    require(isIncidentsCommand({"wonderwall:incidents"}) && !isIncidentsCommand({"wonderwall:incidents", "3"}) &&
+                !isIncidentsCommand({"wonderwall:clock"}),
+            "incidents: its command");
+    const auto look = [](const Rect &area, int *yellow, std::string *words) {
+        DisplayList list;
+        renderIncidents(&list, area, testMeasure);
+        *yellow = 0;
+        words->clear();
+        for (const auto &c : list.commands()) {
+            if (c.kind == DrawCommand::Kind::Fill && c.color.r == 253 && c.color.g == 224)
+                ++*yellow;
+            if (c.kind == DrawCommand::Kind::Text && words->find(c.text) == std::string::npos)
+                *words += c.text + "|";
+            require(c.kind == DrawCommand::Kind::Text ||
+                        (c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
+                         c.rect.y + c.rect.height <= area.y + area.height),
+                    "incidents: everything inside its cell");
+        }
+    };
+    int yellow = 0;
+    std::string words;
+    look({0, 0, 1200, 500}, &yellow, &words);
+    require(yellow > 0 && words == "DAYS WITHOUT|INCIDENTS|", "incidents: a wide cell has the note and the words");
+    look({100, 50, 500, 900}, &yellow, &words);
+    require(yellow > 0 && words == "DAYS WITHOUT|INCIDENTS|", "incidents: a tall cell too");
+    DisplayList tiny;
+    renderIncidents(&tiny, {0, 0, 20, 20}, testMeasure);
+    require(!tiny.commands().empty(), "incidents: a tiny cell gets its background, without crashing");
+
+    Settings settings;
+    std::vector<std::string> out;
+    require(sourceKind({"wonderwall:incidents"}) == SourceKind::Incidents && !sourceHasAddress(SourceKind::Incidents) &&
+                sourceHasAddress(SourceKind::Web) && !sourceHasAddress(SourceKind::Clock),
+            "incidents: a source with nothing to set");
+    require(sourceCommand(settings, SourceKind::Incidents, "x", "", nullptr, "", &out) &&
+                out == std::vector<std::string>{"wonderwall:incidents"},
+            "incidents: the editor makes its command");
+}
+
+void testGlobe()
+{
+    using namespace ww::ui;
+    require(isGlobeCommand({"wonderwall:globe"}) && isGlobeCommand({"wonderwall:globe", "zoom=2"}) &&
+                !isGlobeCommand({"wonderwall:clock"}) && !isGlobeCommand({}),
+            "globe: its command");
+
+    // Options.
+    GlobeOptions o;
+    require(globeOptions({"wonderwall:globe"}, &o) && o.rotate == 6 && o.zoom == 1 && o.pins == "pins.json",
+            "globe: the defaults");
+    require(globeOptions({"wonderwall:globe", "rotate=0", "focus=59.91,10.75", "zoom=1.5", "pins=sites.json"}, &o) &&
+                o.rotate == 0 && o.lat == 59.91 && o.lon == 10.75 && o.zoom == 1.5 && o.pins == "sites.json",
+            "globe: every option");
+    std::string why;
+    for (const char *bad : {"zoom=9", "zoom=x", "rotate=400", "focus=91,0", "focus=10", "focus=1,2,3", "pins=",
+                            "speed=2", "rotate"}) {
+        why.clear();
+        require(!globeOptions({"wonderwall:globe", bad}, &o, &why) && !why.empty(), "globe: refuses a bad option");
+    }
+
+    // Projection: the place it faces is in the middle; the far side is hidden;
+    // north is up and east is right.
+    const Rect area{100, 50, 800, 600};
+    GlobeOptions still;
+    globeOptions({"wonderwall:globe", "rotate=0", "focus=59.91,10.75"}, &still);
+    Point p;
+    require(globePoint(area, still, 0, 59.91, 10.75, &p) && p == Point{500, 350}, "globe: the focus is in the middle");
+    require(globePoint(area, still, 1000, 59.91, 10.75, &p) && p == Point{500, 350}, "globe: rotate=0 stands still");
+    require(!globePoint(area, still, 0, -59.91, -169.25, &p), "globe: the far side is hidden");
+    Point north, east;
+    require(globePoint(area, still, 0, 70, 10.75, &north) && north.y < 350 && globePoint(area, still, 0, 59.91, 30, &east) &&
+                east.x > 500,
+            "globe: north is up, east is right");
+    GlobeOptions turning;
+    globeOptions({"wonderwall:globe", "rotate=10", "focus=0,0"}, &turning);
+    double lat = 0, lon = 0;
+    globeCenter(turning, 2, &lat, &lon);
+    require(lat == 0 && std::fabs(lon + 20) < 1e-9, "globe: turning eastward, the middle moves west");
+    globeCenter(turning, 36 * 5 + 1.5, &lat, &lon);
+    require(std::fabs(lon + 15) < 1e-9, "globe: the longitude wraps");
+
+    // The data: every line is whole and every point on the Earth.
+    const auto check = [](const std::int16_t *data, std::size_t size, int *lines) {
+        *lines = 0;
+        bool ok = true;
+        for (std::size_t i = 0; i < size;) {
+            const std::size_t n = static_cast<std::size_t>(data[i++]);
+            ok = ok && n >= 2 && i + 2 * n <= size;
+            for (std::size_t k = 0; ok && k < n; ++k, i += 2)
+                ok = std::abs(data[i]) <= 18000 && std::abs(data[i + 1]) <= 9000;
+            ++*lines;
+            if (!ok)
+                break;
+        }
+        return ok;
+    };
+    int coastLines = 0, borderLines = 0;
+    require(check(globe_data::coast, globe_data::coastSize, &coastLines) && coastLines > 100 &&
+                check(globe_data::borders, globe_data::bordersSize, &borderLines) && borderLines > 100,
+            "globe: the coastlines and borders are whole");
+
+    // Pins.
+    std::vector<GlobePin> pins;
+    require(parsePins(R"({"pins": [{"name": "Oslo", "lat": 59.91, "lon": 10.75, "status": "alert"},
+                                   {"lat": 0, "lon": 0, "color": "#00ff80"},
+                                   {"lat": 1, "lon": 2, "status": "ok", "color": "blue"}]})",
+                      &pins) &&
+                pins.size() == 3 && pins[0].name == "Oslo" && pins[0].status == PinStatus::Alert &&
+                pins[0].color == Color{239, 68, 68} && pins[1].color == Color{0, 255, 128} &&
+                pins[2].status == PinStatus::Ok && pins[2].color == Color{96, 165, 250},
+            "globe: pins with a name, a status and a color (the color wins)");
+    for (const char *bad : {"[]", R"({"pins": {}})", R"({"pins": [{"lat": 0}]})", R"({"pins": [{"lat": 99, "lon": 0}]})",
+                            R"({"pins": [{"lat": 0, "lon": 0, "color": "mauve"}]})",
+                            R"({"pins": [{"lat": 0, "lon": 0, "status": "fine"}]})", "{"}) {
+        why.clear();
+        require(!parsePins(bad, &pins, &why) && !why.empty() && pins.size() == 3, "globe: refuses bad pins, keeps the old");
+    }
+
+    // Drawing: lines and shapes inside the cell, the pin's name, the far side's pin not drawn.
+    const std::vector<GlobePin> two = {{"Oslo", 59.91, 10.75, {239, 68, 68}, PinStatus::Alert},
+                                       {"Far", -59.91, -169.25, {1, 2, 3}, PinStatus::None}};
+    DisplayList list;
+    renderGlobe(&list, area, still, two, 0.25, testMeasure);
+    int lines = 0, shapes = 0, farPin = 0;
+    std::string words;
+    bool inside = true;
+    for (const auto &c : list.commands()) {
+        lines += c.kind == DrawCommand::Kind::Lines;
+        shapes += c.kind == DrawCommand::Kind::Shape;
+        farPin += c.color == Color{1, 2, 3};
+        if (c.kind == DrawCommand::Kind::Text)
+            words += c.text + "|";
+        if (c.kind == DrawCommand::Kind::Lines || c.kind == DrawCommand::Kind::Shape)
+            inside = inside && c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
+                     c.rect.y + c.rect.height <= area.y + area.height;
+    }
+    require(lines > 100 && shapes >= 3 && inside, "globe: drawn as lines inside its cell");
+    require(farPin == 0 && words == "Oslo|Oslo|", "globe: the near pin and its name, not the far one");
+    require(list.commands().front().kind == DrawCommand::Kind::Fill &&
+                list.commands()[1].kind == DrawCommand::Kind::Clip && list.commands().back().kind == DrawCommand::Kind::Clip,
+            "globe: clipped to its cell, so a zoomed globe stays in it");
+    DisplayList tiny;
+    renderGlobe(&tiny, {0, 0, 12, 12}, still, two, 0, testMeasure);
+    require(tiny.commands().size() == 1, "globe: a tiny cell gets its background, without crashing");
+
+    // The source: reads pins.json next to the profile, again when it changes.
+    MemoryFs fs;
+    GlobeSource source({"wonderwall:globe", "rotate=0"}, "/wall/");
+    require(source.pinsPath() == "/wall/pins.json" && !source.animating(), "globe: pins.json next to the profile");
+    require(source.refresh(fs, 0).empty() && source.pins().empty(), "globe: no pins file, no pins, nothing to log");
+    fs.files["/wall/pins.json"] = R"({"pins": [{"lat": 1, "lon": 2}]})";
+    require(source.refresh(fs, 0.5).empty(), "globe: read at most once a second");
+    require(!source.refresh(fs, 1.5).empty() && source.pins().size() == 1 && source.animating(),
+            "globe: new pins are read");
+    require(source.refresh(fs, 3).empty(), "globe: an unchanged file is not read as new");
+    fs.files["/wall/pins.json"] = "{broken";
+    require(source.refresh(fs, 4).find("cannot be used") != std::string::npos && source.pins().size() == 1,
+            "globe: a broken file keeps the pins shown");
+    fs.files.erase("/wall/pins.json");
+    require(source.refresh(fs, 5).find("gone") != std::string::npos && source.pins().empty(),
+            "globe: a removed file takes the pins away");
+    require(GlobeSource({"wonderwall:globe", "pins=/etc/pins.json"}, "/wall/").pinsPath() == "/etc/pins.json" &&
+                GlobeSource({"wonderwall:globe", "pins=C:\\p.json"}, "/wall/").pinsPath() == "C:\\p.json",
+            "globe: an absolute pins path is kept");
+
+    // The source editor: options in the address field.
+    Settings settings;
+    std::vector<std::string> out;
+    require(sourceKind({"wonderwall:globe", "zoom=2"}) == SourceKind::Globe &&
+                sourceAddress({"wonderwall:globe", "zoom=2", "rotate=0"}) == "zoom=2 rotate=0",
+            "globe: a source whose address is its options");
+    require(sourceCommand(settings, SourceKind::Globe, "g", " zoom=2  rotate=0 ", nullptr, "", &out) &&
+                out == std::vector<std::string>{"wonderwall:globe", "zoom=2", "rotate=0"} &&
+                sourceCommand(settings, SourceKind::Globe, "g", "", nullptr, "", &out) &&
+                out == std::vector<std::string>{"wonderwall:globe"},
+            "globe: the editor makes its command");
+    why.clear();
+    require(!sourceCommand(settings, SourceKind::Globe, "g", "zoom=20", nullptr, "", &out, &why) &&
+                why.find("zoom") != std::string::npos,
+            "globe: the editor refuses a bad option");
+}
+
 void testFeedParsing()
 {
     feed::Feed f;
@@ -2527,6 +2820,7 @@ int main()
     testProfile();
     testWindowsCommandLine();
     testVideoPlaces();
+    testPastedText();
     testSupervisorLifecycle();
     testSupervisorCrashLoopAndStableReset();
     testSupervisorStartFailureAndNoRestart();
@@ -2545,6 +2839,10 @@ int main()
     testImageScaleAndNoise();
     testLogFile();
     testClock();
+    testCountdown();
+    testClockTenths();
+    testIncidentsSign();
+    testGlobe();
     testFeedParsing();
     testTicker();
     std::printf("All %d WonderWall core checks passed.\n", checks);
