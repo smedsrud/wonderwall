@@ -29,6 +29,8 @@
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
+#include "core/ui/typography.h"
+#include "core/layout/fit.h"
 #include "platform/fs/native_file_system.h"
 
 #include <X11/Xatom.h>
@@ -1822,6 +1824,14 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
             }
             break;
         }
+        case ww::ui::DrawCommand::Kind::Picture: { // a news feed's logo: small, drawn when it is shown
+            painted.push_back({r, cmd.color, false});
+            const Pixmap picture = pixmapFromBgra(*cmd.picture, r.width, r.height, gc);
+            XCopyArea(dpy, picture, target, gc, 0, 0, static_cast<unsigned>(r.width), static_cast<unsigned>(r.height),
+                      r.x, r.y);
+            XFreePixmap(dpy, picture);
+            break;
+        }
         }
     }
     XSetClipMask(dpy, gc, None);
@@ -1956,6 +1966,128 @@ void loadLogo(const std::string &path)
         return;
     }
     log("logo %s: %dx%d", path.c_str(), wall.logo.width, wall.logo.height);
+}
+
+// Applets' size wishes (app.json "size"), as the wall fits videos on macOS:
+// the cells glide to where every wish fits as well as the grid allows, and
+// a note says what happened and how to keep it.
+ww::fitting::VideoFit shapeFit;
+Clock::time_point appletFitDue{}; // when to look at the wishes (a moment after the cells start)
+struct Glide
+{
+    bool on = false;
+    ww::LayoutModel from, to;
+    Clock::time_point start;
+} glide;
+struct WallNote
+{
+    Window window = None;
+    Pixmap picture = None;
+    Clock::time_point until;
+} wallNote;
+
+void hideWallNote()
+{
+    if (wallNote.window != None)
+        XDestroyWindow(dpy, wallNote.window);
+    if (wallNote.picture != None)
+        XFreePixmap(dpy, wallNote.picture);
+    wallNote = {};
+}
+
+// A note at the bottom of the wall for a few seconds: what the wall did.
+void showWallNote(const std::string &text)
+{
+    hideWallNote();
+    if (text.empty() || stoyOn)
+        return;
+    const int size = ww::ui::typographyFor(profile.textSize, screenH).small; // the wall's small text
+    const ww::ui::FontMetrics m = x11Measure(size);
+    const int pad = size / 2 + 6;
+    const int w = std::min(screenW - 40, ww::ui::textLength(text) * m.charWidth + 2 * pad);
+    const int h = m.lineHeight + 2 * pad;
+    const int x = (screenW - w) / 2, y = screenH - h - 30;
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+    wallNote.window = XCreateWindow(dpy, root, x, y, static_cast<unsigned>(w), static_cast<unsigned>(h), 0,
+                                    CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect, &attrs);
+    XStoreName(dpy, wallNote.window, "WonderWall note");
+    wallNote.picture = XCreatePixmap(dpy, wallNote.window, static_cast<unsigned>(w), static_cast<unsigned>(h),
+                                     static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy))));
+    ww::ui::DisplayList list;
+    list.fill({0, 0, w, h}, ww::ui::colors::panel);
+    list.frame({0, 0, w, h}, ww::ui::colors::running, 2);
+    list.text(pad, pad, ww::ui::colors::text, text, size);
+    paintList(list, wallNote.picture, wall.gc);
+    XSetWindowBackgroundPixmap(dpy, wallNote.window, wallNote.picture);
+    XMapRaised(dpy, wallNote.window);
+    wallNote.until = Clock::now() + std::chrono::seconds(6);
+}
+
+// Every applet's wish for its cell's shape, fitted together (with any video
+// counted before), and a word where a cell has fewer lines than its applet
+// would like. Not while Admin View is open or the screen is scrambled.
+void fitApplets()
+{
+    if (admin.open || stoyOn || glide.on) {
+        appletFitDue = Clock::now() + std::chrono::seconds(1); // later
+        return;
+    }
+    const ww::Rect area{0, 0, screenW, screenH};
+    const ww::ui::Typography type = ww::ui::typographyFor(profile.textSize, screenH);
+    ww::fitting::VideoFit::Change change;
+    bool moved = false;
+    for (const auto &app : profile.apps)
+        if (app.aspectMax > 0 && app.problem.empty() &&
+            shapeFit.appletWants(profile.layout, area, app.cell, app.aspectMin, app.aspectMax, &change))
+            moved = true; // each call counts every wish so far: the last change has them all
+    const ww::LayoutModel after = moved ? change.layout : profile.layout;
+    std::string note = moved ? change.message : std::string();
+    for (const auto &app : profile.apps) {
+        if (app.minLines <= 0 || !app.problem.empty())
+            continue;
+        const int lines = ww::fitting::linesThatFit(after.cellRect(app.cell, area).height,
+                                                    type.size(static_cast<ww::ui::TextLevel>(app.textLevel)));
+        if (lines < app.minLines) {
+            const std::string word = "Cell " + std::to_string(app.cell) + " has room for " + std::to_string(lines) +
+                                     " lines; " + (app.name.empty() ? std::string("its applet") : "'" + app.name + "'") +
+                                     " would like " + std::to_string(app.minLines) + ".";
+            log("%s", word.c_str());
+            note += (note.empty() ? "" : "  ") + word;
+        }
+    }
+    if (moved) {
+        log("applets' wishes fit the cells: %s", change.message.c_str());
+        glide.on = true;
+        glide.from = profile.layout;
+        glide.to = change.layout;
+        glide.start = Clock::now();
+    }
+    showWallNote(note);
+}
+
+// One step of a glide (the cells move, the apps' windows follow), the
+// note's end, and the applets' wishes when they are due.
+void stepGlide()
+{
+    if (wallNote.window != None && (Clock::now() >= wallNote.until || stoyOn))
+        hideWallNote();
+    if (appletFitDue != Clock::time_point{} && Clock::now() >= appletFitDue) {
+        appletFitDue = {};
+        fitApplets();
+    }
+    if (!glide.on)
+        return;
+    const double t = std::min(1.0, std::chrono::duration<double>(Clock::now() - glide.start).count() / 0.8);
+    const double eased = t * t * (3 - 2 * t);
+    profile.layout = t < 1 ? ww::fitting::blend(glide.from, glide.to, eased) : glide.to;
+    for (const auto &entry : clients)
+        applyGeometry(entry.second);
+    wall.dirty = true;
+    if (t >= 1) {
+        glide.on = false;
+        updateCellMasks();
+    }
 }
 
 void initWall(const std::string &profilePath)
@@ -2636,6 +2768,7 @@ void followStageSize(int w, int h)
     log("the WonderWall window is %dx%d: laying out the wall for it", w, h);
     screenW = w;
     screenH = h;
+    ww::ui::setWallTypography(ww::ui::typographyFor(profile.textSize, screenH), x11Measure);
     const auto depth = static_cast<unsigned>(DefaultDepth(dpy, DefaultScreen(dpy)));
     XResizeWindow(dpy, wall.window, static_cast<unsigned>(w), static_cast<unsigned>(h));
     XFreePixmap(dpy, wall.buffer);
@@ -2852,7 +2985,9 @@ void applySettings(const std::string &path)
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
     loadedSettings = loaded.settings;
-    ww::resolveApps(&profile, loaded.settings, &fs, appletsFolder());
+    // Applets need the wall's text size, so the screen: before it is open
+    // they wait (main resolves them again once it is).
+    ww::resolveApps(&profile, loaded.settings, dpy ? &fs : nullptr, appletsFolder(), screenH);
     for (const auto &warning : ww::lintProfile(profile))
         log("warning: %s", warning.c_str());
 }
@@ -3048,6 +3183,11 @@ int main(int argc, char **argv)
     initAdmin();
     loadTextFont();
     initWall(profilePath);
+    { // applets: now that the screen's height gives the wall's text size
+        ww::NativeFileSystem fs;
+        ww::resolveApps(&profile, loadedSettings, &fs, appletsFolder(), screenH);
+    }
+    ww::ui::setWallTypography(ww::ui::typographyFor(profile.textSize, screenH), x11Measure); // the built-in tools
     initStoy();
     grabKey(XK_F10);
     grabKey(XK_F9);
@@ -3087,6 +3227,7 @@ int main(int argc, char **argv)
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
     supervisor->startAll(Clock::now()); // argv from the profile: no shell, no splitting
     updateCellMasks(); // cells scrambled in the profile are covered from the start
+    appletFitDue = Clock::now() + std::chrono::milliseconds(1500); // once the cells are up: their wishes
     log("running on %dx%d with %zu cells", screenW, screenH, cells.size());
     if (startScrambled)
         setStoy(true); // restarted after Save while scrambled: still scrambled
@@ -3120,7 +3261,7 @@ int main(int argc, char **argv)
         // timers: forced kill, restart backoff, STOY frames, moving news cells
         // A scramble mask (the whole screen or a cell) moves every 40 ms.
         // Held apps that wait for frame acknowledgements: 60 times a second.
-        timeval timeout{0, !frameSync.empty() ? 16000 : tickersMoving ? 33000 : stoyOn || !cellMasks.empty() ? 40000 : 250000};
+        timeval timeout{0, !frameSync.empty() || glide.on ? 16000 : tickersMoving ? 33000 : stoyOn || !cellMasks.empty() ? 40000 : 250000};
         if (XPending(dpy) == 0 && select(maxFd + 1, &fds, nullptr, nullptr, &timeout) < 0 &&
             errno != EINTR)
             break;
@@ -3145,6 +3286,7 @@ int main(int argc, char **argv)
         reapChildren(); // built-in apps (the clock) report their stop without a signal
         acknowledgeFrames();
         runTimers();
+        stepGlide();
     }
 
     watchdog.reset(); // shutting down may take its time on purpose

@@ -25,6 +25,13 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
 - [x] Støtte for HTML-applets: `apps/<mappe>/index.html`, godkjent i Admin View
       (hash av mappen i katalogen), egen nettleserprofil per celle, uten
       nettverk og popup-vinduer som standard. Se docs/applets.md.
+- [x] Veggens typografi: én tekststørrelse i profilen (`textSize`), tre nivåer
+      (display, body, small), wall.css satt inn i applets, `size` i app.json
+      (form og linjer) som veggen tilpasser cellene til som for video, RSS med
+      feedens navn og logo. Se docs/applets.md.
+- [ ] Typografi og størrelse testet med ekte nettlesere og skjermer på alle
+      tre plattformer (Windows-gliding og macOS-nettverksblokkering er ikke
+      kjørt ennå).
 - [ ] CPU og minne per celle i Admin View, og grenser som starter en applet
       på nytt eller stopper den.
 - [ ] Applets testet med ekte Chrome/Edge/Chromium på alle tre plattformer.

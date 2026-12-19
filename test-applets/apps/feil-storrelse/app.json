@@ -1,0 +1,1 @@
+{ "name": "Test: feil i size", "group": "Test applets", "description": "Has an unknown size field: WonderWall should refuse it with a clear problem.", "size": { "aspect": "1:1", "width": 400 } }

@@ -1325,6 +1325,116 @@ void testTypography()
             "__wonderwall__ is WonderWall's folder in the copy");
 }
 
+// The applets in test-applets/: the good ones read without a problem and
+// with the size wishes their names promise; the broken ones are refused.
+void testTestApplets()
+{
+#ifdef WW_SOURCE_DIR
+    namespace stdfs = std::filesystem;
+    const std::string root = std::string(WW_SOURCE_DIR) + "/test-applets/apps";
+    MemoryFs fs;
+    for (const auto &entry : stdfs::recursive_directory_iterator(root)) {
+        if (!entry.is_regular_file())
+            continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        fs.files[entry.path().generic_string()] = std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    const auto applets = findApplets(fs, root);
+    std::map<std::string, AppletInfo> by;
+    for (const auto &a : applets)
+        by[a.folder] = a;
+    require(by.size() == 14, "test-applets: all 14 found");
+    for (const char *good : {"kvadrat", "vidformat", "hoyformat", "spenn", "linjer", "overskrift", "typografi",
+                             "uten-klasser", "canvas", "nett-av", "nett-paa"})
+        require(by.count(good) && by[good].problem.empty(), (std::string("test-applets: ") + good + " is fine " +
+                                                               (by.count(good) ? by[good].problem : "missing")).c_str());
+    for (const char *bad : {"feil-storrelse", "feil-format", "reservert"})
+        require(by.count(bad) && !by[bad].problem.empty(), (std::string("test-applets: ") + bad + " is refused").c_str());
+    require(by["kvadrat"].aspectMin == 1 && by["kvadrat"].aspectMax == 1, "test-applets: kvadrat wishes 1:1");
+    require(std::fabs(by["spenn"].aspectMin - 4.0 / 3) < 1e-9 && std::fabs(by["spenn"].aspectMax - 16.0 / 9) < 1e-9,
+          "test-applets: spenn wishes 4:3 to 16:9");
+    require(by["linjer"].minLines == 40, "test-applets: linjer wishes 40 lines");
+    require(by["overskrift"].textLevel == ui::TextLevel::Display, "test-applets: overskrift in display text");
+    require(by["nett-paa"].network && !by["nett-av"].network, "test-applets: network flags");
+    require(by["typografi"].aspectMin == 0 && by["typografi"].minLines == 0, "test-applets: typografi wishes nothing");
+    // The test catalogs approve exactly these folders: change an applet, and
+    // its sha256 in test-applets/settings-*.json must change with it.
+    for (const char *platform : {"linux", "windows", "macos"}) {
+        std::ifstream in(std::string(WW_SOURCE_DIR) + "/test-applets/settings-" + platform + ".json");
+        Settings settings;
+        std::string error;
+        require(Settings::fromJson(std::string(std::istreambuf_iterator<char>(in), {}), &settings, &error),
+                "test-applets: settings file reads");
+        int applets = 0;
+        for (const auto &app : settings.apps) {
+            if (app.command.size() != 2 || app.command[0] != kAppletCommand)
+                continue;
+            ++applets;
+            require(app.sha256 == by[app.command[1]].sha256,
+                    ("test-applets: sha256 in settings-" + std::string(platform) + ".json matches " + app.command[1])
+                        .c_str());
+        }
+        require(applets == 14, "test-applets: every test applet is in the catalog");
+    }
+#endif
+}
+
+void testFeedBranding()
+{
+    using namespace ui;
+    feed::Feed parsed;
+    std::string error;
+    require(feed::parse(R"(<rss><channel><title>NRK</title><image><url>https://nrk.no/logo.png</url><title>NRK</title></image>
+        <item><title>A</title></item></channel></rss>)", &parsed, &error) &&
+                parsed.logo == "https://nrk.no/logo.png" && parsed.items.front().logo == parsed.logo && parsed.title == "NRK",
+            "an RSS feed's logo");
+    require(feed::parse(R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>CERT</title><logo>https://c.eu/l.png</logo>
+        <entry><title>B</title></entry></feed>)", &parsed, &error) && parsed.logo == "https://c.eu/l.png",
+            "an Atom feed's logo");
+    require(feed::parse(R"(<rss><channel><title>X</title><image><url>javascript:alert(1)</url></image><item><title>A</title></item></channel></rss>)",
+                        &parsed, &error) && parsed.logo.empty(),
+            "only an address WonderWall can fetch");
+
+    // The ticker fetches a feed's logo once the feed names it, and shows it with the source.
+    TickerSource source({"https://nrk.no/rss"});
+    require(source.due(0) == std::vector<std::string>{"https://nrk.no/rss"}, "the feed first");
+    source.deliver("https://nrk.no/rss", true,
+                   R"(<rss><channel><title>NRK</title><image><url>https://nrk.no/logo.png</url></image>
+                      <item><title>Nyhet</title><description>Mer</description></item></channel></rss>)", "", 1);
+    require(source.due(2) == std::vector<std::string>{"https://nrk.no/logo.png"} && source.due(3).empty(),
+            "then its logo, once");
+#ifdef WW_SOURCE_DIR
+    std::ifstream file(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
+    const std::string png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    source.deliver("https://nrk.no/logo.png", true, png, "", 4);
+    require(source.items().size() == 1 && source.items().front().logoPicture && source.items().front().logoPicture->width > 0,
+            "the logo goes with the feed's stories");
+    const FontMeasure measure = [](int size) { return FontMetrics{std::max(1, size * 6 / 10), size * 5 / 4}; };
+    setWallTypography(typographyFor(24, 1080), measure);
+    DisplayList list;
+    renderTicker(&list, {0, 0, 900, 600}, source.items(), source.status(), 1.0, measure);
+    bool logo = false, small = false, display = false;
+    for (const auto &cmd : list.commands()) {
+        logo = logo || (cmd.kind == DrawCommand::Kind::Picture && cmd.rect.height == measure(17).lineHeight);
+        small = small || (cmd.kind == DrawCommand::Kind::Text && cmd.text.rfind("NRK", 0) == 0 && cmd.size == 17);
+        display = display || (cmd.kind == DrawCommand::Kind::Text && cmd.text == "Nyhet" && cmd.size == 48);
+    }
+    require(logo && small, "the carousel shows the feed's logo and name in the wall's small text");
+    require(display, "and the headline in the wall's display size");
+    clearWallTypography();
+#endif
+    source.deliver("https://nrk.no/logo.png", false, "", "x", 5); // not pending: nothing happens
+    TickerSource other({"https://a/rss"});
+    other.due(0);
+    other.deliver("https://a/rss", true, R"(<rss><channel><title>A</title><image><url>https://a/l.gif</url></image><item><title>t</title></item></channel></rss>)", "", 1);
+    other.due(2);
+    other.deliver("https://a/l.gif", true, "GIF89a...", "", 3);
+    const auto later = other.due(1000);
+    require(other.items().front().logoPicture == nullptr && other.due(4).empty() &&
+                std::find(later.begin(), later.end(), "https://a/l.gif") != later.end(),
+            "a logo that is not a PNG is left out, and tried again later");
+}
+
 void testAppletFit()
 {
     using fitting::VideoFit;
@@ -3156,6 +3266,8 @@ int main()
     testApplets();
     testTypography();
     testAppletFit();
+    testFeedBranding();
+    testTestApplets();
     testFitting();
     testConfigCli();
     testPngDecoder();

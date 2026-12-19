@@ -1,4 +1,5 @@
 #include "core/ui/clock.h"
+#include "core/ui/typography.h"
 
 #include <algorithm>
 #include <chrono>
@@ -216,8 +217,13 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
     // over both. Only white and grey; plenty of margin.
     const std::string localLabel = "LOCAL  " + offsetLabel(offsetMinutes);
     const std::string zuluLabel = "ZULU  UTC";
+    // The labels are text: the wall's small text when it has a typography.
+    // The digits are graphics and keep their own size.
+    const Typography *type = wallTypography();
+    const int labelSize = type ? type->small : 0;
+    const FontMetrics m = type ? wallMeasure()(labelSize) : metrics;
     const int margin = std::max(6, std::min(area.width, area.height) * 12 / 100);
-    const int labelH = metrics.lineHeight;
+    const int labelH = m.lineHeight;
     const int labelGap = std::max(2, labelH / 2);
     const int availW = area.width - 2 * margin, availH = area.height - 2 * margin;
     if (availW < 20 || availH < 12)
@@ -248,7 +254,7 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
     bool labels = true;
     int width = widest(true);
     // Labels must fit over each time; if the cell is too small, leave them out.
-    if (width < availW / 3 || layout(width, true).timeW < metrics.charWidth * static_cast<int>(localLabel.size())) {
+    if (width < availW / 3 || layout(width, true).timeW < m.charWidth * static_cast<int>(localLabel.size())) {
         labels = false;
         width = widest(false);
     }
@@ -262,8 +268,8 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
     y += l.dateH + l.dateGap;
     const int zuluX = x + l.timeW + l.columnGap;
     if (labels) {
-        out->text(x, y, c::textDim, localLabel);
-        out->text(zuluX, y, c::textDim, zuluLabel);
+        out->text(x, y, c::textDim, localLabel, labelSize);
+        out->text(zuluX, y, c::textDim, zuluLabel, labelSize);
         y += labelH + labelGap;
     }
     drawSegments(out, x, y, l.timeH, localText, c::text);
@@ -441,23 +447,26 @@ void renderCountdown(DisplayList *out, const Rect &area, double remainingSeconds
     if (availW < 20 || availH < 12)
         return;
     const std::string label = "TO  " + targetLabel;
-    const int labelW = metrics.charWidth * static_cast<int>(label.size());
+    const Typography *type = wallTypography(); // the label is text: the wall's small text
+    const int labelSize = type ? type->small : 0;
+    const FontMetrics m = type ? wallMeasure()(labelSize) : metrics;
+    const int labelW = m.charWidth * static_cast<int>(label.size());
     int height = heightForWidth(text, availW);
     const int gap = std::max(4, height / 3);
-    bool labelled = labelW <= availW && height + gap + metrics.lineHeight <= availH;
+    bool labelled = labelW <= availW && height + gap + m.lineHeight <= availH;
     if (labelled)
-        height = std::min(height, availH - gap - metrics.lineHeight);
+        height = std::min(height, availH - gap - m.lineHeight);
     else
         height = std::min(height, availH);
     if (height < 6)
         return;
-    labelled = labelled && height >= 3 * metrics.lineHeight / 2; // not under digits smaller than it
+    labelled = labelled && height >= 3 * m.lineHeight / 2; // not under digits smaller than it
     const int width = segmentsWidth(height, text);
-    const int total = height + (labelled ? gap + metrics.lineHeight : 0);
+    const int total = height + (labelled ? gap + m.lineHeight : 0);
     const int y = area.y + (area.height - total) / 2;
     drawSegments(out, area.x + (area.width - width) / 2, y, height, text, countdownColor(remainingSeconds, window));
     if (labelled)
-        out->text(area.x + (area.width - labelW) / 2, y + height + gap, colors::textDim, label);
+        out->text(area.x + (area.width - labelW) / 2, y + height + gap, colors::textDim, label, labelSize);
 }
 
 } // namespace ww::ui

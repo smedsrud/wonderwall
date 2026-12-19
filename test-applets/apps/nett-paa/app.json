@@ -1,0 +1,1 @@
+{ "name": "Test: nett på", "group": "Test applets", "description": "network true: the same attempts should get through.", "network": true }

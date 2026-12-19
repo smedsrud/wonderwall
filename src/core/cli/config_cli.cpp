@@ -6,6 +6,7 @@
 #include "core/settings/settings.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace ww::cli {
 
@@ -87,7 +88,9 @@ std::string describe(const Profile &profile)
     std::string out = "Grid: " + std::to_string(layout.rows()) + (layout.rows() == 1 ? " row" : " rows") +
                       " x " + std::to_string(layout.columns()) + (layout.columns() == 1 ? " column" : " columns") +
                       "  (row sizes " + weights(layout.rowWeights()) + ", column sizes " +
-                      weights(layout.columnWeights()) + (layout.borders() ? ", borders on" : "") + ")\n\n";
+                      weights(layout.columnWeights()) + (layout.borders() ? ", borders on" : "") + ")\n" +
+                      "Text size: " + (profile.textSize > 0 ? std::to_string(profile.textSize) + " px" : std::string("from the screen")) +
+                      "\n\n";
     std::size_t width = 1;
     for (const auto &c : layout.cells())
         width = std::max(width, std::to_string(c.id).size());
@@ -166,6 +169,7 @@ std::string usage()
            "  delete CELL                   delete CELL and its app; a neighbour takes its place\n"
            "  sizes rows|columns N,N,...    relative sizes, e.g. sizes columns 2,1\n"
            "  borders on|off                lines between the cells\n"
+           "  text-size PX|auto             the wall's text size (auto: from the screen's height)\n"
            "  scramble CELL LOOK|off        cover CELL, always: LOOK " + image::stoyLookList() + "\n"
            "  check                         check the profile as Save would\n"
            "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
@@ -310,10 +314,11 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
 
     // Edits: CELL comes first.
     int cell = 0;
-    const bool noCell = verb == "sizes" || verb == "borders";
+    const bool noCell = verb == "sizes" || verb == "borders" || verb == "text-size";
     if (args.size() < 2 || (!noCell && !parseCell(args[1], &cell)))
         return usageError(verb == "sizes"     ? "usage: sizes rows|columns N,N,..."
                           : verb == "borders" ? "usage: borders on|off"
+                          : verb == "text-size" ? "usage: text-size PX|auto"
                                           : "'" + verb + "' needs a cell number first.");
     std::string error;
     std::string done;
@@ -387,6 +392,14 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
         if (!edit::removeCell(&profile, cell, &grown, &error))
             return withWarning(failed(error));
         done = "Cell " + std::to_string(cell) + " deleted; cell " + std::to_string(grown) + " took its place.";
+    } else if (verb == "text-size") {
+        char *end = nullptr;
+        const long px = args.size() == 2 && args[1] != "auto" ? std::strtol(args[1].c_str(), &end, 10) : 0;
+        if (args.size() != 2 || (args[1] != "auto" && (*end != '\0' || px < 8 || px > 400)))
+            return usageError("usage: text-size PX|auto (PX: 8 to 400)");
+        profile.textSize = static_cast<int>(px);
+        done = px ? "The wall's text size: " + std::to_string(px) + " px (headings twice that, small text 0.7 times)."
+                  : std::string("The wall's text size: from the screen's height.");
     } else if (verb == "borders") {
         if (args.size() != 2 || (args[1] != "on" && args[1] != "off"))
             return usageError("usage: borders on|off");

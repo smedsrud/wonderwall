@@ -8,6 +8,7 @@
 #include "core/layout/layout_model.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,7 +50,9 @@ struct DrawCommand
     // rect (width or height 0) ends it. Clips do not nest.
     // Lines: a line through `points`, `thickness` wide. Shape: `points` as a
     // filled polygon. For both, rect is the box around the points.
-    enum class Kind { Fill, Frame, Text, Clip, Lines, Shape };
+    // Picture: `picture` (B,G,R,255 per pixel, rows top to bottom, exactly
+    // rect.width x rect.height) drawn at rect.
+    enum class Kind { Fill, Frame, Text, Clip, Lines, Shape, Picture };
     Kind kind = Kind::Fill;
     Rect rect;          // Fill/Frame/Clip: the rectangle. Text: top-left at rect.x/rect.y
     Color color;
@@ -57,6 +60,7 @@ struct DrawCommand
     std::string text;   // UTF-8; platforms draw it with a fixed-width font
     int size = 0;       // Text: 0 = the UI font; else a bigger font about this many pixels high
     std::vector<Point> points; // Lines, Shape
+    std::shared_ptr<const std::vector<std::uint8_t>> picture; // Picture
 };
 
 struct FontMetrics
@@ -72,27 +76,34 @@ using FontMeasure = FontMetrics (*)(int size);
 class DisplayList
 {
 public:
-    void fill(const Rect &r, Color c) { commands_.push_back({DrawCommand::Kind::Fill, r, c, 1, {}, 0, {}}); }
+    void fill(const Rect &r, Color c) { commands_.push_back({DrawCommand::Kind::Fill, r, c, 1, {}, 0, {}, {}}); }
     void frame(const Rect &r, Color c, int thickness = 1)
     {
-        commands_.push_back({DrawCommand::Kind::Frame, r, c, thickness, {}, 0, {}});
+        commands_.push_back({DrawCommand::Kind::Frame, r, c, thickness, {}, 0, {}, {}});
     }
     void text(int x, int y, Color c, std::string s, int size = 0)
     {
-        commands_.push_back({DrawCommand::Kind::Text, {x, y, 0, 0}, c, 1, std::move(s), size, {}});
+        commands_.push_back({DrawCommand::Kind::Text, {x, y, 0, 0}, c, 1, std::move(s), size, {}, {}});
     }
-    void clip(const Rect &r) { commands_.push_back({DrawCommand::Kind::Clip, r, {}, 1, {}, 0, {}}); }
+    void clip(const Rect &r) { commands_.push_back({DrawCommand::Kind::Clip, r, {}, 1, {}, 0, {}, {}}); }
     // A line through two or more points; fewer draw nothing.
     void lines(std::vector<Point> points, Color c, int thickness = 1)
     {
         if (points.size() >= 2)
-            commands_.push_back({DrawCommand::Kind::Lines, bounds(points), c, thickness, {}, 0, std::move(points)});
+            commands_.push_back({DrawCommand::Kind::Lines, bounds(points), c, thickness, {}, 0, std::move(points), {}});
     }
     // A filled polygon of three or more points; fewer draw nothing.
     void shape(std::vector<Point> points, Color c)
     {
         if (points.size() >= 3)
-            commands_.push_back({DrawCommand::Kind::Shape, bounds(points), c, 1, {}, 0, std::move(points)});
+            commands_.push_back({DrawCommand::Kind::Shape, bounds(points), c, 1, {}, 0, std::move(points), {}});
+    }
+    // A picture, already the size of `r` (see DrawCommand::Picture).
+    void picture(const Rect &r, std::shared_ptr<const std::vector<std::uint8_t>> bgra)
+    {
+        if (bgra && r.width > 0 && r.height > 0 &&
+            bgra->size() == static_cast<std::size_t>(r.width) * static_cast<std::size_t>(r.height) * 4)
+            commands_.push_back({DrawCommand::Kind::Picture, r, {}, 1, {}, 0, {}, std::move(bgra)});
     }
     void endClip() { clip({0, 0, 0, 0}); }
     const std::vector<DrawCommand> &commands() const noexcept { return commands_; }

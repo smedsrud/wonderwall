@@ -1,0 +1,1 @@
+{ "name": "Test: spenn", "group": "Test applets", "description": "Any shape from 4:3 to 16:9 is good. Inside the range nothing should move.", "size": { "aspect": ["4:3", "16:9"] } }

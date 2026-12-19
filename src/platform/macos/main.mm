@@ -33,6 +33,7 @@
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
+#include "core/ui/typography.h"
 #include "core/ui/video_places.h"
 #include "platform/fs/native_file_system.h"
 
@@ -56,6 +57,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+
+static ww::ui::FontMetrics macMeasure(int size); // below, with the drawing
 
 namespace {
 
@@ -277,7 +280,10 @@ public:
         if (!cell || command.empty())
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
-            return startWeb(*cell, url, ww::wantsVideoFullscreen(command), error);
+            return startWeb(*cell, url, ww::wantsVideoFullscreen(command),
+                            // an applet without network: the Chromium flags that close it off
+                            std::find(command.begin(), command.end(), "--proxy-server=127.0.0.1:9") != command.end(),
+                            error);
         if (ww::ui::isCountdownCommand(command)) { // drawn by the wall itself, no process
             std::time_t target = 0;
             if (!ww::ui::parseCountdownTarget(command[1], std::time(nullptr), &target, error))
@@ -416,7 +422,7 @@ public:
         return true;
     }
 
-    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error);
+    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, bool offline, std::string *error);
 
     void requestStop(int cellId) override
     {
@@ -946,7 +952,35 @@ void showSoundEverywhere()
         showSound(cell);
 }
 
-bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, std::string *error)
+// No network for a web view (an applet without "network": true): every
+// http(s) and ws(s) load is blocked. Compiled once, the first time.
+WKContentRuleList *offlineRules = nil;
+
+void loadOffline(WKWebView *web, void (^load)(void))
+{
+    if (offlineRules) {
+        [web.configuration.userContentController addContentRuleList:offlineRules];
+        load();
+        return;
+    }
+    NSString *rules = @"[{\"trigger\":{\"url-filter\":\"^(https?|wss?)://\"},\"action\":{\"type\":\"block\"}}]";
+    [WKContentRuleListStore.defaultStore
+        compileContentRuleListForIdentifier:@"WonderWallOffline"
+                     encodedContentRuleList:rules
+                          completionHandler:^(WKContentRuleList *list, NSError *problem) {
+                              if (list) {
+                                  offlineRules = list;
+                                  [web.configuration.userContentController addContentRuleList:list];
+                                  load();
+                              } else {
+                                  log("applet: no network rules (%s); not loaded",
+                                      problem.localizedDescription.UTF8String);
+                              }
+                          }];
+}
+
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, bool offline,
+                            std::string *error)
 {
     NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
     if (!address || !address.scheme) {
@@ -1002,7 +1036,16 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
     web.UIDelegate = delegate;
     web.allowsBackForwardNavigationGestures = YES;
     [wallHost addSubview:web];
-    [web loadRequest:[NSURLRequest requestWithURL:address]];
+    void (^load)(void) = ^{
+        if (address.isFileURL) // an applet's copy: it may read its own folder
+            [web loadFileURL:address allowingReadAccessToURL:[address URLByDeletingLastPathComponent]];
+        else
+            [web loadRequest:[NSURLRequest requestWithURL:address]];
+    };
+    if (offline)
+        loadOffline(web, load);
+    else
+        load();
     cell.web = web;
     cell.webDelegate = delegate;
     cell.webAddress = url;
@@ -1249,7 +1292,10 @@ void loadEverything()
     loadedSettings = settings.settings;
     {
         ww::NativeFileSystem appsFs;
-        ww::resolveApps(&profile, settings.settings, &appsFs, appletsFolder());
+        ww::resolveApps(&profile, settings.settings, &appsFs, appletsFolder(),
+                        static_cast<int>(NSScreen.mainScreen.frame.size.height));
+        ww::ui::setWallTypography(
+            ww::ui::typographyFor(profile.textSize, static_cast<int>(NSScreen.mainScreen.frame.size.height)), macMeasure);
     }
     for (const auto &warning : ww::lintProfile(profile))
         log("warning: %s", warning.c_str());
@@ -1380,6 +1426,34 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
                 [toNSColor(cmd.color) setStroke];
                 [path stroke];
             }
+            break;
+        }
+        case ww::ui::DrawCommand::Kind::Picture: { // a news feed's logo
+            const int w = cmd.rect.width, h = cmd.rect.height;
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                                                            pixelsWide:w
+                                                                            pixelsHigh:h
+                                                                         bitsPerSample:8
+                                                                       samplesPerPixel:4
+                                                                              hasAlpha:YES
+                                                                              isPlanar:NO
+                                                                        colorSpaceName:NSDeviceRGBColorSpace
+                                                                           bytesPerRow:w * 4
+                                                                          bitsPerPixel:32];
+            unsigned char *dst = rep.bitmapData;
+            const std::vector<std::uint8_t> &src = *cmd.picture;
+            for (std::size_t i = 0; dst && i + 3 < src.size(); i += 4) { // B,G,R,X -> R,G,B,A
+                dst[i] = src[i + 2];
+                dst[i + 1] = src[i + 1];
+                dst[i + 2] = src[i];
+                dst[i + 3] = 255;
+            }
+            [rep drawInRect:r
+                   fromRect:NSZeroRect
+                  operation:NSCompositingOperationSourceOver
+                   fraction:1
+             respectFlipped:YES
+                      hints:nil];
             break;
         }
         }
@@ -2029,6 +2103,8 @@ bool fitting = false; // a fit is being animated
 // A web cell plays a video of this shape filling it (0: none). When the
 // cell is a little off, the rows or columns glide to where it fits, the cell
 // lights up and a note says what happened. Not while Admin View is open.
+void glideTo(const ww::fitting::VideoFit::Change &change);
+
 void fitVideo(int cellId, double shape)
 {
     if (fitting || stoyOn || !wallHost || (appDelegate.adminWindow.visible && adminView))
@@ -2039,6 +2115,58 @@ void fitVideo(int cellId, double shape)
         return;
     log("cell %d: its %s video fits the cells again: %s", cellId, ww::fitting::aspectName(shape).c_str(),
         change.message.c_str());
+    glideTo(change);
+}
+
+// Every applet's wish for its cell's shape (app.json "size"), fitted
+// together with the videos, and a word where a cell has fewer lines than
+// its applet would like. A moment after the cells start; later again if
+// Admin View is open or the screen is scrambled.
+void fitApplets()
+{
+    if (fitting || stoyOn || !wallHost || (appDelegate.adminWindow.visible && adminView)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(NSEC_PER_SEC)), dispatch_get_main_queue(),
+                       ^{
+                           fitApplets();
+                       });
+        return;
+    }
+    const ww::Rect area{0, 0, static_cast<int>(wallHost.bounds.size.width), static_cast<int>(wallHost.bounds.size.height)};
+    const ww::ui::Typography type = ww::ui::typographyFor(profile.textSize, area.height);
+    ww::fitting::VideoFit::Change change;
+    bool moved = false;
+    for (const auto &app : profile.apps)
+        if (app.aspectMax > 0 && app.problem.empty() &&
+            videoFit.appletWants(profile.layout, area, app.cell, app.aspectMin, app.aspectMax, &change))
+            moved = true; // each call counts every wish so far: the last change has them all
+    const ww::LayoutModel after = moved ? change.layout : profile.layout;
+    std::string note = moved ? change.message : std::string();
+    for (const auto &app : profile.apps) {
+        if (app.minLines <= 0 || !app.problem.empty())
+            continue;
+        const int lines = ww::fitting::linesThatFit(after.cellRect(app.cell, area).height,
+                                                    type.size(static_cast<ww::ui::TextLevel>(app.textLevel)));
+        if (lines < app.minLines) {
+            const std::string word = "Cell " + std::to_string(app.cell) + " has room for " + std::to_string(lines) +
+                                     " lines; " + (app.name.empty() ? std::string("its applet") : "'" + app.name + "'") +
+                                     " would like " + std::to_string(app.minLines) + ".";
+            log("%s", word.c_str());
+            note += (note.empty() ? "" : "  ") + word;
+        }
+    }
+    if (moved) {
+        log("applets' wishes fit the cells: %s", change.message.c_str());
+        change.message = note;
+        glideTo(change);
+    } else if (!note.empty()) {
+        showWallNote([NSString stringWithUTF8String:note.c_str()]);
+    }
+}
+
+// The cells glide to `change.layout`; the ones that change shape light up,
+// and a note says what happened.
+void glideTo(const ww::fitting::VideoFit::Change &change)
+{
     if (!layoutBeforeFit)
         layoutBeforeFit = profile.layout;
     fitting = true;
@@ -2242,6 +2370,9 @@ void fitVideo(int cellId, double shape)
 
     supervisor->startAll(Clock::now());
     showOnlyWall();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fitApplets(); // once the cells are up: the applets' wishes
+    });
     // A starting app may bring itself to the front (Chrome does, despite
     // activates = NO). In its first seconds WonderWall takes focus back:
     // WonderWall opens as WonderWall, not as the last app it started.
@@ -2632,6 +2763,9 @@ void fitVideo(int cellId, double shape)
     placeWebCells();
     placeWindows();
     supervisor->startAll(Clock::now());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fitApplets(); // the new profile's applets
+    });
     if (adminView && self.adminWindow.visible) {
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                               static_cast<int>(self.adminWidget.bounds.size.height)};

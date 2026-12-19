@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "allowCustomCommands": false,
+  "apps": [
+    {"id": "web", "name": "Yr (nettleseren appletene bruker)", "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-test-web", "--no-first-run", "--app=https://www.yr.no"]},
+    {"id": "clock", "name": "Klokke", "command": ["wonderwall:clock"]},
+    {"id": "news", "name": "Nyheter (NRK, med logo)", "command": ["wonderwall:rss", "https://www.nrk.no/toppsaker.rss"]},
+    {"id": "test-kvadrat", "name": "Test: kvadrat", "group": "Test applets", "command": ["wonderwall:applet", "kvadrat"], "sha256": "46ed335b6b9fef04cc8c94100177a2df55c1183f1b8db8010f6d20a6e177b54b"},
+    {"id": "test-vidformat", "name": "Test: vidformat", "group": "Test applets", "command": ["wonderwall:applet", "vidformat"], "sha256": "f8742d1c55da1a2fc6962dfa1b2870213b51d9baba8f0b32758ffef63347a8b9"},
+    {"id": "test-hoyformat", "name": "Test: høyformat", "group": "Test applets", "command": ["wonderwall:applet", "hoyformat"], "sha256": "4f03d603dc9082c2f2b73c0adabd86c9995fd5c577762d5bf1aaab1a4c84f554"},
+    {"id": "test-spenn", "name": "Test: spenn", "group": "Test applets", "command": ["wonderwall:applet", "spenn"], "sha256": "c2285ce4162040d1b5300f1825de7b5c0956a3ffcee80bc39e227db08227769a"},
+    {"id": "test-linjer", "name": "Test: mange linjer", "group": "Test applets", "command": ["wonderwall:applet", "linjer"], "sha256": "e52e49225f27662d7c22eeb49e93933e7496befbedb7c6819cba9978453615fc"},
+    {"id": "test-overskrift", "name": "Test: store linjer", "group": "Test applets", "command": ["wonderwall:applet", "overskrift"], "sha256": "902f69d53377561619f82ab8e19bc2a8befd78d0fdac6fedbe3e3d7ab00f63d2"},
+    {"id": "test-typografi", "name": "Test: typografi", "group": "Test applets", "command": ["wonderwall:applet", "typografi"], "sha256": "1aac48630cda4d5cdaccbff424ed20d16e4e03c8ccb0c6e1fb9e4a7c29033e47"},
+    {"id": "test-uten-klasser", "name": "Test: uten klasser", "group": "Test applets", "command": ["wonderwall:applet", "uten-klasser"], "sha256": "b85155448bd3b76222c0858ee896579ee2a6269a936803deca4f3f1240de0cbe"},
+    {"id": "test-canvas", "name": "Test: canvas", "group": "Test applets", "command": ["wonderwall:applet", "canvas"], "sha256": "894021b34c8f1c81c044ad2f6c33f0bd72608f75aed7fca0802c958f49b56f5d"},
+    {"id": "test-nett-av", "name": "Test: nett av", "group": "Test applets", "command": ["wonderwall:applet", "nett-av"], "sha256": "63ccfb02895525be532a4d9978c03965e507996259a5342c61c98d5d4a738577"},
+    {"id": "test-nett-paa", "name": "Test: nett på", "group": "Test applets", "command": ["wonderwall:applet", "nett-paa"], "sha256": "32b78b8e74868aeb18bd6dc941cde3a7f7300581d632b7b8d4ef8e0ef116e945"},
+    {"id": "test-feil-storrelse", "name": "Test: feil i size", "group": "Test applets", "command": ["wonderwall:applet", "feil-storrelse"]},
+    {"id": "test-feil-format", "name": "Test: feil format", "group": "Test applets", "command": ["wonderwall:applet", "feil-format"]},
+    {"id": "test-reservert", "name": "Test: reservert mappe", "group": "Test applets", "command": ["wonderwall:applet", "reservert"]}
+  ]
+}

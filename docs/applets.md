@@ -53,14 +53,64 @@ shows as broken in Admin View), so a typo is noticed rather than ignored.
 | `group` | text, ≤ 200 | Its tab in the app list, when Admin View's group field is left empty |
 | `description` | text, ≤ 1000 | What it does |
 | `network` | true/false | May reach the network (default false: no network at all) |
+| `size` | object | What the applet would like for its cell (below) |
+
+### size: a wish, not an order
+
+```json
+"size": { "aspect": "16:9", "minLines": 12, "text": "body" }
+```
+
+| Field | Meaning |
+|---|---|
+| `aspect` | The cell's shape it would like: one (`"16:9"`, `"2.39:1"`, `"1.5"`) or a range (`["4:3", "16:9"]`: any shape between is as good) |
+| `minLines` | The fewest lines of text it is still readable with, 1 to 200 |
+| `text` | The text level those lines are in: `display`, `body` (default) or `small` |
+
+Nothing here is in pixels: how big text must be depends on the screen and
+the room, so it is the wall's (the profile's text size, below). An applet
+that needs 12 lines of body text needs a bigger cell on a wall that is read
+from far away, without knowing anything about the screen.
+
+The wall treats the wishes the way it treats videos: a moment after the
+cells start, every applet's shape (the one in its range nearest the cell's
+own) is fitted together with every video, as far as the grid allows; the
+cells glide there and a note at the bottom of the wall says what happened
+and that **F10, then Save** keeps it. No wish wins over another, and none
+can make the layout impossible: where they cannot all fit, they share what
+is off. Where a cell has fewer lines than `minLines`, the note says so
+(“Cell 3 has room for 8 lines; 'Globus' would like 12.”); the layout stays
+the operator's.
 
 ## What the page gets
+
+- **The wall's stylesheet**, linked first in `<head>` (so the applet's own
+  CSS comes after it and wins). It styles nothing on its own: the applet
+  uses its classes where it wants the wall's look:
+
+  | Class | |
+  |---|---|
+  | `ww-wall` | on `<body>`: the wall's background, text color and body text |
+  | `ww-display`, `ww-body`, `ww-small` | the three text sizes: headings and key figures, ordinary text, status and labels |
+  | `ww-strong` | the second (and last) weight |
+  | `ww-figure` | the wall's fixed-width font, for figures and codes |
+  | `ww-dim`, `ww-accent` | quiet text; the one accent |
+  | `ww-ok`, `ww-warn`, `ww-fail` | status colors, the same in every cell |
+
+  and the same as CSS variables (`--ww-display`, `--ww-body`, `--ww-small`,
+  `--ww-font`, `--ww-font-figures`, `--ww-ok`, ...). `docs/wall.css` is the
+  stylesheet for a 1080 px wall: copy it next to your page to develop with,
+  but WonderWall does not need it in the folder (and does not use it there).
+  The rules behind it: no more than three sizes, one family for text and one
+  for figures, two weights, and colors that mean the same everywhere.
+- **The wall's text size**, also as `textSize` in the query, for drawing on
+  a canvas.
 
 - **Its cell**: the browser window fills the cell; the page should fill the
   window (`html, body { height: 100% }`) and follow `resize`.
 - **Its options and its cell number**, as the page's query: the catalog entry
   `["wonderwall:applet", "globe", "zoom=2", "focus=59.9,10.7"]` in cell 3 opens
-  `index.html?zoom=2&focus=59.9,10.7&cell=3`. Options are set in Admin View
+  `index.html?zoom=2&focus=59.9,10.7&cell=3&textSize=27`. Options are set in Admin View
   (Edit sources: the folder, then `key=value` words).
 - **Its own browser profile per cell**: `localStorage` and IndexedDB survive a
   restart of the cell, and two cells running the same applet do not share them.
@@ -112,18 +162,36 @@ can then only be approved by writing the entry (and its hash) into the file.
 `apps/` lies next to `settings.json` and should be as locked down as it:
 `install.sh` installs both owned by root.
 
+## The wall's text size
+
+One number, in the profile: `"textSize": 28` (pixels of body text), set with
+`wonderwall config text-size 28` (or `auto`). Without it, it comes from the
+screen: about 40 lines of body text from top to bottom (27 px on a 1080 px
+screen). Display text is twice it, small text 0.7 times. The built-in tools
+use the same sizes for their text (the news, the labels of the clock and the
+countdown); the clock's and the countdown's digits are graphics and keep
+their own size.
+
 ## How it runs
 
-WonderWall makes the command when the cell starts: the browser and flags of
-the catalog's first web page (so there must be one), `--app=file:///…/apps/
-FOLDER/index.html?…`, its own `--user-data-dir` for the cell
+WonderWall reads the applet's folder once, checks its hash, and writes a
+copy next to the cell's browser profile (`…-applet-ID-cellN/WonderWall-applet/
+HASH-tSIZE/`) with `wall.css` in `__wonderwall__/` and linked in
+`index.html`. The copy is what runs, so nothing can be swapped in after the
+check. The command: the browser and flags of the catalog's first web page
+(so there must be one), `--app=file:///…/index.html?…`, its own
+`--user-data-dir` for the cell
 (`…-applet-ID-cellN`), `--block-new-web-contents`, and without network
 `--proxy-server=127.0.0.1:9 --proxy-bypass-list=<-loopback>
 --host-resolver-rules="MAP * ~NOTFOUND"`. It is supervised, placed and
 restarted like any other app.
 
+On macOS the page runs in WonderWall's own web view instead; without
+network, every http(s) and ws(s) load is blocked there.
+
 Limits: at most 2000 files, 64 MB and 8 folder levels per applet; files
-named `.DS_Store`, `Thumbs.db` and `desktop.ini` are not part of it.
+named `.DS_Store`, `Thumbs.db` and `desktop.ini` are not part of it, and a
+folder `__wonderwall__` is WonderWall's (an applet with one is refused).
 
 ## A browser per cell
 

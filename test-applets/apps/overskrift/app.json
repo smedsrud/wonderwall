@@ -1,0 +1,1 @@
+{ "name": "Test: store linjer", "group": "Test applets", "description": "Needs 6 lines of display text (twice body).", "size": { "minLines": 6, "text": "display" } }

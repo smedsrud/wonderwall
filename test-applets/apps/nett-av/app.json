@@ -1,0 +1,1 @@
+{ "name": "Test: nett av", "group": "Test applets", "description": "network false: every network attempt should be blocked.", "network": false }

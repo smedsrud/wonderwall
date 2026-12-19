@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Test: canvas</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  .wrap { display: flex; height: 100%; }
+  canvas { flex: 1; min-width: 0; }
+  aside { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 0 0.5em; }
+</style>
+</head>
+<body class="ww-wall">
+<div class="wrap">
+  <canvas id="c"></canvas>
+  <aside><div class="ww-body">HTML body-tekst</div><div class="ww-display">HTML display</div></aside>
+</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const body = Number(q.get('textSize')) || 27;
+  const cs = getComputedStyle(document.documentElement);
+  const font = cs.getPropertyValue('--ww-font').trim() || 'sans-serif';
+  const c = document.getElementById('c');
+  function draw() {
+    c.width = c.clientWidth; c.height = c.clientHeight;
+    const g = c.getContext('2d');
+    g.fillStyle = cs.getPropertyValue('--ww-panel').trim() || '#222';
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = cs.getPropertyValue('--ww-text').trim() || '#fff';
+    g.textBaseline = 'middle';
+    g.font = body + 'px ' + font;
+    g.fillText('Canvas body-tekst', 12, c.height / 2 - body * 1.2);
+    g.font = (body * 2) + 'px ' + font;
+    g.fillText('Canvas display', 12, c.height / 2 + body * 0.6);
+    g.font = Math.round(body * 0.7) + 'px ' + font;
+    g.fillText('textSize=' + body, 12, c.height - body);
+  }
+  addEventListener('resize', draw); draw();
+</script>
+</body>
+</html>

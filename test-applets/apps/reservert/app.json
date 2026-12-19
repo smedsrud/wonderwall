@@ -1,0 +1,1 @@
+{ "name": "Test: reservert mappe", "group": "Test applets", "description": "Has its own __wonderwall__ folder: should be refused (the folder is WonderWall own)." }

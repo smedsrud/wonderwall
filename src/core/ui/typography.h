@@ -48,6 +48,15 @@ struct Typography
 // The three sizes from the profile's text size (0: autoTextSize).
 Typography typographyFor(int textSize, int screenHeight);
 
+// The wall's typography for the built-in tools (clock, countdown, news): the
+// platform sets it when it knows the screen and the profile, with how it
+// measures its fonts. Until then (and in tests that do not set it) the tools
+// size their text from their cell, as before.
+void setWallTypography(const Typography &typography, FontMeasure measure);
+void clearWallTypography();
+const Typography *wallTypography() noexcept; // nullptr: not set
+FontMeasure wallMeasure() noexcept;
+
 // wall.css: what WonderWall gives an applet's page (see docs/applets.md):
 // CSS variables (--ww-display, --ww-body, --ww-small, the fonts, the colors)
 // and classes that use them (.ww-wall, .ww-display, .ww-body, .ww-small,

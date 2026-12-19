@@ -5,12 +5,19 @@
 //  - a narrow or low cell: a classic ticker, headlines scrolling right to left;
 //  - a bigger cell: a carousel, one story at a time (source, time, headline,
 //    summary), sliding on to the next every few seconds, with dots that show
-//    where in the feed it is.
+//    where in the feed it is. The source is the feed's own name and logo
+//    (RSS <image>, Atom <logo>; a PNG), in the wall's small text, so a story
+//    is known by where it comes from while every feed looks the same.
+// With the wall's typography (ui::setWallTypography) its text has the
+// wall's sizes: headline display (or body when it does not fit), summary
+// body (or small), source and time small.
 // Drawn by WonderWall itself; the platform fetches the feeds.
 
 #include "core/feed/rss.h"
 #include "core/ui/display_list.h"
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,7 +55,8 @@ public:
 
     explicit TickerSource(std::vector<std::string> urls);
 
-    // Addresses to fetch now; each is returned once until it is delivered.
+    // Addresses to fetch now (the feeds, and their logos once a feed names
+    // one); each is returned once until it is delivered.
     std::vector<std::string> due(double now);
     void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error, double now);
 
@@ -65,8 +73,15 @@ private:
         bool pending = false;
         bool answered = false;
     };
+    struct Logo {
+        bool pending = false;
+        double next = 0;
+        std::shared_ptr<const image::Rgba> picture;
+    };
     std::vector<Source> sources_;
+    std::map<std::string, Logo> logos_; // by address
     std::vector<feed::Item> items_;
+    void gather(); // items_ from the sources, with their logos
 };
 
 // Helpers, exposed for tests.

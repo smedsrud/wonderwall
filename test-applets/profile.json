@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "restart": true,
+  "layout": {
+    "version": 1,
+    "rowWeights": [
+      1,
+      1,
+      1
+    ],
+    "columnWeights": [
+      1,
+      1,
+      1
+    ],
+    "borders": true,
+    "cells": [
+      {
+        "id": 1,
+        "row": 0,
+        "column": 0,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 2,
+        "row": 0,
+        "column": 1,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 3,
+        "row": 0,
+        "column": 2,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 4,
+        "row": 1,
+        "column": 0,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 5,
+        "row": 1,
+        "column": 1,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 6,
+        "row": 1,
+        "column": 2,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 7,
+        "row": 2,
+        "column": 0,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 8,
+        "row": 2,
+        "column": 1,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 9,
+        "row": 2,
+        "column": 2,
+        "rowSpan": 1,
+        "columnSpan": 1
+      }
+    ]
+  },
+  "apps": [
+    {
+      "cell": 1,
+      "app": "test-kvadrat"
+    },
+    {
+      "cell": 2,
+      "app": "test-vidformat"
+    },
+    {
+      "cell": 3,
+      "app": "clock"
+    },
+    {
+      "cell": 4,
+      "app": "test-linjer"
+    },
+    {
+      "cell": 5,
+      "app": "test-typografi"
+    },
+    {
+      "cell": 6,
+      "app": "news"
+    },
+    {
+      "cell": 7,
+      "app": "test-canvas"
+    },
+    {
+      "cell": 8,
+      "app": "test-nett-av"
+    },
+    {
+      "cell": 9,
+      "app": "test-spenn"
+    }
+  ]
+}

@@ -37,6 +37,30 @@ bool parseTextLevel(const std::string &name, TextLevel *out)
     return false;
 }
 
+namespace {
+Typography wallType;
+FontMeasure wallFonts = nullptr;
+}
+
+void setWallTypography(const Typography &typography, FontMeasure measure)
+{
+    wallType = typography;
+    wallFonts = measure;
+}
+
+void clearWallTypography()
+{
+    wallType = {};
+    wallFonts = nullptr;
+}
+
+const Typography *wallTypography() noexcept
+{
+    return wallType.body > 0 && wallFonts ? &wallType : nullptr;
+}
+
+FontMeasure wallMeasure() noexcept { return wallFonts; }
+
 int autoTextSize(int screenHeight)
 {
     return std::clamp(static_cast<int>(std::lround(screenHeight / 40.0)), 12, kMaxTextSize);
