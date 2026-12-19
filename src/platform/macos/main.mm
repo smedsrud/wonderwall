@@ -2902,9 +2902,9 @@ void fitVideo(int cellId, double shape)
     // that plays tells where it is. The page's video is an hour long (faked).
     {
         const std::string page =
-            "data:text/html,<video></video><script>const%20v=document.querySelector('video');let%20t=TIME;"
+            "data:text/html,<video></video><script>window.__fake=1;try{const%20v=document.querySelector('video');let%20t=TIME;"
             "Object.defineProperty(v,'duration',{get:()=>3600});Object.defineProperty(v,'readyState',{get:()=>4});"
-            "Object.defineProperty(v,'currentTime',{get:()=>t,set:(x)=>{t=x;}});</script>";
+            "Object.defineProperty(v,'currentTime',{get:()=>t,set:(x)=>{t=x;}});window.__fake=2;}catch(e){window.__fake=String(e);}</script>";
         const auto at = [&](const std::string &time) {
             std::string p = page;
             p.replace(p.find("TIME"), 4, time);
@@ -2944,7 +2944,7 @@ void fitVideo(int cellId, double shape)
                 return;
             }
             __block bool done = false;
-            [c->web evaluateJavaScript:@"(() => { const v = document.querySelector('video'); return JSON.stringify({script: !!window.__wwPlace, want: window.__wwResumeAt || null, video: !!v, d: v && v.duration, rs: v && v.readyState, t: v && v.currentTime, hidden: document.hidden, state: document.visibilityState, href: location.href.slice(0, 30)}); })()"
+            [c->web evaluateJavaScript:@"(() => { const v = document.querySelector('video'); return JSON.stringify({fake: window.__fake || null, script: !!window.__wwPlace, want: window.__wwResumeAt || null, video: !!v, d: v && v.duration, rs: v && v.readyState, t: v && v.currentTime, hidden: document.hidden, state: document.visibilityState, href: location.href.slice(0, 30)}); })()"
                      completionHandler:^(id result, NSError *err) {
                          std::printf("  page: %s %s\n", [result description].UTF8String ?: "-",
                                      err ? err.localizedDescription.UTF8String : "");
