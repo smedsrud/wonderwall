@@ -211,6 +211,19 @@ bool Supervisor::start(int cellId, Clock::time_point now)
     return true;
 }
 
+bool Supervisor::adopt(int cellId, Clock::time_point now)
+{
+    CellStatus *cell = findMutable(cellId);
+    if (!cell || cell->state != CellState::Stopped || slot(*cell).argv.empty())
+        return false;
+    Slot &s = slot(*cell);
+    cell->state = CellState::Running;
+    s.startedAt = now;
+    s.operatorStop = false;
+    s.deadline = {};
+    return true;
+}
+
 bool Supervisor::stop(int cellId, Clock::time_point now)
 {
     CellStatus *cell = findMutable(cellId);

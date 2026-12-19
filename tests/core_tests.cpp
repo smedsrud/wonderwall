@@ -18,6 +18,7 @@
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
+#include "core/ui/video_places.h"
 #include "core/ui/truetype.h"
 #include "core/log/changes.h"
 #include "core/log/watchdog.h"
@@ -26,6 +27,7 @@
 
 #include <chrono>
 #include <clocale>
+#include <limits>
 #include <map>
 #include <cmath>
 #include <cstdio>
@@ -375,6 +377,33 @@ void testProfile()
     reject(R"({"version":1,"layuot":)" + layout + "}", "misspelled field is reported, not ignored");
 }
 
+void testVideoPlaces()
+{
+    ui::VideoPlaces places;
+    const std::int64_t now = 1'800'000'000;
+    require(places.remember("https://a/", 600, 3600, now) && places.placeFor("https://a/")->time == 600,
+            "a video's place is kept by the source's address");
+    require(!places.remember("https://a/", 600.2, 3600, now), "about the same place is no change");
+    require(!places.remember("https://live/", 600, std::numeric_limits<double>::infinity(), now) &&
+                !places.placeFor("https://live/"),
+            "a live stream (no length) is not kept");
+    require(!places.remember("https://ad/", 20, 30, now), "a short video (an ad) is not kept");
+    require(places.remember("https://a/", 3595, 3600, now) && !places.placeFor("https://a/"),
+            "seen to the end: from the start next time");
+    require(!places.remember("https://b/", 5, 3600, now) && !places.placeFor("https://b/"), "barely begun: not kept");
+    for (int i = 0; i < 60; ++i)
+        places.remember("https://v/" + std::to_string(i), 300, 3600, now + i);
+    require(!places.placeFor("https://v/0") && places.placeFor("https://v/59"), "the most recent 50 are kept");
+
+    ui::VideoPlaces read;
+    require(read.fromJson(places.toJson(), now + 100) && read.placeFor("https://v/59")->duration == 3600 &&
+                read.toJson() == places.toJson(),
+            "places are read back as written");
+    require(read.fromJson(places.toJson(), now + 31LL * 24 * 3600) && !read.placeFor("https://v/59"),
+            "a month old place is forgotten");
+    require(!read.fromJson("{broken", now) && !read.placeFor("https://v/59"), "a broken file gives no places");
+}
+
 void testPastedText()
 {
     require(ui::pastedText("https://yr.no/\n") == "https://yr.no/", "a copied URL loses its line break");
@@ -437,6 +466,19 @@ void testSupervisorLifecycle()
     require(sup.find(3)->state == CellState::Empty && backend.starts[3] == 0,
             "cell without an app stays empty");
     require(!sup.start(3, t), "starting an empty cell is refused");
+    {
+        // A Save that kept a cell's app running: the new supervisor adopts it.
+        FakeBackend kept;
+        Supervisor next(threeCellProfile(true), kept);
+        require(next.adopt(1, t) && next.find(1)->state == CellState::Running && kept.starts[1] == 0,
+                "adopt: running without starting it");
+        require(!next.adopt(1, t), "adopt: not twice");
+        require(!next.adopt(3, t), "adopt: not a cell without an app");
+        next.startAll(t);
+        require(kept.starts[1] == 0 && kept.starts[2] == 1, "startAll starts the others, not the adopted cell");
+        next.onExited(1, t + 1s);
+        require(next.find(1)->state == CellState::Waiting, "an adopted cell that exits is restarted as usual");
+    }
 
     // Operator stop: polite first, forced after the timeout.
     sup.stop(1, t);
@@ -2777,6 +2819,7 @@ int main()
     testJson();
     testProfile();
     testWindowsCommandLine();
+    testVideoPlaces();
     testPastedText();
     testSupervisorLifecycle();
     testSupervisorCrashLoopAndStableReset();

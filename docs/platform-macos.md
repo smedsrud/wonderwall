@@ -9,11 +9,18 @@ WonderWall draws a full-screen *wall* and shows the cells on it:
   Chrome. Links that would open a new window load in the cell. A video's
   fullscreen button fills the cell, not the screen (Esc leaves it).
   With `--wonderwall-video-fullscreen` in the command, the video fills the
-  cell by itself once it plays, also a player inside a frame of the page. A
+  cell by itself once it plays, also a player inside a frame of the page;
+  the player around the video fills it with the video, so its own controls
+  stay. A
   cookie question is answered with its reject button, and a live page's play
   button ("Se direkte" on tv.nrk.no) is pressed. Leaving fullscreen keeps it
   out until the page loads again. Chrome on Ubuntu and Windows ignores the
   flag.
+- **Video place:** a video goes on where it was when its page loads again
+  (a crash, WonderWall started again, the source back in a cell later). It is
+  kept by the source's address and the video's length in
+  `video-places.json` next to the profile, for 30 days; live streams and
+  videos under two minutes are not kept.
 - **Sound:** every web cell starts muted, and only one cell can be heard. A
   cell whose page plays sound shows a speaker in its top left corner
   (players keep their controls at the bottom):
@@ -79,7 +86,7 @@ Admin View saves over the profile.
 | Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
 | Choose an app | Click it in the *Application* list (from `settings.json`); with groups in the catalog, a tab per group above the list. A long list scrolls with the mouse wheel or two fingers on the trackpad |
 | Start / stop a cell | *Start* / *Stop* |
-| Save | *Save*: writes the profile and restarts the apps with the new layout; Admin View stays open |
+| Save | *Save*: writes the profile and restarts the cells whose source changed (the others keep running and move to the new layout); Admin View stays open |
 | Leave | *Close*, Esc or the window's close button (asks once if unsaved). WonderWall keeps running with the apps; **Cmd+,** (or the Dock icon) opens Admin View again, **Cmd+Q** or *Quit WonderWall* (pressed twice) quits and stops all apps |
 | Scramble the whole screen | **F9** or **Ctrl+Option+Cmd+9**, whatever the cells are set to; then 0 .. 4 pick the look (0 static, 1 .. 3 the pictures, 4 the text crawl); the menu *WonderWall > Scramble on/off* (Cmd+Shift+S); from a terminal `wonderwall --profile P --send "scramble on v2"` |
 | Scramble single cells | Admin View: select the cell, **Scramble this cell** until it shows the look (off, static, v1 .. v4), **Save**; from a terminal `wonderwall --profile P config scramble 2 v4`. Covered all the time, above the app and below Admin View |

@@ -89,6 +89,10 @@ public:
     bool start(int cellId, Clock::time_point now);   // operator start
     bool stop(int cellId, Clock::time_point now);    // operator stop
     bool restart(int cellId, Clock::time_point now); // operator restart
+    // The platform kept the cell's application running from before (a Save
+    // that did not change it): Running without starting it. Only a Stopped
+    // cell with an application; false otherwise.
+    bool adopt(int cellId, Clock::time_point now);
 
     // The platform calls this when the last process of the cell has exited.
     void onExited(int cellId, Clock::time_point now);
