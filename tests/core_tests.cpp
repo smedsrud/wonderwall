@@ -374,6 +374,15 @@ void testProfile()
     reject(R"({"version":1,"layuot":)" + layout + "}", "misspelled field is reported, not ignored");
 }
 
+void testPastedText()
+{
+    require(ui::pastedText("https://yr.no/\n") == "https://yr.no/", "a copied URL loses its line break");
+    require(ui::pastedText("  a\r\n\tb  c\n") == "a b c", "line breaks and tabs become one space; ends trimmed");
+    require(ui::pastedText("x\x01y\x7f") == "xy", "other control characters go");
+    require(ui::pastedText("Vær") == "Vær", "UTF-8 is kept");
+    require(ui::pastedText("\n\n").empty(), "only white space pastes nothing");
+}
+
 void testWindowsCommandLine()
 {
     require(windowsCommandLine({"notepad.exe", "file.txt"}) == "notepad.exe file.txt", "plain args");
@@ -2628,6 +2637,7 @@ int main()
     testJson();
     testProfile();
     testWindowsCommandLine();
+    testPastedText();
     testSupervisorLifecycle();
     testSupervisorCrashLoopAndStableReset();
     testSupervisorStartFailureAndNoRestart();

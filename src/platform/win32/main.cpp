@@ -1728,6 +1728,25 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+            // Ctrl+V (not AltGr): the clipboard's text, as if typed. WM_CHAR
+            // then brings only a control character, which is not text.
+            std::wstring clip;
+            if (OpenClipboard(hwnd)) {
+                if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+                    if (const auto *text = static_cast<const wchar_t *>(GlobalLock(data))) {
+                        clip = text;
+                        GlobalUnlock(data);
+                    }
+                }
+                CloseClipboard();
+            }
+            input.kind = ww::ui::InputEvent::Kind::Text;
+            input.text = ww::ui::pastedText(narrow(clip));
+            if (!input.text.empty())
+                sendToAdmin(input);
+            return 0;
+        }
         input.kind = ww::ui::InputEvent::Kind::KeyDown;
         input.key = adminKey(wparam);
         if (input.key != ww::ui::Key::Unknown && input.key != ww::ui::Key::F10)

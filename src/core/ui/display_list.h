@@ -164,4 +164,28 @@ inline int textLength(const std::string &s)
     return n;
 }
 
+// Pasted text (the clipboard, UTF-8) as one line for a text field: each run of
+// tabs, line breaks and spaces becomes one space, other control characters
+// go, and the ends are trimmed, so a copied URL with a line break after it
+// (or a list of feed URLs, one per line) fits the field.
+inline std::string pastedText(const std::string &clip)
+{
+    std::string out;
+    bool space = false;
+    for (const char ch : clip) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            space = true;
+            continue;
+        }
+        if (c < 0x20 || c == 0x7f)
+            continue;
+        if (space && !out.empty())
+            out.push_back(' ');
+        space = false;
+        out.push_back(ch);
+    }
+    return out;
+}
+
 } // namespace ww::ui
