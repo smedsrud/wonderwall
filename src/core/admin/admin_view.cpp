@@ -105,9 +105,10 @@ const char *addressLabel(SourceKind kind)
     case SourceKind::Feed: return "Feed address (https://...; several: separated by spaces)";
     case SourceKind::Program: return "Program (its path, or its name if it is on the PATH)";
     case SourceKind::Globe: return "Options (rotate=6 focus=LAT,LON zoom=1 pins=pins.json; all may be left out)";
-    case SourceKind::Clock: break;
+    case SourceKind::Clock: return "Nothing to set: the clock is built in";
+    case SourceKind::Incidents: break;
     }
-    return "Nothing to set: the clock is built in";
+    return "Nothing to set: the sign is built in";
 }
 }
 
@@ -190,7 +191,7 @@ std::string *AdminView::focusedText()
     case Field::Group: return &d.group;
     case Field::Address: break;
     }
-    return d.kind == SourceKind::Clock ? nullptr : &d.address;
+    return !sourceHasAddress(d.kind) ? nullptr : &d.address;
 }
 
 void AdminView::chooseNothing()
@@ -214,7 +215,7 @@ void AdminView::openSource(const std::string &id)
     if (app)
         src_.draft = {app->name, sourceAddress(app->command), app->group, sourceKind(app->command)};
     src_.original = src_.draft;
-    src_.field = app ? (src_.draft.kind == SourceKind::Clock ? Field::Name : Field::Address) : Field::Name;
+    src_.field = app ? (!sourceHasAddress(src_.draft.kind) ? Field::Name : Field::Address) : Field::Name;
     const std::string *text = focusedText();
     src_.caret = text ? text->size() : 0;
 }
@@ -230,7 +231,7 @@ bool AdminView::leaveDraft(const std::string &button)
 
 void AdminView::clickField(Field field, int x)
 {
-    if (field == Field::Address && src_.draft.kind == SourceKind::Clock)
+    if (field == Field::Address && !sourceHasAddress(src_.draft.kind))
         return;
     const bool wasFocused = src_.field == field;
     const Rect box = fieldRect(field);
@@ -814,13 +815,13 @@ AdminView::Action AdminView::pressSource(const Button &button)
                    ": a name, its type and its address, then Save new source.";
     } else if (id == "src-kind") {
         static const SourceKind kinds[] = {SourceKind::Web, SourceKind::Feed, SourceKind::Program, SourceKind::Clock,
-                                           SourceKind::Globe};
+                                           SourceKind::Incidents, SourceKind::Globe};
         std::size_t next = 0;
         for (std::size_t i = 0; i < std::size(kinds); ++i)
             if (kinds[i] == src_.draft.kind)
                 next = (i + 1) % std::size(kinds);
         src_.draft.kind = kinds[next];
-        if (src_.draft.kind == SourceKind::Clock && src_.field == Field::Address)
+        if (!sourceHasAddress(src_.draft.kind) && src_.field == Field::Address)
             src_.field = Field::Name;
         src_.caret = focusedText() ? focusedText()->size() : 0;
     } else if (id == "src-copy") {
@@ -831,7 +832,7 @@ AdminView::Action AdminView::pressSource(const Button &button)
         src_.originalId.clear();
         src_.original = {};
         src_.draft = copy;
-        src_.field = copy.kind == SourceKind::Clock ? Field::Name : Field::Address;
+        src_.field = !sourceHasAddress(copy.kind) ? Field::Name : Field::Address;
         src_.caret = focusedText()->size();
         message_ = "A copy, not saved yet. Change what differs, then Save new source.";
     } else if (id == "src-discard") {
@@ -1144,7 +1145,7 @@ void AdminView::renderSource(ui::DisplayList *out) const
     for (const Field field : kFields) {
         const Rect box = fieldRect(field);
         const std::string &text = field == Field::Name ? d.name : field == Field::Group ? d.group : d.address;
-        const bool usable = field != Field::Address || d.kind != SourceKind::Clock;
+        const bool usable = field != Field::Address || sourceHasAddress(d.kind);
         const bool focused = usable && src_.field == field;
         out->text(box.x, box.y - m.lineHeight - 4, c::textDim,
                   field == Field::Name    ? "Name"

@@ -115,6 +115,7 @@ Built-in apps
 -------------
 
   wonderwall:clock          the date, and the time here and in UTC
+  wonderwall:incidents      a "days without incidents" sign; a note on it says 0
   wonderwall:globe OPTION.. the Earth, drawn as lines, turning, with the pins of
                             pins.json (in this folder). Options: rotate=6
                             (degrees a second, 0 = still), focus=LAT,LON,

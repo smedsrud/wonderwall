@@ -30,6 +30,7 @@
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
@@ -107,6 +108,7 @@ struct WallCell {
     NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
     std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
+    bool incidents = false;          // the built-in sign ("wonderwall:incidents") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
@@ -174,7 +176,8 @@ bool wallFullScreen()
 {
     for (const auto &app : profile.apps) {
         if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command) &&
-            !ww::ui::isGlobeCommand(app.command) && !ww::ui::isTickerCommand(app.command))
+            !ww::ui::isIncidentsCommand(app.command) && !ww::ui::isGlobeCommand(app.command) &&
+            !ww::ui::isTickerCommand(app.command))
             return false;
     }
     return true;
@@ -229,6 +232,15 @@ public:
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
             return startWeb(*cell, url, ww::wantsVideoFullscreen(command), error);
+        if (ww::ui::isIncidentsCommand(command)) { // drawn by the wall itself, no process
+            cell->incidents = true;
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            [wallHost setNeedsDisplay:YES];
+            log("cell %d: showing the days without incidents (none)", cellId);
+            return true;
+        }
         if (ww::ui::isClockCommand(command)) { // drawn by the wall itself, no process
             cell->clock = true;
             cell->builtinExited = false;
@@ -351,7 +363,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->ticker || cell->globe)
+        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -364,6 +376,7 @@ public:
     static void stopBuiltin(WallCell &cell)
     {
         cell.clock = false;
+        cell.incidents = false;
         cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
         cell.globe.reset();
         cell.builtinExited = true;
@@ -387,7 +400,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->ticker || cell->globe)
+        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -1281,6 +1294,10 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             ww::ui::renderTicker(&list, r, wc->ticker->items(), wc->ticker->status(), wallSeconds(), macMeasure);
             continue;
         }
+        if (const WallCell *wc = findCell(id); wc && wc->incidents) {
+            ww::ui::renderIncidents(&list, r, macMeasure);
+            continue;
+        }
         if (const WallCell *wc = findCell(id); wc && wc->globe) {
             ww::ui::renderGlobe(&list, r, wc->globe->options(), wc->globe->pins(), wallSeconds(), macMeasure);
             continue;
@@ -1308,7 +1325,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
             const WallCell *wc = findCell(layoutCells[i].id);
-            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->ticker || wc->globe)))
+            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->incidents || wc->ticker || wc->globe)))
                 continue;
             const ww::Rect r = rects[i];
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
@@ -2689,6 +2706,33 @@ void fitVideo(int cellId, double shape)
         check(bright > 50, "the clock cell shows its digits");
         backend.requestStop(2);
         check(cell && !cell->clock && cell->builtinExited, "stopping the clock reports an exit");
+    }
+    // Days without incidents: a sign with a yellow note over its number.
+    {
+        std::string error;
+        const bool started = backend.start(1, {"wonderwall:incidents"}, &error);
+        WallCell *cell = findCell(1);
+        check(started && cell && cell->incidents && cell->pid == 0, "the incidents sign starts without a process");
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *signOut = std::getenv("WW_SELFTEST_INCIDENTS_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:signOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            1, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int yellow = 0;
+        for (int y = r.y; y < r.y + r.height; y += 2)
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                yellow += px && px.redComponent > 0.9 && px.greenComponent > 0.8 && px.blueComponent < 0.6 ? 1 : 0; // the sign is ~0.9 blue
+            }
+        check(yellow > 200, "the sign shows its yellow note");
+        backend.requestStop(1);
+        check(!cell->incidents && cell->builtinExited, "stopping the sign reports an exit");
     }
     // The globe in cell 1 (the tall one), facing Oslo, with a red pin there
     // from a pins file next to the profile.

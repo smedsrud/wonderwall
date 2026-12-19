@@ -277,6 +277,7 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Feed: return "News feed";
     case SourceKind::Program: return "Program";
     case SourceKind::Clock: return "Clock";
+    case SourceKind::Incidents: return "Days without incidents";
     case SourceKind::Globe: return "Globe";
     }
     return "?";
@@ -286,6 +287,8 @@ SourceKind sourceKind(const std::vector<std::string> &command)
 {
     if (!command.empty() && command.front() == "wonderwall:clock")
         return SourceKind::Clock;
+    if (!command.empty() && command.front() == "wonderwall:incidents")
+        return SourceKind::Incidents;
     if (ui::isGlobeCommand(command))
         return SourceKind::Globe;
     if (!command.empty() && command.front() == "wonderwall:rss")
@@ -307,9 +310,15 @@ std::string sourceAddress(const std::vector<std::string> &command)
         return urls;
     }
     case SourceKind::Program: return command.empty() ? std::string() : command[programIndex(command)];
-    case SourceKind::Clock: break;
+    case SourceKind::Clock:
+    case SourceKind::Incidents: break;
     }
     return {};
+}
+
+bool sourceHasAddress(SourceKind kind) noexcept
+{
+    return kind != SourceKind::Clock && kind != SourceKind::Incidents;
 }
 
 std::string newSourceId(const std::string &name, const Settings &settings)
@@ -372,6 +381,9 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     switch (kind) {
     case SourceKind::Clock:
         *out = {"wonderwall:clock"};
+        return true;
+    case SourceKind::Incidents:
+        *out = {"wonderwall:incidents"};
         return true;
     case SourceKind::Globe: {
         std::vector<std::string> command{"wonderwall:globe"};

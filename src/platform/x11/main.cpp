@@ -26,6 +26,7 @@
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
@@ -99,6 +100,7 @@ struct Cell {
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
     bool clock = false;            // the built-in clock is shown (no process)
+    bool incidents = false;        // the built-in "days without incidents" sign is shown
     bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
     std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
@@ -782,6 +784,13 @@ public:
         Cell *cell = findCell(cellId);
         if (!cell || command.empty())
             return false;
+        if (ww::ui::isIncidentsCommand(command)) { // drawn on the wall, no process
+            cell->incidents = true;
+            cell->builtinStopped = false;
+            wall.dirty = true;
+            log("cell %d: showing the days without incidents (none)", cellId);
+            return true;
+        }
         if (ww::ui::isClockCommand(command)) { // drawn on the wall, no process
             cell->clock = true;
             cell->builtinStopped = false;
@@ -879,9 +888,10 @@ std::unique_ptr<ww::Supervisor> supervisor;
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.ticker && !cell.globe)
+    if (!cell.clock && !cell.incidents && !cell.ticker && !cell.globe)
         return false;
     cell.clock = false;
+    cell.incidents = false;
     cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
     cell.globe.reset();
     cell.builtinStopped = true;
@@ -1963,6 +1973,8 @@ void drawWall()
         if (cell && cell->clock)
             ww::ui::renderClock(&list, rects[i], ww::ui::localClock(now), ww::ui::utcClock(now),
                                 ww::ui::utcOffsetMinutes(now), admin.metrics);
+        else if (cell && cell->incidents)
+            ww::ui::renderIncidents(&list, rects[i], x11Measure);
         else if (cell && cell->ticker)
             ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
                                  x11Measure);
