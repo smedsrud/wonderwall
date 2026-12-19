@@ -26,7 +26,8 @@ Files
   scramble-v4.txt               the text of the scramble crawl
   apps/                         applets: web pages that run in cells once approved
                                 in Admin View (Edit sources, + New source, Type:
-                                Applet). apps/example/ shows what one gets.
+                                Applet). apps/example/ shows what one gets. Read
+                                next to settings.json (see "Where the files are").
   wonderwall.log                written while it runs: send it along with a problem.
                                 It says which apps started and stopped (and why),
                                 which windows went into which cell, what an edit
@@ -36,6 +37,19 @@ Files
 Copy the whole folder to the machine (for example ~/WonderWall or
 C:\WonderWall) rather than running it from the USB stick: WonderWall saves
 the profile and its log next to itself.
+
+
+Where the files are
+-------------------
+
+                     profile.json, wonderwall.log,   settings.json and apps/
+                     logo.png, scramble pictures     (the catalog and the applets)
+  start.sh /         this folder                     this folder
+  start.cmd
+  Ubuntu session     ~/.config/wonderwall/           /opt/WonderWall/, owned by root
+  (install.sh)       (the user's own)                (cannot be changed from the screen)
+
+With --settings FILE, apps/ is the one next to FILE.
 
 
 Start
@@ -157,8 +171,8 @@ A screen of its own (Ubuntu, optional)
 --------------------------------------
 
 For a screen that shows only WonderWall: sudo ./install.sh copies this folder
-to /opt/WonderWall (owned by root, so the app catalog cannot be changed from
-the screen) and adds the login session "WonderWall" (the cog on the login
-screen). That session has no desktop behind WonderWall; the layout and the
+to /opt/WonderWall (owned by root, so the app catalog and the applets in
+apps/ cannot be changed from the screen) and adds the login session
+"WonderWall" (the cog on the login screen). That session has no desktop behind WonderWall; the layout and the
 log are then in ~/.config/wonderwall. sudo ./install.sh --remove takes both
 away again. Without sudo, use ./start.sh in the desktop.

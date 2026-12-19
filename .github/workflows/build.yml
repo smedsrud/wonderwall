@@ -178,6 +178,10 @@ jobs:
           grep -qx "Exec=$RUNNER_TEMP/opt/session.sh" "$RUNNER_TEMP/xsessions/wonderwall.desktop"
           test -x "$RUNNER_TEMP/opt/wonderwall" && test -x "$RUNNER_TEMP/opt/session.sh"
           test "$(stat -c %U "$RUNNER_TEMP/opt/settings.json")" = root
+          # Applets next to settings.json, as locked down as it.
+          test -f "$RUNNER_TEMP/opt/apps/example/index.html"
+          test "$(stat -c %U:%a "$RUNNER_TEMP/opt/apps/example/index.html")" = root:644
+          test "$(stat -c %U:%a "$RUNNER_TEMP/opt/apps/example")" = root:755
           sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/pkg/install.sh" --remove
           test ! -e "$RUNNER_TEMP/opt" && test ! -e "$RUNNER_TEMP/xsessions/wonderwall.desktop"
       # The delivery folder (program, profile, catalog, pictures, start.sh), as a

@@ -41,6 +41,16 @@ Holding another program's window inside WonderWall's window works on Windows (`S
 
 - **Profile** (`--profile profile.json`): grid layout and which app runs in each cell. A broken profile falls back to the last one that worked, never to a black screen.
 - **Settings** (`settings.json` next to the profile, or `--settings`): the app catalog — the allowlist Admin View chooses from. With `"allowCustomCommands": false` only catalog apps can run. A broken settings file fails closed.
+- **Applets** (`apps/` next to the settings, not the profile): see below.
+
+Where the files are depends on how WonderWall is started:
+
+| Started with | `profile.json`, `wonderwall.log` (the layout; Admin View saves it) | `settings.json` and `apps/` (the catalog and the applets: the allowlist) |
+|---|---|---|
+| `start.sh` / `start.cmd`, or `wonderwall --profile …` (a folder on disk or a USB stick; Windows, Mac, Ubuntu) | the WonderWall folder | the WonderWall folder (`--settings` elsewhere: next to that file) |
+| The Ubuntu login session (`sudo ./install.sh`, then `session.sh`) | `~/.config/wonderwall/`, the user's own | `/opt/WonderWall/`, owned by root: the screen's user cannot change them |
+
+`logo.png` and the scramble pictures are read next to the profile; the session copies the delivered ones to `~/.config/wonderwall/` the first time, so they can be changed there. The applets stay next to `settings.json`, so that where the catalog is locked down (the session), they are too.
 
 ```json
 { "version": 1, "allowCustomCommands": false,
@@ -84,7 +94,7 @@ Two cells with the same browser need separate profile directories (`--user-data-
 - A video goes on where it was when its page loads again: after a crash, with WonderWall started again, or with the source back in a cell later. Where each source's video is (not live streams, not videos under two minutes) is kept in `video-places.json` next to the profile, for 30 days.
 - **Save** restarts only the cells whose source changed; the others keep running and only move, so a video is not interrupted.
 
-**Applets** are web pages in `apps/<folder>/index.html` next to the profile: new tools without building WonderWall again. One runs only once it is approved in Admin View (Edit sources, Type: Applet), which stores the folder's SHA-256 in the catalog; a changed folder does not run until it is approved again. It opens in the catalog's browser with its own profile per cell, its options and cell number as the page's query, no pop-ups, and no network unless its `app.json` asks for it. See [docs/applets.md](docs/applets.md) and `apps/example/`.
+**Applets** are web pages in `apps/<folder>/index.html` next to `settings.json`: new tools without building WonderWall again. One runs only once it is approved in Admin View (Edit sources, Type: Applet), which stores the folder's SHA-256 in the catalog; a changed folder does not run until it is approved again. It opens in the catalog's browser with its own profile per cell, its options and cell number as the page's query, no pop-ups, and no network unless its `app.json` asks for it. See [docs/applets.md](docs/applets.md) and `apps/example/`.
 
 ## Build
 

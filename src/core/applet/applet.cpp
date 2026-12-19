@@ -199,10 +199,10 @@ bool isValidAppletFolder(const std::string &folder)
     });
 }
 
-std::string appletsFolderFor(const std::string &profilePath)
+std::string appletsFolderFor(const std::string &settingsPath)
 {
-    const std::size_t cut = profilePath.find_last_of("/\\");
-    return cut == std::string::npos ? std::string("apps") : profilePath.substr(0, cut + 1) + "apps";
+    const std::size_t cut = settingsPath.find_last_of("/\\");
+    return cut == std::string::npos ? std::string("apps") : settingsPath.substr(0, cut + 1) + "apps";
 }
 
 AppletInfo readApplet(FileSystem &fs, const std::string &appsFolder, const std::string &folder)

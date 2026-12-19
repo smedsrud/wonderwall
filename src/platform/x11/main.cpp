@@ -92,12 +92,12 @@ void beat(const char *phase)
 }
 std::string profilePathForSave;  // where Admin View saves
 
-// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+// apps/ next to settings.json, the allowlist: the HTML applets (core/applet/applet.h).
 std::string appletsFolder()
 {
     std::error_code ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(profilePathForSave, ec);
-    return ww::appletsFolderFor(ec ? profilePathForSave : absolute.string());
+    const std::filesystem::path absolute = std::filesystem::absolute(settingsPathInUse, ec);
+    return ww::appletsFolderFor(ec ? settingsPathInUse : absolute.string());
 }
 char **originalArgv = nullptr;   // to restart with the saved profile
 bool keepRunning = true;
