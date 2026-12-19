@@ -29,6 +29,7 @@
 #include "core/supervisor/supervisor.h"
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
+#include "core/ui/globe.h"
 #include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
@@ -109,6 +110,7 @@ struct WallCell {
     bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
     bool incidents = false;          // the built-in sign ("wonderwall:incidents") is shown
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
+    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
     std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
 };
@@ -119,10 +121,16 @@ NSView *wallHost = nil;
 // logo.png next to the profile: shown in every cell without an app.
 NSImage *wallLogo = nil;
 
-std::string logoPath()
+// The profile's folder, with a slash at the end: logo.png and pins.json are there.
+std::string profileDir()
 {
     const auto slash = profilePath.find_last_of('/');
-    return (slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1)) + "logo.png";
+    return slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1);
+}
+
+std::string logoPath()
+{
+    return profileDir() + "logo.png";
 }
 
 // A browser started with --app=URL is shown by WonderWall itself (WebKit):
@@ -168,7 +176,8 @@ bool wallFullScreen()
 {
     for (const auto &app : profile.apps) {
         if (!app.command.empty() && !isWebCommand(app.command) && !ww::ui::isClockCommand(app.command) &&
-            !ww::ui::isIncidentsCommand(app.command) && !ww::ui::isTickerCommand(app.command))
+            !ww::ui::isIncidentsCommand(app.command) && !ww::ui::isGlobeCommand(app.command) &&
+            !ww::ui::isTickerCommand(app.command))
             return false;
     }
     return true;
@@ -238,6 +247,15 @@ public:
             cell->pid = 0;
             cell->placed = true;
             log("cell %d: showing the clock", cellId);
+            return true;
+        }
+        if (ww::ui::isGlobeCommand(command)) { // drawn by the wall itself; pins.json read on each tick
+            cell->globe = std::make_shared<ww::ui::GlobeSource>(command, profileDir());
+            cell->builtinExited = false;
+            cell->pid = 0;
+            cell->placed = true;
+            [wallHost setNeedsDisplay:YES];
+            log("cell %d: showing the globe (pins: %s)", cellId, cell->globe->pinsPath().c_str());
             return true;
         }
         if (ww::ui::isTickerCommand(command)) { // drawn by the wall; feeds fetched on each tick
@@ -345,7 +363,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->incidents || cell->ticker)
+        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -360,6 +378,7 @@ public:
         cell.clock = false;
         cell.incidents = false;
         cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+        cell.globe.reset();
         cell.builtinExited = true;
     }
 
@@ -381,7 +400,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->incidents || cell->ticker)
+        if (cell->clock || cell->incidents || cell->ticker || cell->globe)
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -885,6 +904,21 @@ double wallSeconds()
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+// Globe cells: read pins.json again when it has changed, and show the pins.
+void readPins()
+{
+    ww::NativeFileSystem fs;
+    for (auto &cell : cells) {
+        if (!cell.globe)
+            continue;
+        const std::string line = cell.globe->refresh(fs, wallSeconds());
+        if (line.empty())
+            continue;
+        log("cell %d: %s", cell.id, line.c_str());
+        [wallHost setNeedsDisplay:YES];
+    }
+}
+
 // News cells: fetch every feed that is due. file:// addresses are read
 // directly (a local feed works offline); the rest go through NSURLSession and
 // are delivered on the main thread, if the cell still shows that ticker.
@@ -1166,6 +1200,25 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             [text drawAtPoint:NSMakePoint(cmd.rect.x, cmd.rect.y + 1) withAttributes:attrs];
             break;
         }
+        case ww::ui::DrawCommand::Kind::Lines:
+        case ww::ui::DrawCommand::Kind::Shape: {
+            NSBezierPath *path = [NSBezierPath bezierPath];
+            [path moveToPoint:NSMakePoint(cmd.points[0].x, cmd.points[0].y)];
+            for (std::size_t i = 1; i < cmd.points.size(); ++i)
+                [path lineToPoint:NSMakePoint(cmd.points[i].x, cmd.points[i].y)];
+            if (cmd.kind == ww::ui::DrawCommand::Kind::Shape) {
+                [path closePath];
+                [toNSColor(cmd.color) setFill];
+                [path fill];
+            } else {
+                path.lineWidth = cmd.thickness;
+                path.lineJoinStyle = NSLineJoinStyleRound;
+                path.lineCapStyle = NSLineCapStyleRound;
+                [toNSColor(cmd.color) setStroke];
+                [path stroke];
+            }
+            break;
+        }
         }
     }
     if (clipped)
@@ -1245,6 +1298,10 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
             ww::ui::renderIncidents(&list, r, macMeasure);
             continue;
         }
+        if (const WallCell *wc = findCell(id); wc && wc->globe) {
+            ww::ui::renderGlobe(&list, r, wc->globe->options(), wc->globe->pins(), wallSeconds(), macMeasure);
+            continue;
+        }
         if (!app && wallLogo)
             continue; // only the logo, drawn below
         list.fill({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, app ? c::cell : c::cellEmpty);
@@ -1268,7 +1325,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
             const WallCell *wc = findCell(layoutCells[i].id);
-            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->incidents || wc->ticker)))
+            if (profile.appForCell(layoutCells[i].id) || (wc && (wc->clock || wc->incidents || wc->ticker || wc->globe)))
                 continue;
             const ww::Rect r = rects[i];
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
@@ -1680,6 +1737,16 @@ static void makeCrawlText()
         scrambleKey();
         return;
     default: {
+        // Cmd+V: the clipboard's text, as if typed.
+        if ((event.modifierFlags & NSEventModifierFlagCommand) &&
+            [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"v"]) {
+            NSString *clip = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+            input.kind = ww::ui::InputEvent::Kind::Text;
+            input.text = ww::ui::pastedText(clip.UTF8String ? clip.UTF8String : "");
+            if (!input.text.empty())
+                [self send:input];
+            return;
+        }
         // Typed text, after the layout, Shift and Option; not Cmd/Ctrl shortcuts.
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))
             return;
@@ -2053,10 +2120,10 @@ void fitVideo(int cellId, double shape)
                         static_cast<int>(self.wallView.bounds.size.height)};
     const double now = wallSeconds();
     for (const auto &cell : cells) {
-        if (!cell.ticker)
+        if (!cell.ticker && !(cell.globe && cell.globe->animating()))
             continue;
         const ww::Rect r = profile.layout.cellRect(cell.id, area);
-        if (ww::ui::tickerAnimating(r, cell.ticker->items().size(), now))
+        if (cell.globe || ww::ui::tickerAnimating(r, cell.ticker->items().size(), now))
             [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
     }
 }
@@ -2069,6 +2136,7 @@ void fitVideo(int cellId, double shape)
     (void)timer;
     reapChildren();
     fetchFeeds();
+    readPins();
     supervisor->tick(Clock::now());
     placeWindows();
     [self readControl];
@@ -2665,6 +2733,49 @@ void fitVideo(int cellId, double shape)
         check(yellow > 200, "the sign shows its yellow note");
         backend.requestStop(1);
         check(!cell->incidents && cell->builtinExited, "stopping the sign reports an exit");
+    }
+    // The globe in cell 1 (the tall one), facing Oslo, with a red pin there
+    // from a pins file next to the profile.
+    {
+        const std::string pinsPath = profilePath + ".pins.json";
+        FILE *pins = std::fopen(pinsPath.c_str(), "w");
+        std::fputs("{\"pins\": [{\"name\": \"Oslo\", \"lat\": 59.91, \"lon\": 10.75, \"status\": \"alert\"},"
+                   " {\"name\": \"Tokyo\", \"lat\": 35.68, \"lon\": 139.69}]}",
+                   pins);
+        std::fclose(pins);
+        const std::string file = pinsPath.substr(pinsPath.find_last_of('/') + 1);
+        std::string error;
+        const bool started =
+            backend.start(1, {"wonderwall:globe", "rotate=0", "focus=50,10", "pins=" + file}, &error);
+        WallCell *cell = findCell(1);
+        check(started && cell && cell->globe && cell->pid == 0, "the globe starts without a process");
+        readPins();
+        check(cell && cell->globe && cell->globe->pins().size() == 2, "the globe reads its pins file");
+        [self.wallView setNeedsDisplay:YES];
+        NSBitmapImageRep *wall = [self.wallView bitmapImageRepForCachingDisplayInRect:self.wallView.bounds];
+        [self.wallView cacheDisplayInRect:self.wallView.bounds toBitmapImageRep:wall];
+        if (const char *globeOut = std::getenv("WW_SELFTEST_GLOBE_PNG"))
+            [[wall representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:globeOut]
+                 atomically:YES];
+        const ww::Rect r = profile.layout.cellRect(
+            1, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
+        const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
+        int coast = 0, red = 0;
+        for (int y = r.y; y < r.y + r.height; ++y)
+            for (int x = r.x; x < r.x + r.width; ++x) {
+                NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
+                    colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                if (!px)
+                    continue;
+                coast += px.greenComponent > 0.6 && px.blueComponent > 0.5 && px.redComponent < 0.6 ? 1 : 0;
+                red += px.redComponent > 0.8 && px.greenComponent < 0.5 && px.blueComponent < 0.5 ? 1 : 0; // ~0.41 after P3
+            }
+        check(coast > 100, "the globe draws coastlines");
+        check(red > 5, "the globe shows the red pin over Oslo");
+        backend.requestStop(1);
+        check(cell && !cell->globe && cell->builtinExited, "stopping the globe reports an exit");
+        std::remove(pinsPath.c_str());
     }
     // News: a local feed (file://) in cell 1, the tall one, shown as a carousel.
     {

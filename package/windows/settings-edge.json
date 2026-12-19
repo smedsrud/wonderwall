@@ -15,6 +15,7 @@
     {"id": "charmap", "name": "Tegnkart", "command": ["charmap.exe"]},
     {"id": "clock", "name": "Klokke", "command": ["wonderwall:clock"]},
     {"id": "days-without-incidents", "name": "Days without incidents", "command": ["wonderwall:incidents"]},
+    {"id": "globe", "name": "Jordklode", "command": ["wonderwall:globe"]},
     {"id": "news", "name": "Nyheter (NRK)", "command": ["wonderwall:rss", "https://www.nrk.no/toppsaker.rss"]},
     {"id": "cert-eu", "name": "CERT-EU security advisories",
      "command": ["wonderwall:rss", "https://cert.europa.eu/publications/security-advisories-rss"]}

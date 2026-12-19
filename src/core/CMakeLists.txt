@@ -40,6 +40,9 @@ add_library(wonderwall_core STATIC
     ui/display_list.h
     ui/incidents.cpp
     ui/incidents.h
+    ui/globe.cpp
+    ui/globe.h
+    ui/globe_data.cpp
     ui/ticker.cpp
     ui/truetype.cpp
     ui/truetype.h
