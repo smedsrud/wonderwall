@@ -1258,9 +1258,9 @@ void testApplets()
     require(fileUrl("/opt/Wonder Wall/apps/æ/index.html") == "file:///opt/Wonder%20Wall/apps/%C3%A6/index.html" &&
                 fileUrl("C:\\WonderWall\\apps\\globe\\index.html") == "file:///C:/WonderWall/apps/globe/index.html",
             "file:// URLs, POSIX and Windows");
-    require(appletsFolderFor("/media/usb/WonderWall/profile.json") == "/media/usb/WonderWall/apps" &&
-                appletsFolderFor("C:\\WW\\profile.json") == "C:\\WW\\apps" && appletsFolderFor("profile.json") == "apps",
-            "apps/ lies next to the profile");
+    require(appletsFolderFor("/opt/WonderWall/settings.json") == "/opt/WonderWall/apps" &&
+                appletsFolderFor("C:\\WW\\settings-edge.json") == "C:\\WW\\apps" && appletsFolderFor("settings.json") == "apps",
+            "apps/ lies next to settings.json, the allowlist");
     require(isValidAppletFolder("globe") && isValidAppletFolder("notes_v2.1") && !isValidAppletFolder("../x") &&
                 !isValidAppletFolder(".hidden") && !isValidAppletFolder("a/b") && !isValidAppletFolder(""),
             "applet folder names");

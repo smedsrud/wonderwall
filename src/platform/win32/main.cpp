@@ -1195,12 +1195,12 @@ std::wstring defaultSettingsPath(const std::wstring &profilePath)
 
 // Resolve catalog apps and enforce the allowlist; must run before the
 // supervisor is created.
-// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+// apps/ next to settings.json, the allowlist: the HTML applets (core/applet/applet.h).
 std::string appletsFolder()
 {
     std::error_code ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(profilePathForSave, ec);
-    const std::u8string utf8 = (ec ? std::filesystem::path(profilePathForSave) : absolute).u8string();
+    const std::filesystem::path absolute = std::filesystem::absolute(settingsPathInUse, ec);
+    const std::u8string utf8 = (ec ? std::filesystem::path(settingsPathInUse) : absolute).u8string();
     return ww::appletsFolderFor(std::string(utf8.begin(), utf8.end()));
 }
 

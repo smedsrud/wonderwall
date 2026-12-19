@@ -1,7 +1,7 @@
 # Applets
 
 An applet is a web page that WonderWall shows in a cell: a folder under
-`apps/`, next to the profile, with an `index.html`. New tools for the wall
+`apps/`, next to `settings.json` (the app catalog), with an `index.html`. New tools for the wall
 are made as applets, so changing one does not mean building WonderWall for
 three platforms again.
 
@@ -15,6 +15,24 @@ WonderWall/
       app.json       what WonderWall should know about it (optional)
       ...            anything the page loads: .js, .css, pictures, data
 ```
+
+## Where apps/ is
+
+Next to `settings.json`, the allowlist, not next to the profile: where the
+catalog is locked down, the applets are too.
+
+| Started with | `profile.json`, `wonderwall.log` (the layout; Admin View saves it) | `settings.json` and `apps/` (the catalog and the applets: the allowlist) |
+|---|---|---|
+| `start.sh` / `start.cmd`, or `wonderwall --profile …` (a folder on disk or a USB stick; Windows, Mac, Ubuntu) | the WonderWall folder | the WonderWall folder (`--settings` elsewhere: next to that file) |
+| The Ubuntu login session (`sudo ./install.sh`, then `session.sh`) | `~/.config/wonderwall/`, the user's own | `/opt/WonderWall/`, owned by root: the screen's user cannot change them |
+
+With `--settings /some/where/settings.json`, it is `/some/where/apps/`.
+`sudo ./install.sh` copies the delivered applets to `/opt/WonderWall/apps/`
+(each replaces the one of its name; applets added there stay), owned by root
+and only readable for others. To add one there: `sudo cp -R myapplet
+/opt/WonderWall/apps/`, then approve it. Approving writes `settings.json`, so
+in the session that is done as root, by editing the file (see below), or by
+running Admin View from a folder copy.
 
 ## An applet is an ordinary web page
 
@@ -91,8 +109,8 @@ what an approved applet does without someone approving it again.
 
 `"allowCatalogEdit": false` in `settings.json` removes Edit sources: applets
 can then only be approved by writing the entry (and its hash) into the file.
-As for `settings.json`, `apps/` should not be writable for the screen's user
-where that matters (`install.sh` installs it owned by root).
+`apps/` lies next to `settings.json` and should be as locked down as it:
+`install.sh` installs both owned by root.
 
 ## How it runs
 

@@ -91,12 +91,12 @@ ww::Settings loadedSettings;
 std::string profilePath;
 std::string settingsPath;
 
-// apps/ next to the profile: the HTML applets (core/applet/applet.h).
+// apps/ next to settings.json, the allowlist: the HTML applets (core/applet/applet.h).
 std::string appletsFolder()
 {
     std::error_code ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(profilePath, ec);
-    return ww::appletsFolderFor(ec ? profilePath : absolute.string());
+    const std::filesystem::path absolute = std::filesystem::absolute(settingsPath, ec);
+    return ww::appletsFolderFor(ec ? settingsPath : absolute.string());
 }
 std::unique_ptr<ww::Watchdog> watchdog; // says in the log where the main loop hangs, if it does
 std::string controlPath;

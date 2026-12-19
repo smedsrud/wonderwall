@@ -45,10 +45,27 @@ if [ "$here" != "$prefix" ]; then
         cp "$f" "$prefix/.$name.new"
         mv -f "$prefix/.$name.new" "$prefix/$name"
     done
+    # Applets, next to settings.json (the allowlist), as locked down as it: each
+    # delivered applet replaces the one of its name; applets added here stay.
+    if [ -d "$here/apps" ]; then
+        mkdir -p "$prefix/apps"
+        for d in "$here"/apps/*/; do
+            [ -d "$d" ] || continue
+            name=$(basename "$d")
+            rm -rf "$prefix/apps/.$name.new"
+            cp -R "$d" "$prefix/apps/.$name.new"
+            rm -rf "$prefix/apps/$name"
+            mv "$prefix/apps/.$name.new" "$prefix/apps/$name"
+        done
+    fi
 fi
 chown -R root:root "$prefix"
 chmod 755 "$prefix"
 find "$prefix" -maxdepth 1 -type f -exec chmod 644 {} +
+if [ -d "$prefix/apps" ]; then # readable for everyone, writable only for root
+    find "$prefix/apps" -type d -exec chmod 755 {} +
+    find "$prefix/apps" -type f -exec chmod 644 {} +
+fi
 chmod 755 "$prefix/wonderwall" "$prefix"/*.sh
 
 mkdir -p "$sessions"

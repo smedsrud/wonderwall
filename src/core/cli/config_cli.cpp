@@ -219,6 +219,8 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
            "  logo.png                    shown in cells without an app\n" +
            (image::kMaxStoyLook > 0 ? "  scramble-v1.png .. v3.png   scramble pictures; scramble-v4.txt the crawl text\n" : "") +
            "  PROFILE.last-good           the last profile that worked (used if the profile breaks)\n"
+           "Next to the settings (the app catalog):\n"
+           "  apps/                       applets, run only once approved in Admin View\n"
            "\n"
            "Only one WonderWall runs at a time: a second start says so and exits with 3.\n"
            "Exit codes: 0 done, 1 failed, 2 wrong use, 3 already running.\n";

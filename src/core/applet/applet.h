@@ -1,6 +1,7 @@
 #pragma once
 
-// HTML applets: a folder under apps/ next to the profile, with index.html and
+// HTML applets: a folder under apps/ next to settings.json (the allowlist, so
+// apps/ is as locked down as the catalog), with index.html and
 // an optional app.json. An applet is not trusted because it is there: it runs
 // only once it is in the catalog (settings.json), as
 //
@@ -41,8 +42,9 @@ struct AppletInfo
 // starting with '.', at most 64 characters.
 bool isValidAppletFolder(const std::string &folder);
 
-// The applets folder for a profile: apps/ next to it.
-std::string appletsFolderFor(const std::string &profilePath);
+// The applets folder: apps/ next to settings.json (not the profile, which can
+// be in the user's own folder, as with the Ubuntu session).
+std::string appletsFolderFor(const std::string &settingsPath);
 
 // Every folder under `appsFolder`, sorted by name; a missing apps/ is none.
 std::vector<AppletInfo> findApplets(FileSystem &fs, const std::string &appsFolder);
