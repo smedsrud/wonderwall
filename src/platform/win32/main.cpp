@@ -39,6 +39,8 @@
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
 #include "core/ui/clock.h"
+#include "core/ui/globe.h"
+#include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
 #include "platform/fs/native_file_system.h"
 
@@ -93,8 +95,10 @@ struct Cell {
     bool countdown = false;      // the built-in countdown is shown (no process)
     double countdownTarget = 0;  // its target, seconds since 1970
     double countdownWindow = 0;  // seconds over which its digits turn red
+    bool incidents = false;    // the built-in "days without incidents" sign is shown
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
     std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
+    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
 };
 
 ww::Profile profile;
@@ -835,11 +839,13 @@ constexpr ULONG_PTR jobKey(int index, unsigned generation)
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.countdown && !cell.ticker)
+    if (!cell.clock && !cell.countdown && !cell.incidents && !cell.ticker && !cell.globe)
         return false;
     cell.clock = false;
     cell.countdown = false;
+    cell.incidents = false;
     cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
+    cell.globe.reset();
     cell.builtinStopped = true;
     if (wall.window)
         InvalidateRect(wall.window, nullptr, FALSE);
@@ -1014,6 +1020,14 @@ public:
         Cell *cell = findCell(cellId, &index);
         if (!cell)
             return false;
+        if (ww::ui::isIncidentsCommand(argv)) { // drawn on the wall, no process
+            cell->incidents = true;
+            cell->builtinStopped = false;
+            if (wall.window)
+                InvalidateRect(wall.window, nullptr, FALSE);
+            log(L"cell %d: showing the days without incidents (none)", cellId);
+            return true;
+        }
         if (ww::ui::isClockCommand(argv)) { // drawn on the wall, no process
             cell->clock = true;
             cell->clockTenths = ww::ui::clockShowsTenths(argv);
@@ -1037,6 +1051,18 @@ public:
                 InvalidateRect(wall.window, nullptr, FALSE);
             SetTimer(controlWindow, kTimerFrame, 33, nullptr); // the hundredths run
             log(L"cell %d: counting down to %hs", cellId, ww::ui::countdownTargetLabel(target).c_str());
+            return true;
+        }
+        if (ww::ui::isGlobeCommand(argv)) { // drawn on the wall; pins.json read on the tick
+            const std::string profilePath = narrow(profilePathForSave);
+            const auto slash = profilePath.find_last_of("\\/");
+            cell->globe = std::make_shared<ww::ui::GlobeSource>(
+                argv, slash == std::string::npos ? std::string() : profilePath.substr(0, slash + 1));
+            cell->builtinStopped = false;
+            if (wall.window)
+                InvalidateRect(wall.window, nullptr, FALSE);
+            SetTimer(controlWindow, kTimerFrame, 33, nullptr);
+            log(L"cell %d: showing the globe (pins: %ls)", cellId, widen(cell->globe->pinsPath()).c_str());
             return true;
         }
         if (ww::ui::isTickerCommand(argv)) { // drawn on the wall; feeds fetched by WinHTTP
@@ -1321,6 +1347,15 @@ void animateTickers()
                 InvalidateRect(wall.window, &dirty, FALSE);
             continue;
         }
+        if (cell && cell->globe) {
+            any = true;
+            if (wall.window && cell->globe->animating()) { // it turns, or its pins pulse
+                const ww::Rect &g = rects[i];
+                const RECT dirty{g.x, g.y, g.x + g.width, g.y + g.height};
+                InvalidateRect(wall.window, &dirty, FALSE);
+            }
+            continue;
+        }
         if (!cell || !cell->ticker)
             continue;
         any = true;
@@ -1356,6 +1391,13 @@ void onTick()
     if (++watchTicks >= 4) { // once a second
         watchTicks = 0;
         ww::NativeFileSystem fs;
+        for (auto &cell : cells) // globe cells: pins.json read again when it changed
+            if (cell.globe)
+                if (const std::string line = cell.globe->refresh(fs, wallSeconds()); !line.empty()) {
+                    log(L"cell %d: %ls", cell.id, widen(line).c_str());
+                    if (wall.window)
+                        InvalidateRect(wall.window, nullptr, FALSE);
+                }
         if (logoWatch.changed(fs))
             reloadLogo();
         if (fileWatch.changed(fs)) {
@@ -1584,6 +1626,31 @@ void paintList(HDC dc, const ww::ui::DisplayList &list)
                 SelectClipRgn(dc, nullptr);
             }
             break;
+        case ww::ui::DrawCommand::Kind::Lines:
+        case ww::ui::DrawCommand::Kind::Shape: {
+            std::vector<POINT> points;
+            points.reserve(cmd.points.size());
+            for (const ww::ui::Point &p : cmd.points)
+                points.push_back({p.x, p.y});
+            if (cmd.kind == ww::ui::DrawCommand::Kind::Shape) {
+                HBRUSH brush = CreateSolidBrush(color);
+                HGDIOBJ oldBrush = SelectObject(dc, brush);
+                HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+                Polygon(dc, points.data(), static_cast<int>(points.size()));
+                SelectObject(dc, oldPen);
+                SelectObject(dc, oldBrush);
+                DeleteObject(brush);
+            } else {
+                LOGBRUSH lb{BS_SOLID, color, 0};
+                HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                                        static_cast<DWORD>(std::max(1, cmd.thickness)), &lb, 0, nullptr);
+                HGDIOBJ oldPen = SelectObject(dc, pen);
+                Polyline(dc, points.data(), static_cast<int>(points.size()));
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+            }
+            break;
+        }
         }
     }
     SelectClipRgn(dc, nullptr);
@@ -1704,6 +1771,25 @@ LRESULT CALLBACK adminProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+            // Ctrl+V (not AltGr): the clipboard's text, as if typed. WM_CHAR
+            // then brings only a control character, which is not text.
+            std::wstring clip;
+            if (OpenClipboard(hwnd)) {
+                if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+                    if (const auto *text = static_cast<const wchar_t *>(GlobalLock(data))) {
+                        clip = text;
+                        GlobalUnlock(data);
+                    }
+                }
+                CloseClipboard();
+            }
+            input.kind = ww::ui::InputEvent::Kind::Text;
+            input.text = ww::ui::pastedText(narrow(clip));
+            if (!input.text.empty())
+                sendToAdmin(input);
+            return 0;
+        }
         input.kind = ww::ui::InputEvent::Kind::KeyDown;
         input.key = adminKey(wparam);
         if (input.key != ww::ui::Key::Unknown && input.key != ww::ui::Key::F10)
@@ -2025,9 +2111,13 @@ void paintWall(HDC target)
                                     cell->countdownWindow,
                                     ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
                                     admin.metrics);
+        else if (cell && cell->incidents)
+            ww::ui::renderIncidents(&list, rects[i], winMeasure);
         else if (cell && cell->ticker)
             ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
                                  winMeasure);
+        else if (cell && cell->globe)
+            ww::ui::renderGlobe(&list, rects[i], cell->globe->options(), cell->globe->pins(), wallSeconds(), winMeasure);
         else if (!profile.appForCell(layoutCells[i].id))
             logoCells.push_back(rects[i]);
     }

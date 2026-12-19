@@ -2,6 +2,7 @@
 
 #include "core/json/json.h"
 #include "core/ui/clock.h"
+#include "core/ui/globe.h"
 
 #include <algorithm>
 #include <cctype>
@@ -278,6 +279,8 @@ const char *sourceKindName(SourceKind kind) noexcept
     case SourceKind::Program: return "Program";
     case SourceKind::Clock: return "Clock";
     case SourceKind::Countdown: return "Countdown";
+    case SourceKind::Incidents: return "Days without incidents";
+    case SourceKind::Globe: return "Globe";
     }
     return "?";
 }
@@ -288,6 +291,10 @@ SourceKind sourceKind(const std::vector<std::string> &command)
         return SourceKind::Clock;
     if (!command.empty() && command.front() == "wonderwall:countdown")
         return SourceKind::Countdown;
+    if (!command.empty() && command.front() == "wonderwall:incidents")
+        return SourceKind::Incidents;
+    if (ui::isGlobeCommand(command))
+        return SourceKind::Globe;
     if (!command.empty() && command.front() == "wonderwall:rss")
         return SourceKind::Feed;
     if (!browserAppUrl(command).empty())
@@ -299,17 +306,24 @@ std::string sourceAddress(const std::vector<std::string> &command)
 {
     switch (sourceKind(command)) {
     case SourceKind::Web: return browserAppUrl(command);
-    case SourceKind::Feed: {
+    case SourceKind::Feed:
+    case SourceKind::Globe: {
         std::string urls;
         for (std::size_t i = 1; i < command.size(); ++i)
             urls += (urls.empty() ? "" : " ") + command[i];
         return urls;
     }
     case SourceKind::Program: return command.empty() ? std::string() : command[programIndex(command)];
-    case SourceKind::Clock: break;
+    case SourceKind::Clock:
+    case SourceKind::Incidents: break;
     case SourceKind::Countdown: return command.size() > 1 ? command[1] : std::string();
     }
     return {};
+}
+
+bool sourceHasAddress(SourceKind kind) noexcept
+{
+    return kind != SourceKind::Clock && kind != SourceKind::Incidents;
 }
 
 std::string newSourceId(const std::string &name, const Settings &settings)
@@ -378,6 +392,19 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
         if (!ui::parseCountdownTarget(addr, std::time(nullptr), &target, error))
             return false;
         *out = {"wonderwall:countdown", addr};
+        return true;
+    }
+    case SourceKind::Incidents:
+        *out = {"wonderwall:incidents"};
+        return true;
+    case SourceKind::Globe: {
+        std::vector<std::string> command{"wonderwall:globe"};
+        for (const auto &option : words(addr))
+            command.push_back(option);
+        std::string why;
+        if (!ui::globeOptions(command, nullptr, &why))
+            return fail(error, why);
+        *out = std::move(command);
         return true;
     }
     case SourceKind::Feed: {

@@ -212,6 +212,22 @@
       ]
     },
     {
+      "id": "days-without-incidents",
+      "name": "Days without incidents",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:incidents"
+      ]
+    },
+    {
+      "id": "globe",
+      "name": "Jordklode",
+      "group": "Verktøy",
+      "command": [
+        "wonderwall:globe"
+      ]
+    },
+    {
       "id": "calendar",
       "name": "Kalender",
       "group": "Verktøy",
