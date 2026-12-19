@@ -1,0 +1,77 @@
+# Retning
+
+Vi lager ikke flere innebygde (native) WonderWall-verktøy. Nye verktøy blir
+HTML-"applets" som vises i cellene. Støtten for applets lages fra Claude-appen,
+ikke her i VS Code.
+
+De innebygde appene som finnes, blir som de er: klokke (også med tideler),
+countdown, days without incidents, jordklode (POC) og nyheter (RSS).
+
+## Applet-kandidater
+
+- [ ] Days without incidents som teller på ordentlig: antall dager siden
+      siste hendelse (lagret, så den overlever omstart), og en måte å
+      nullstille den på. Lappen med håndskrevet 0 kan vises en stund etter en
+      nullstilling.
+- [ ] Notat til neste skift (announcement): en enkel teksteditor. Eller wiki /
+      OS Notes i stedet for en egen?
+- [ ] Meme-app.
+- [ ] Graf-app som henter data fra en JSON-fil.
+- [ ] Jordklode videre, hvis bruksområdet blir klart: mer detaljerte kart,
+      innstillinger per celle, bytte fokus mellom pins, dag og natt.
+
+## WonderWall selv
+
+- [ ] Refresh: celler (nettsider og applets) må kunne ha et refresh-intervall,
+      og det må kunne skrus helt av.
+- [ ] Scheduling av celler?
+
+# Gjenstår
+
+Funksjonene er de samme på alle tre plattformer: Admin View, de innebygde
+appene, logo, scramble av hele skjermen (F9, 0-4) og per celle,
+config/--send. Under er det som ikke er ferdig eller ikke testet.
+
+## Windows
+
+- [ ] Ikke testet på ekte maskin, bare på CI-desktopen (GitHub runner).
+- [ ] Ikke testet med ekte nettlesere (Edge/Chrome i kiosk) i cellene.
+- [ ] Scramble kan i sjeldne tilfeller blinke bak et program som hele tiden
+      gjør seg selv "topmost". Full løsning er UIAccess: signert program
+      installert i Program Files.
+- [ ] Masker over scramblede celler flytter ikke programmer som legger seg
+      "topmost" over dem (det gjør bare hel-skjerm-scramble).
+- [ ] Endret skjermoppløsning mens WonderWall kjører: cellemaskene lages
+      bare ved start og ved Save.
+- [ ] Oppsett som kiosk: WonderWall som shell, automatisk innlogging,
+      skript for dette.
+- [ ] Installasjonspakke (MSI) for offline installasjon.
+- [ ] Kan ikke kompileres på Mac-en, bare i CI.
+
+## Linux (X11)
+
+- [x] e2e-x11 feilet på 33a077d (scramble per celle). Kom ikke igjen; testen
+      viser nå logger ved feil.
+- [ ] Bare testet i Xvfb (virtuell skjerm), ikke på ekte maskin.
+- [ ] Ikke testet med ekte nettlesere (Chromium/Firefox i kiosk) i cellene.
+- [ ] Teksten (nyheter, rulletekst v4) bruker X-core-fonter: uten skalerbare
+      fonter (fonts-dejavu-core / xfonts-scalable) blir den liten og grov.
+- [ ] Endret skjermoppløsning mens WonderWall kjører: cellemaskene lages
+      bare ved start og ved Save.
+- [ ] Oppsett som kiosk: egen X-sesjon med WonderWall som window manager,
+      automatisk innlogging, skript for dette.
+- [ ] Installasjonspakke (.deb) for offline installasjon.
+
+## macOS
+
+- [x] Fullskjerm i YouTube fyller ikke cellen. Årsak: WKWebView har ikke
+      onfullscreenchange, så YouTube lyttet aldri. Skriptet legger det til.
+
+## Alle plattformer
+
+- [ ] Bare én skjerm støttes.
+- [ ] Logo og scramble-bilder må være PNG (SVG eksporteres til PNG først).
+- [x] PR #7 (feat/admin-everywhere) merges til development med
+      "Create a merge commit" når CI er grønn.
+- [x] YouTube-spillerens egen knapp for å gå ut av fullskjerm (testet på Mac
+      med et lite WKWebView-program, sammen med Esc).
