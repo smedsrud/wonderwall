@@ -15,6 +15,13 @@ catalogs use Chrome there, Chromium on Linux). Other applets go in cells with
 F10, or `config set-app CELL test-hoyformat`. The broken ones are in the
 catalog without a hash, so Admin View shows why each is refused.
 
+Each catalog also has everything the installed one for its platform has
+(`package/<platform>/settings.json`: web pages, TV, feeds, the clock and the
+other tools), so applets can be tested next to them. When the package
+catalog changes, copy its apps in again: the test entries are the ones with
+an id that starts with `test-`. `logo.png` is the package's logo: cells with
+no app show it, as on an installed wall.
+
 `core_tests` reads this folder too: the good ones must be accepted with the
 wishes below, the broken ones refused, and the hashes in the catalogs must
 match the folders. Change an applet, and its `sha256` must change with it
