@@ -87,8 +87,8 @@ public:
     // All editing operations are transactional: on failure the model is
     // left unchanged.
     bool mergeCells(int firstId, int secondId, std::string *error = nullptr);
-    // Splits a cell in two. Qt::Horizontal gives two side-by-side cells,
-    // Qt::Vertical gives two stacked cells. A cell that spans a single track
+    // Splits a cell in two. Horizontal gives two side-by-side cells,
+    // Vertical gives two stacked cells. A cell that spans a single track
     // in that direction gets a new track inserted for it.
     bool splitCell(int cellId, Orientation orientation, std::string *error = nullptr);
 

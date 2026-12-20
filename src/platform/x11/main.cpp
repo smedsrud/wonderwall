@@ -10,7 +10,7 @@
 // transient/dialog handling, fullscreen-request containment, click-to-focus,
 // and a line-based control FIFO used by tests and a future Admin View.
 //
-// No Qt, no toolkit, no extra libraries.
+// No toolkit, no extra libraries.
 
 #include "core/applet/applet.h"
 #include "core/version.h"

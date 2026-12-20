@@ -30,8 +30,7 @@ WonderWall is an ordinary program the user starts and stops: one window filling 
 - **One WonderWall at a time** per user session; a second start exits with 3. `--version` (also in Admin View and the log) names the CI run, branch and commit.
 - **Core** (`src/core`): layout, profiles, strict JSON, command lines and the cell supervisor (start/stop/restart, back-off, crash-loop guard, control protocol). C++20 standard library only.
 
-No Qt, no toolkit and no third-party libraries in the product. CMake is a build tool only.
-The original Qt shell is kept as an optional development POC (`-DWONDERWALL_QT_SHELL=ON`, target `wonderwall-qt-shell`).
+No toolkit and no third-party libraries in the product. CMake is a build tool only.
 
 ## Important platform constraint
 

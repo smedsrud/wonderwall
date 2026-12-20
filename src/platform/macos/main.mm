@@ -9,7 +9,7 @@
 //  - STOY as a screen-saver-level window of animated TV static; F10 or
 //    Ctrl+Option+Cmd+0 opens Admin View; control FIFO and status file like the other platforms.
 //
-// Only system frameworks (AppKit, ApplicationServices). No Qt, no libraries.
+// Only system frameworks (AppKit, ApplicationServices). No libraries.
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
