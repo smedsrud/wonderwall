@@ -45,7 +45,7 @@ class AdminView
 public:
     struct Action
     {
-        enum class Kind { Nothing, Save, StartCell, StopCell, Close, Quit, SaveSettings }; // not "None": Xlib #defines it
+        enum class Kind { Nothing, Save, RestartCell, Close, Quit, SaveSettings }; // not "None": Xlib #defines it
         Kind kind = Kind::Nothing;
         int cell = 0;
         Profile profile;   // Save: the profile to write and apply
@@ -96,8 +96,11 @@ public:
     void setVideoShapes(std::map<int, double> shapes) { videoShapes_ = std::move(shapes); }
     // A cell with a wish for its shape (an applet's size.aspect, a video):
     // the shape, and whether the cell has it now (in the preview). nullopt:
-    // no wish. Such cells get a blue frame, with the shape when it is not met.
-    struct Wish { double aspectMin = 0, aspectMax = 0; bool met = false; };
+    // no wish. Such cells get a blue frame (light blue on a Brick Wall), with
+    // the shape when the wall fits it and it has no room.
+    // active: the wall fits the cell to it at its level (a Brick Wall never;
+    // an Adaptive Wall not for a range).
+    struct Wish { double aspectMin = 0, aspectMax = 0; bool met = false, active = false; };
     std::optional<Wish> wishFor(int cellId) const;
 
     const Profile &profile() const noexcept { return working_; }

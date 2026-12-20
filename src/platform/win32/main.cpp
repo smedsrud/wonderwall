@@ -1552,8 +1552,7 @@ void applyAdminAction(const ww::AdminView::Action &action)
         admin.view->onSettingsSaved(ok, error);
         break;
     }
-    case Kind::StartCell: supervisor->start(action.cell, ww::Clock::now()); break;
-    case Kind::StopCell: supervisor->stop(action.cell, ww::Clock::now()); break;
+    case Kind::RestartCell: supervisor->restart(action.cell, ww::Clock::now()); break;
     case Kind::Quit:
         log(L"Quit in Admin View");
         PostQuitMessage(0);

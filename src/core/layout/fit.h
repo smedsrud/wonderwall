@@ -69,7 +69,7 @@ class VideoFit
 public:
     static constexpr double kTolerance = 0.03; // closer than this is a fit
     static constexpr double kReach = 0.5;      // a standing video (an ad?) further off than this is not counted
-    static constexpr double kVideoWeight = 4, kShapeWeight = 2, kRangeWeight = 1; // when not all wishes fit
+    static constexpr double kVideoWeight = 4, kShapeWeight = 2, kRangeWeight = 1; // applets that share what is off
 
     struct Change
     {

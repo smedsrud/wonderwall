@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <numeric>
 #include <optional>
 #include <vector>
@@ -148,6 +149,38 @@ double worstMismatch(const LayoutModel &layout, const Rect &area, const std::map
     return worst;
 }
 
+// How far the wishes are off, rank by rank: the worst of those that weigh
+// most (the videos) first, then the next rank, and so on.
+std::vector<double> rankedWorst(const LayoutModel &layout, const Rect &area, const std::map<int, double> &shapes,
+                                const FitRules &rules)
+{
+    std::map<double, double, std::greater<double>> byWeight;
+    for (const auto &[id, shape] : shapes) {
+        if (!layout.findCell(id))
+            continue;
+        const auto w = rules.weights.find(id);
+        double &worst = byWeight[w == rules.weights.end() ? 1.0 : w->second];
+        worst = std::max(worst, std::abs(mismatch(layout.cellRect(id, area), shape)));
+    }
+    std::vector<double> out;
+    for (const auto &[weight, worst] : byWeight)
+        out.push_back(worst);
+    return out;
+}
+
+// -1: `a` is closer than `b` (by more than `margin`) at the first rank where
+// they differ; 1: farther; 0: as close.
+int compareRanked(const std::vector<double> &a, const std::vector<double> &b, double margin)
+{
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        if (a[i] < b[i] - margin)
+            return -1;
+        if (a[i] > b[i] + margin)
+            return 1;
+    }
+    return 0;
+}
+
 std::string cellList(const std::vector<int> &ids)
 {
     std::string text = ids.size() == 1 ? "Cell " : "Cells ";
@@ -227,7 +260,7 @@ bool solve(LayoutModel *layout, const Rect &area, const std::map<int, double> &s
         for (double &v : ys)
             v *= H / sy;
     };
-    constexpr double kMove = 0.01, kTooSmall = 100;
+    constexpr double kMove = 0.01, kBelowFloor = 100, kTooSmall = 100;
     const auto cost = [&](const std::vector<double> &q) {
         sizes(q);
         double e = 0;
@@ -249,7 +282,7 @@ bool solve(LayoutModel *layout, const Rect &area, const std::map<int, double> &s
             for (std::size_t i = f.r0; i < f.r1; ++i)
                 h += ys[i];
             const double narrow = std::max(0.0, (f.minW - w) / f.minW), low = std::max(0.0, (f.minH - h) / f.minH);
-            e += kTooSmall * (narrow * narrow + low * low);
+            e += kBelowFloor * (narrow * narrow + low * low);
         }
         for (std::size_t i = 0; i < nx; ++i) {
             const double d = std::log(xs[i] / x0[i]), small = std::max(0.0, (minTrack - xs[i]) / minTrack);
@@ -306,11 +339,13 @@ bool fitOnce(LayoutModel *layout, const Rect &area, const std::map<int, double> 
 {
     // Rows only, columns only, or both: the simplest that is as good as the
     // best (a cell beside a fitted one in its row keeps its shape when only
-    // the rows move), and of those the one that moves the lines least.
+    // the rows move), and of those the one that moves the lines least. "As
+    // good" goes by rank: the videos first, then the other wishes.
     struct Option
     {
         LayoutModel layout;
-        double worst, moved;
+        std::vector<double> worst;
+        double moved;
         int axes;
     };
     const auto movement = [&](const LayoutModel &l) {
@@ -327,16 +362,17 @@ bool fitOnce(LayoutModel *layout, const Rect &area, const std::map<int, double> 
     for (const auto &[columns, rows] : {std::pair{false, true}, {true, false}, {true, true}}) {
         LayoutModel trial = *layout;
         if (solve(&trial, area, shapes, minTrack, rules, columns, rows))
-            options.push_back({trial, worstMismatch(trial, area, shapes), movement(trial), columns && rows ? 2 : 1});
+            options.push_back({trial, rankedWorst(trial, area, shapes, rules), movement(trial), columns && rows ? 2 : 1});
     }
     if (options.empty())
         return false;
-    double best = options.front().worst;
+    const Option *best = &options.front();
     for (const auto &o : options)
-        best = std::min(best, o.worst);
+        if (compareRanked(o.worst, best->worst, 0) < 0)
+            best = &o;
     const Option *pick = nullptr;
     for (const auto &o : options)
-        if (o.worst <= best + 0.005 &&
+        if (compareRanked(o.worst, best->worst, 0.005) == 0 &&
             (!pick || o.axes < pick->axes || (o.axes == pick->axes && o.moved < pick->moved)))
             pick = &o;
     *layout = pick->layout;
@@ -355,16 +391,16 @@ bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &
     LayoutModel trial = *layout;
     if (!fitOnce(&trial, area, shapes, minTrack, rules))
         return false;
-    double worst = worstMismatch(trial, area, shapes);
-    for (int round = 1; round < 4 && worst >= VideoFit::kTolerance; ++round) {
+    auto worst = rankedWorst(trial, area, shapes, rules);
+    for (int round = 1; round < 4 && worstMismatch(trial, area, shapes) >= VideoFit::kTolerance; ++round) {
         LayoutModel next = trial;
         if (!fitOnce(&next, area, shapes, minTrack, rules))
             break;
-        const double now = worstMismatch(next, area, shapes);
-        if (now > worst - 0.005)
+        auto now = rankedWorst(next, area, shapes, rules);
+        if (compareRanked(now, worst, 0.005) >= 0)
             break; // no closer: as good as the grid allows
         trial = std::move(next);
-        worst = now;
+        worst = std::move(now);
     }
     *layout = std::move(trial);
     return true;
@@ -425,16 +461,41 @@ bool VideoFit::refit(const LayoutModel &layout, const Rect &area, Change *change
     if (!saved_ || saved_->rows() != layout.rows() || saved_->columns() != layout.columns() ||
         saved_->cells().size() != layout.cells().size())
         saved_ = layout; // the first layout since reset(): the one saved
+    // Videos first, whatever it costs the other cells: they are fitted
+    // alone, from the saved layout, with no floors. The cells without a
+    // wish keep their share of what that leaves; the applets get the rest.
+    std::map<int, double> videoShapes;
+    for (const auto &[id, shape] : shapes_)
+        if (const auto it = applets_.find(id); it == applets_.end() || !it->second)
+            videoShapes[id] = shape;
+    LayoutModel afterVideos = *saved_;
+    if (!videoShapes.empty())
+        fitAll(&afterVideos, area, videoShapes);
     FitRules rules;
-    rules.saved = &*saved_;
+    rules.saved = &afterVideos;
     rules.keep = layout.adaptation() == Adaptation::ShapeShifter ? 0.5 : 0.75;
     for (const auto &[id, shape] : shapes_)
         rules.weights[id] = weights_.count(id) ? weights_.at(id) : 1.0;
     const double before = worstMismatch(layout, area, shapes_);
     if (before < kTolerance)
         return false; // they all fit
+    // The videos alone first; then every wish together, kept only when the
+    // videos are as close as alone: the applets get what the videos leave.
     LayoutModel trial = layout;
-    if (!fitAll(&trial, area, shapes_, 48, rules) || worstMismatch(trial, area, shapes_) > before - 0.01)
+    if (!videoShapes.empty())
+        fitAll(&trial, area, videoShapes);
+    if (shapes_.size() > videoShapes.size()) {
+        LayoutModel together = trial;
+        if (fitAll(&together, area, shapes_, 48, rules) &&
+            worstMismatch(together, area, videoShapes) <= worstMismatch(trial, area, videoShapes) + 0.005)
+            trial = std::move(together);
+    }
+    // Better: the videos closer, or as close and the wishes closer.
+    const double videosBefore = worstMismatch(layout, area, videoShapes),
+                 videosAfter = worstMismatch(trial, area, videoShapes);
+    const bool better = videosAfter < videosBefore - 0.01 ||
+                        (videosAfter <= videosBefore + 0.005 && worstMismatch(trial, area, shapes_) <= before - 0.01);
+    if (!better)
         return false; // no better than it is
     std::vector<int> moved, unmet;
     bool all = true, videos = false, applets = false;

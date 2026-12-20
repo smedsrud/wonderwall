@@ -1085,7 +1085,7 @@ void testSourceEditor()
     clickButton(view, "sources");
     require(view.editingSources() && view.editingSource() && view.sourceId() == "web-1",
             "Edit sources opens the selected cell's source");
-    require(buttonShown(view, "src-new") && !buttonShown(view, "app:") && !buttonEnabled(view, "start"),
+    require(buttonShown(view, "src-new") && !buttonShown(view, "app:") && !buttonEnabled(view, "restart"),
             "while editing, + New source takes the place of (none)");
     require(buttonShown(view, "src-kind") && !buttonEnabled(view, "src-kind"), "an existing source's type is shown, not changed");
     const Rect e = view.editorRect();
@@ -1568,6 +1568,24 @@ void testAppletFit()
         said = said || (c.kind == ui::DrawCommand::Kind::Text && c.text.find("wants 1:1: no room") != std::string::npos);
     }
     require(blue && said, "admin: a blue frame, and the shape that has no room");
+    const auto frameOf = [&](const Profile &p, int cellId) {
+        AdminView v(p, Settings{}, area);
+        ui::DisplayList list;
+        v.render(&list);
+        for (const auto &c : list.commands())
+            if (c.kind == ui::DrawCommand::Kind::Frame && c.rect == v.previewCellRect(cellId))
+                return c.color;
+        return ui::Color{};
+    };
+    Profile brickWall = wishing;
+    brickWall.layout.setAdaptation(Adaptation::Brick);
+    require(frameOf(brickWall, 2) == ui::colors::fittedIdle, "admin: on a Brick Wall a wish is light blue");
+    Profile ranged = wishing;
+    ranged.apps.front().aspectMin = 1.0;
+    ranged.apps.front().aspectMax = 1.5;
+    require(!(frameOf(ranged, 2) == ui::colors::fitted), "admin: an Adaptive Wall leaves a range: not blue");
+    ranged.layout.setAdaptation(Adaptation::ShapeShifter);
+    require(frameOf(ranged, 2) == ui::colors::fitted, "admin: a Shape Shifter fits it: blue");
 
     // The wall's level: Brick Wall, Adaptive Wall (the default), Shape Shifter.
     LayoutModel level = LayoutModel::standardThreeCell();
@@ -1879,7 +1897,6 @@ void testFitting()
         // the narrow one is far off 16:9, and fitted with the first all the same.
         const Rect mac{0, 0, 1512, 982};
         LayoutModel row(2, 4);
-        row.setAdaptation(Adaptation::ShapeShifter); // an Adaptive Wall keeps three quarters of the clock
         require(row.setColumnWeights({636, 306, 291, 278}) && row.setRowWeights({1, 1.4}) &&
                     row.mergeCells(row.cells()[1].id, row.cells()[2].id),
                 "fit: the row of three is laid out");
@@ -1902,7 +1919,7 @@ void testFitting()
                 "fit: a narrow video in the same row is fitted too, with the first");
     }
 
-    // Admin View: "Fit cell to 16:9 video", and grid lines that snap.
+    // Admin View: the shape buttons (16:9 ...), and grid lines that snap.
     Settings settings;
     Profile profile;
     profile.layout = LayoutModel(2, 2);
@@ -1910,13 +1927,15 @@ void testFitting()
     AdminView view(profile, settings, screen);
     const int left = profile.layout.cells()[0].id;
     clickCell(view, left);
-    clickButton(view, "fit-video");
+    clickButton(view, "shape:16:9");
     require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), kVideo)) < 0.01 && view.dirty(),
-            "admin: Fit 16:9 makes the selected cell 16:9");
+            "admin: 16:9 makes the selected cell 16:9");
     bool lit = false;
     for (const auto &b : view.buttons())
-        lit = lit || (b.id == "fit-video" && b.active);
+        lit = lit || (b.id == "shape:16:9" && b.active);
     require(lit, "admin: the button shows the cell is 16:9 already");
+    clickButton(view, "shape:1:1");
+    require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), 1.0)) < 0.01, "admin: 1:1 makes it square");
 
     // What the wall fitted while it ran shows as an unsaved change.
     AdminView offered(profile, settings, screen);
@@ -2214,12 +2233,10 @@ void testAdminView()
         view.onSaved(true, "");
     }
 
-    // Start/stop are forwarded to the platform.
+    // Restart is forwarded to the platform.
     clickCell(view, 1);
-    action = clickButton(view, "stop");
-    require(action.kind == AdminView::Action::Kind::StopCell && action.cell == 1, "stop is forwarded");
-    action = clickButton(view, "start");
-    require(action.kind == AdminView::Action::Kind::StartCell && action.cell == 1, "start is forwarded");
+    action = clickButton(view, "restart");
+    require(action.kind == AdminView::Action::Kind::RestartCell && action.cell == 1, "restart is forwarded");
 
     // + Row / + Column add visible cells and select the new one.
     {
@@ -2387,9 +2404,9 @@ void testAdminView()
         for (const Rect size : {Rect{0, 0, 1280, 800}, Rect{0, 0, 1920, 1080}, Rect{0, 0, 1440, 900}}) {
             AdminView v(profile, many, size);
             const auto first = ids(v);
-            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("start") &&
-                        first.count("quit"),
-                    "a long list shows its top rows; Start, Stop and Quit stay");
+            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("restart") &&
+                        first.count("wall") && first.count("quit"),
+                    "a long list shows its top rows; Restart, the wall and Quit stay");
             const Rect row = rectOf(v, "app:tv-0");
             const auto wheel = [&](int x, int y, int rows) {
                 ui::InputEvent e;
@@ -2415,13 +2432,13 @@ void testAdminView()
                 for (const auto &b : all)
                     apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
                                       a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
-            require(apart, "the scrolled list never covers Start, Stop or Quit");
+            require(apart, "the scrolled list never covers the buttons around it");
             ui::DisplayList drawn;
             v.render(&drawn);
             bool bar = false;
             for (const auto &cmd : drawn.commands())
                 bar = bar || (cmd.kind == ui::DrawCommand::Kind::Fill && cmd.color == ui::colors::divider &&
-                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + (rectOf(v, "start").width * 2 + 8));
+                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + rectOf(v, "restart").width);
             require(bar, "a bar beside the list shows where it is");
         }
         AdminView v(profile, many, {0, 0, 1280, 800});

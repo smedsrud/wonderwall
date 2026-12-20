@@ -82,12 +82,13 @@ it again says so.
 Keys
 ----
 
-  F10   Admin View: the layout, the app in each cell, Start / Stop, Save,
+  F10   Admin View: the layout, the app in each cell, Restart cell, Save,
         Quit WonderWall (press twice). Close or Esc leaves without saving.
         The apps are listed by group (a tab each, from "group" in
         settings.json); a long list scrolls with the mouse wheel.
         Dragged grid lines snap to halves, thirds, quarters and to 16:9
-        cells (Shift: no snapping); "Fit cell to 16:9 video" does it for you.
+        cells (Shift: no snapping); the buttons 16:9, 4:3, 1:1 and 1:2 give
+        the selected cell that shape at once.
         While the screen is scrambled Admin View first asks: Enter opens it,
         Esc keeps the screen scrambled. Closing Admin View always returns to
         the mode it was opened in.
@@ -96,10 +97,10 @@ Keys
         text crawl. The apps get no keys while the screen is scrambled.
 
 Single cells can be scrambled all the time: Admin View, select the cell,
-"Scramble this cell" until it shows the look, Save.
+"Scramble" until it shows the look, Save.
 
 The sources (the app catalog in settings.json) can be edited in Admin View,
-one at a time: "Edit sources..." makes the app list (same tabs, same
+one at a time: "Edit sources" (beside the Application heading) makes the app list (same tabs, same
 scrolling) choose a source to edit instead of the app for the cell. The
 source opens over the layout with what can be changed: its name, its
 address (the page's URL, the feed's URL, or the program) and its group (the

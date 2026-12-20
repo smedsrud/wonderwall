@@ -2675,8 +2675,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         adminView->onSettingsSaved(ok, error);
         break;
     }
-    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
-    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::RestartCell: supervisor->restart(action.cell, Clock::now()); break;
     case Kind::Close: [self closeAdmin]; break;
     case Kind::Quit:
         log("Quit in Admin View");

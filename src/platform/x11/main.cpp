@@ -2333,8 +2333,7 @@ void applyAdminAction(const ww::AdminView::Action &action)
         admin.view->onSettingsSaved(ok, error);
         break;
     }
-    case Kind::StartCell: supervisor->start(action.cell, Clock::now()); break;
-    case Kind::StopCell: supervisor->stop(action.cell, Clock::now()); break;
+    case Kind::RestartCell: supervisor->restart(action.cell, Clock::now()); break;
     case Kind::Close: closeAdmin(); break;
     case Kind::Quit:
         log("Quit in Admin View");

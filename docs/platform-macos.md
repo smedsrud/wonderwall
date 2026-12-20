@@ -82,7 +82,7 @@ Admin View saves over the profile.
 | Action | How |
 |---|---|
 | Select a cell | Click it, or use the arrow keys |
-| Resize | Drag a grid line. It snaps to 1/2, 1/3, 2/3, 1/4, 3/4 of the screen and to where a cell beside it is 16:9 (a blue line says which); hold Shift to place it freely. *Fit cell to 16:9 video* changes the rows (or columns) so the selected cell is 16:9 |
+| Resize | Drag a grid line. It snaps to 1/2, 1/3, 2/3, 1/4, 3/4 of the screen and to where a cell beside it is 16:9 (a blue line says which); hold Shift to place it freely. *16:9*, *4:3*, *1:1* and *1:2* change the rows (or columns) so the selected cell has that shape |
 | Split, merge, add row/column, delete cell, borders, scramble per cell | Buttons in the side panel |
 | Choose an app | Click it in the *Application* list (from `settings.json`); with groups in the catalog, a tab per group above the list. A long list scrolls with the mouse wheel or two fingers on the trackpad |
 | Start / stop a cell | *Start* / *Stop* |

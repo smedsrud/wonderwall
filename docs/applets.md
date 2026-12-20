@@ -84,11 +84,14 @@ View's button beside Borders, or `config wall`):
 When the wall fits, a moment after the cells start, the wishes are fitted
 together with every video, as far as the grid allows; the cells glide there
 and a note at the bottom of the wall says what happened and that **F10,
-then Save** keeps it. When not all fit, a video counts most, then an applet
-that wants one shape, then one with a range, and the note says which wish
-got no room. Admin View frames every cell with a wish in blue (on every
-level, so a Brick Wall shows what the wall would do) and writes the shape
-when the cell does not have it. Where a cell has fewer lines than
+then Save** keeps it. A video gets its shape first, even when the cells
+around it must give more than their share; the applets get what is left:
+one that wants one shape counts more than one with a range, and the note
+says which wish got no room. In Admin View a cell the wall fits has a blue
+frame (with the shape, when it has no room), a running one green, one with
+a problem red; on a Brick Wall a wish is light blue: there, nothing moves
+by itself, and the buttons 16:9, 4:3, 1:1 and 1:2 give the selected cell a
+shape at once. Where a cell has fewer lines than
 `minLines`, the note says so (“Cell 3 has room for 8 lines; 'Globus' would
 like 12.”); lines never move for it.
 
@@ -147,7 +150,7 @@ The catalog in `settings.json` is the allowlist, and an applet is in it only
 once it is approved:
 
 1. Put the folder in `apps/`.
-2. Admin View → **Edit sources...** says which applets in `apps/` are new.
+2. Admin View → **Edit sources** (beside the Application heading) says which applets in `apps/` are new.
    **+ New source**, **Type: Applet**, write the folder's name (and any
    options), **Save new source**.
 3. Put it in a cell as any other app, and **Save**.

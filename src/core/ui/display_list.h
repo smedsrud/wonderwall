@@ -36,6 +36,7 @@ inline constexpr Color buttonDisabled{44, 47, 54};
 inline constexpr Color divider{120, 128, 140};
 inline constexpr Color guide{56, 189, 248}; // where a dragged grid line snapped
 inline constexpr Color fitted{96, 165, 250}; // Admin View: a cell sized by the wall to its wish
+inline constexpr Color fittedIdle{191, 219, 254}; // Admin View: a wish a Brick Wall leaves alone
 } // namespace colors
 
 struct Point
