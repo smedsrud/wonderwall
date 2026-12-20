@@ -1,4 +1,4 @@
-# Architecture and implementation plan
+# Architecture
 
 ## Principles
 
@@ -9,46 +9,31 @@
 5. Do not use screenshot capture as a substitute for an interactive external window.
 6. Own the session rather than fight it: WonderWall is the window manager on Ubuntu (X11) and the shell on Windows. Never reparent another process's window across processes.
 
-## Proposed modules
+## Modules
 
-- **Application shell:** startup, shutdown, fullscreen mode, Admin View, F10 recovery.
-- **Layout model:** rows, columns, cell geometry, merged regions, divider weights, validation.
-- **Profile store:** versioned JSON serialization, loading, saving, safe defaults.
-- **Process manager:** launch and terminate selected applications; track process lifetime and errors.
-- **Window integration interface:** map an external application's native window to a cell where the operating system supports it.
-- **Platform adapters:** Ubuntu X11 window manager (`src/platform/x11`), Windows shell with Job Objects (`src/platform/win32`), later a macOS Accessibility adapter. Wayland stays possible behind the same interface (a wlroots-based compositor), but is not planned while Xorg is available.
+- **Core** (`src/core`, C++20 standard library only, the same on every platform):
+  - `layout`: rows, columns, merged cells, divider weights, validation; `fit`: fitting the grid to videos and applet wishes by the wall's level (Brick Wall, Adaptive Wall, Shape Shifter).
+  - `json`: strict parser and writer; `profile`, `settings`: the layout and the catalog (the allowlist); `storage`: atomic profile saves with a last-good copy.
+  - `supervisor`: start, stop and restart of every cell, back-off, crash-loop guard, the live-command protocol; `process`: command lines (Windows quoting).
+  - `applet`: HTML applets in `apps/`, their approval hash, the copy that runs and the browser flags that isolate it.
+  - `admin`: Admin View, drawn as a display list; `cli`: `wonderwall config` for SSH.
+  - `feed`: RSS/Atom parser; `image`: PNG decoder and the scramble looks; `ui`: the built-in tools (clock, countdown, incidents, globe, news), the wall's typography and a TrueType rasterizer.
+  - `log`: the log file, change log and watchdog.
+- **File access** (`src/platform/fs`): atomic writes and safe reads, POSIX or Win32.
+- **Platform shells** (`src/platform`): `x11` (window manager of the screen, or a window holding its cells inside a desktop), `win32` (cells as child windows, Job Objects), `macos` (development platform: Accessibility placement, WebKit for web cells).
 
-## Suggested repository structure
+Security design: [security.md](security.md).
+
+## Repository structure
 
 ```text
-src/
-  main.cpp
-  main_window.h
-  main_window.cpp
-  core/
-    layout/
-    profiles/
-    processes/
-    windows/
-  platform/
-    macos/
-    windows/
-    linux/
-tests/
-docs/
+src/core/        the platform-independent core (above)
+src/platform/    x11, win32, macos and fs
+tests/           core tests, fuzzers, end-to-end tests (Xvfb, Windows desktop)
+package/         what is delivered per platform (catalogs, profiles, start scripts, install.sh)
+docs/            this documentation
+test-applets/    applets and catalogs for testing sizes and typography
 ```
-
-Directories will be added when their first implementation is introduced; avoid empty scaffolding without code.
-
-## Milestones
-
-1. **Native shell:** buildable Qt Widgets application and project documentation.
-2. **Layout engine:** grid model, merge/split, divider resizing, JSON profile persistence, unit tests.
-3. **Admin View:** edit and save layouts; choose an application per cell; clear launch/stop controls.
-4. **Process lifecycle:** reliable launch, process tracking, stop, restart and error reporting.
-5. **Platform feasibility:** prove real interactive window placement on each target OS before integrating it into the product.
-6. **Kiosk hardening:** controlled Ubuntu session, fullscreen startup, recovery path, process supervision and offline installation.
-7. **Packaging:** reproducible Windows and Ubuntu builds, with pinned Qt runtime dependencies.
 
 ## Engineering rule
 

@@ -5,6 +5,11 @@
 WonderWall is in early development. No release is currently designated as supported.
 Security fixes will be made on the `development` branch first and included in a release when releases are published.
 
+## Security design
+
+What WonderWall trusts, how it handles each input, the built-in controls, the
+recommended deployment and the limits of the design: [docs/security.md](docs/security.md).
+
 ## Reporting a vulnerability
 
 Please do not report security vulnerabilities in public issues or discussions.

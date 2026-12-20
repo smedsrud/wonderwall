@@ -12,7 +12,7 @@ What the user sees and can do is in the delivered [README.txt](package/common/RE
 
 ## Product goals
 
-- Native desktop application; no browser-based UI, iframe, or embedded web engine.
+- Native desktop application; no browser-based UI or iframe. Web content runs in real browsers in the cells (on the Mac in WonderWall's own WebKit view).
 - One shared C++ codebase for Windows and Ubuntu Linux. macOS is used for development and feasibility testing, not as a production target.
 - Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers that snap to even parts of the screen and to 16:9 cells; one button makes a cell 16:9.
 - Per-cell application selection, launch, and a dedicated stop action.
@@ -123,7 +123,8 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 - [Applets: web pages as tools in the cells](docs/applets.md)
 - [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)
-- [Architecture and implementation plan](docs/architecture.md)
+- [Security design: trust, inputs, controls, deployment, limits](docs/security.md)
+- [Architecture](docs/architecture.md)
 - [Requirements and platform constraints](docs/requirements-and-platform-constraints.md)
 
 ## Current milestone

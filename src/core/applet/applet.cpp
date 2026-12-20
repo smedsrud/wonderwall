@@ -439,6 +439,8 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
         command.push_back("--proxy-server=127.0.0.1:9");
         command.push_back("--proxy-bypass-list=<-loopback>");
         command.push_back("--host-resolver-rules=MAP * ~NOTFOUND");
+        // WebRTC can send UDP past the proxy, straight to an IP address.
+        command.push_back("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     command.push_back("--block-new-web-contents"); // no pop-up windows over the wall
     *out = std::move(command);
