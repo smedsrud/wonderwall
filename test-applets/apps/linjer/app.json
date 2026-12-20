@@ -1,0 +1,1 @@
+{ "name": "Test: mange linjer", "group": "Test applets", "description": "Needs 40 lines of body text. In a small cell the note says how many lines there is room for.", "size": { "minLines": 40, "text": "body" } }

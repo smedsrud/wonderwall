@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Nett på: fetch, bilde og websocket skal komme gjennom (nytt vindu er alltid blokkert)</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body { padding: 0.4em 0.6em; }
+  li { list-style: none; }
+</style>
+</head>
+<body class="ww-wall">
+<div class="ww-body ww-strong">Nett på: fetch, bilde og websocket skal komme gjennom (nytt vindu er alltid blokkert)</div>
+<ul id="out" class="ww-body"></ul>
+<script>
+  const expectOpen = true;
+  const out = document.getElementById('out');
+  function row(name, opened, expected = expectOpen) {
+    const li = document.createElement('li');
+    const right = opened === expected;
+    li.className = right ? 'ww-ok' : 'ww-fail';
+    li.textContent = (right ? '● ' : '✕ ') + name + ': ' + (opened ? 'kom gjennom' : 'blokkert');
+    out.appendChild(li);
+  }
+  fetch('https://example.com/', { mode: 'no-cors', cache: 'no-store' })
+    .then(() => row('fetch https', true), () => row('fetch https', false));
+  const img = new Image();
+  img.onload = () => row('bilde https', true);
+  img.onerror = () => row('bilde https', false);
+  img.src = 'https://www.google.com/favicon.ico?' + Date.now();
+  try {
+    const ws = new WebSocket('wss://echo.websocket.org/');
+    const t = setTimeout(() => { row('websocket', false); ws.close(); }, 5000);
+    ws.onopen = () => { clearTimeout(t); row('websocket', true); ws.close(); };
+    ws.onerror = () => { clearTimeout(t); row('websocket', false); };
+  } catch (e) { row('websocket', false); }
+  const w = window.open('https://example.com/');
+  row('nytt vindu', !!w, false);
+  if (w) w.close();
+</script>
+</body>
+</html>

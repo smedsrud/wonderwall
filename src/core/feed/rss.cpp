@@ -226,7 +226,19 @@ bool parse(std::string_view xml, Feed *feed, std::string *error, std::size_t max
 
     bool ignored = false;
     const std::size_t firstItem = findStart(xml, itemName, 0, xml.size(), &ignored);
-    feed->title = field(xml, 0, firstItem == std::string_view::npos ? xml.size() : firstItem, {"title"});
+    const std::size_t headEnd = firstItem == std::string_view::npos ? xml.size() : firstItem;
+    feed->title = field(xml, 0, headEnd, {"title"});
+    if (atom) {
+        feed->logo = field(xml, 0, headEnd, {"logo", "icon"});
+    } else {
+        bool unused = false;
+        const std::size_t imageStart = findStart(xml, "image", 0, headEnd, &unused);
+        const std::size_t imageEnd = imageStart == std::string_view::npos ? imageStart : findEnd(xml, "image", imageStart);
+        if (imageEnd != std::string_view::npos)
+            feed->logo = field(xml, imageStart, imageEnd, {"url"});
+    }
+    if (feed->logo.rfind("https://", 0) != 0 && feed->logo.rfind("http://", 0) != 0 && feed->logo.rfind("file://", 0) != 0)
+        feed->logo.clear(); // only an address WonderWall can fetch
 
     std::size_t pos = 0;
     while (feed->items.size() < maxItems) {
@@ -247,6 +259,7 @@ bool parse(std::string_view xml, Feed *feed, std::string *error, std::size_t max
                             : field(xml, bodyStart, bodyEnd, {"description", "content:encoded"});
         item.date = field(xml, bodyStart, bodyEnd, {"pubDate", "dc:date", "updated", "published"});
         item.source = feed->title;
+        item.logo = feed->logo;
         if (!item.title.empty() || !item.summary.empty())
             feed->items.push_back(std::move(item));
         pos = bodyEnd + 1;

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Test: store linjer</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body { padding: 0 0.5em; }
+  #status { position: fixed; right: 0.5em; top: 0.3em; }
+  p { margin: 0; line-height: 1.25; }
+</style>
+</head>
+<body class="ww-wall">
+<div id="status" class="ww-small"></div>
+<div id="lines"></div>
+<script>
+  const n = 6, level = 'ww-display';
+  const box = document.getElementById('lines');
+  for (let i = 1; i <= n; ++i) {
+    const p = document.createElement('p');
+    p.className = level + (i === n ? ' ww-strong' : '');
+    p.textContent = 'Linje ' + i + ' av ' + n + (i === n ? ': siste linje, skal synes' : '');
+    box.appendChild(p);
+  }
+  function show() {
+    const last = box.lastElementChild.getBoundingClientRect();
+    const ok = last.bottom <= innerHeight + 1;
+    const s = document.getElementById('status');
+    const lh = box.firstElementChild.getBoundingClientRect().height;
+    s.textContent = (ok ? '● alle ' : '● plass til ' + Math.floor(innerHeight / lh) + ' av ') + n + ' linjer';
+    s.className = 'ww-small ' + (ok ? 'ww-ok' : 'ww-warn');
+  }
+  addEventListener('resize', show); show();
+</script>
+</body>
+</html>

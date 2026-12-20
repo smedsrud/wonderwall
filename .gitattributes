@@ -1,0 +1,4 @@
+# Applets are approved by their files' SHA-256: git must not change their line endings.
+package/common/apps/** -text
+test-applets/apps/** -text
+docs/wall.css -text

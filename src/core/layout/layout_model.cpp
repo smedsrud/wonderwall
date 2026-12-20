@@ -11,6 +11,26 @@
 
 namespace ww {
 
+const char *adaptationName(Adaptation a) noexcept
+{
+    return a == Adaptation::Brick ? "brick" : a == Adaptation::ShapeShifter ? "shapeshifter" : "adaptive";
+}
+
+const char *adaptationLabel(Adaptation a) noexcept
+{
+    return a == Adaptation::Brick ? "Brick Wall" : a == Adaptation::ShapeShifter ? "Shape Shifter" : "Adaptive Wall";
+}
+
+bool parseAdaptation(const std::string &name, Adaptation *out) noexcept
+{
+    for (const Adaptation a : {Adaptation::Brick, Adaptation::Adaptive, Adaptation::ShapeShifter})
+        if (name == adaptationName(a)) {
+            *out = a;
+            return true;
+        }
+    return false;
+}
+
 namespace {
 constexpr int kMaxTracks = LayoutModel::maxTracks();
 constexpr int kMaxCells = LayoutModel::maxCells();
@@ -542,6 +562,8 @@ json::Value LayoutModel::toJsonValue() const
     root.set("cells", cells);
     if (borders_)
         root.set("borders", json::Value::boolean(true));
+    if (adaptation_ != Adaptation::Adaptive) // the default: not written
+        root.set("wall", json::Value::string(adaptationName(adaptation_)));
     return root;
 }
 
@@ -581,6 +603,11 @@ bool LayoutModel::fromJsonValue(const json::Value &root, LayoutModel *out, std::
     LayoutModel candidate;
     candidate.rowWeights_.clear();
     candidate.borders_ = borders && borders->asBool();
+    if (const json::Value *wall = root.find("wall");
+        wall && !(wall->isString() && parseAdaptation(wall->asString(), &candidate.adaptation_))) {
+        setError(error, "'wall' must be \"brick\", \"adaptive\" or \"shapeshifter\".");
+        return false;
+    }
     candidate.columnWeights_.clear();
     candidate.cells_.clear();
     for (const auto &value : rows->asArray()) {

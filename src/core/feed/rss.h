@@ -5,9 +5,14 @@
 // job (curl on Linux, WinHTTP on Windows, NSURLSession on macOS).
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace ww::image {
+struct Rgba;
+}
 
 namespace ww::feed {
 
@@ -17,11 +22,14 @@ struct Item
     std::string summary; // description / summary / content, markup removed
     std::string date;    // as the feed writes it (pubDate, updated, dc:date)
     std::string source;  // the feed's own title
+    std::string logo;    // the feed's own logo (an address), if it has one
+    std::shared_ptr<const image::Rgba> logoPicture; // the logo, once fetched (ui::TickerSource); may be empty
 };
 
 struct Feed
 {
     std::string title;
+    std::string logo; // RSS <image><url>, Atom <logo> (or <icon>): an address; may be empty
     std::vector<Item> items;
 };
 

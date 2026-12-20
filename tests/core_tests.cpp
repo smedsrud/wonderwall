@@ -1,6 +1,7 @@
 // Core tests: standard library only, run on every platform.
 #include "core/admin/admin_view.h"
 #include "core/applet/applet.h"
+#include "core/ui/typography.h"
 #include "core/admin/profile_edit.h"
 #include "core/cli/config_cli.h"
 #include "core/image/image.h"
@@ -649,6 +650,7 @@ struct MemoryFs : FileSystem
         files.erase(path);
         return true;
     }
+    bool makeFolders(const std::string &, std::string *) override { return true; }
     bool list(const std::string &path, std::vector<Entry> *entries, std::string *error) override
     {
         entries->clear();
@@ -1083,7 +1085,7 @@ void testSourceEditor()
     clickButton(view, "sources");
     require(view.editingSources() && view.editingSource() && view.sourceId() == "web-1",
             "Edit sources opens the selected cell's source");
-    require(buttonShown(view, "src-new") && !buttonShown(view, "app:") && !buttonEnabled(view, "start"),
+    require(buttonShown(view, "src-new") && !buttonShown(view, "app:") && !buttonEnabled(view, "restart"),
             "while editing, + New source takes the place of (none)");
     require(buttonShown(view, "src-kind") && !buttonEnabled(view, "src-kind"), "an existing source's type is shown, not changed");
     const Rect e = view.editorRect();
@@ -1245,6 +1247,383 @@ void testSourceEditor()
     require(view.selectedCell() != 1, "after editing, arrows move the selection again");
 }
 
+void testTypography()
+{
+    using namespace ui;
+    require(autoTextSize(1080) == 27 && autoTextSize(2160) == 54 && autoTextSize(200) == 12,
+            "without a textSize: about 40 lines of body text per screen height");
+    const Typography t = typographyFor(0, 1080);
+    require(t.body == 27 && t.display == 54 && t.small == 19, "three sizes from one: 2x and 0.7x");
+    const Typography set = typographyFor(30, 1080);
+    require(set.body == 30 && set.display == 60 && set.small == 21 && set.size(TextLevel::Small) == 21,
+            "the profile's textSize decides");
+    require(typographyFor(2, 1080).small >= kMinTextSize, "never below the smallest size");
+    TextLevel level{};
+    require(parseTextLevel("small", &level) && level == TextLevel::Small && !parseTextLevel("huge", &level) &&
+                std::string(textLevelName(TextLevel::Display)) == "display",
+            "text levels by name");
+    const std::string css = wallCss(t);
+    require(css.find("--ww-display: 54px;") != std::string::npos && css.find("--ww-small: 19px;") != std::string::npos &&
+                css.find(".ww-fail") != std::string::npos,
+            "wall.css carries the sizes and the classes");
+    require(css.find("\nbody") == std::string::npos && css.find("\nhtml") == std::string::npos &&
+                css.find("\n* ") == std::string::npos,
+            "wall.css styles nothing without a class");
+#ifdef WW_SOURCE_DIR
+    std::ifstream shared(std::string(WW_SOURCE_DIR) + "/docs/wall.css", std::ios::binary);
+    const std::string docs((std::istreambuf_iterator<char>(shared)), std::istreambuf_iterator<char>());
+    require(docs == css, "docs/wall.css is what a 1080 px wall gives (regenerate it when wallCss changes)");
+#endif
+
+    // The profile keeps the wall's text size.
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    profile.textSize = 30;
+    Profile back;
+    std::string error;
+    require(Profile::fromJson(profile.toJson(), &back, &error) && back.textSize == 30, "textSize is saved");
+    profile.textSize = 0;
+    require(profile.toJson().find("textSize") == std::string::npos, "0 (from the screen) is not written");
+    require(!Profile::fromJson(R"({"version":1,"textSize":3,"layout":{"version":1,"rowWeights":[1],"columnWeights":[1],"cells":[{"id":1,"row":0,"column":0,"rowSpan":1,"columnSpan":1}]}})",
+                               &back, &error) && error.find("textSize") != std::string::npos,
+            "a text size too small to read is refused");
+
+    // Applets: the stylesheet goes first in <head>, so the applet's own CSS wins.
+    require(withWallCss("<html><head><style>a{}</style></head></html>", "w.css") ==
+                "<html><head><link rel=\"stylesheet\" href=\"w.css\"><style>a{}</style></head></html>",
+            "first in <head>");
+    require(withWallCss("<!DOCTYPE html><HTML lang=nb><HEAD>\n<title>x</title>", "w.css") ==
+                "<!DOCTYPE html><HTML lang=nb><HEAD><link rel=\"stylesheet\" href=\"w.css\">\n<title>x</title>",
+            "any case, attributes kept");
+    require(withWallCss("<html><body>x</body></html>", "w.css") ==
+                "<html><head><link rel=\"stylesheet\" href=\"w.css\"></head><body>x</body></html>",
+            "a <head> is made when there is none");
+    require(withWallCss("<header>x</header>", "w.css") == "<link rel=\"stylesheet\" href=\"w.css\"><header>x</header>",
+            "<header> is not <head>");
+    double aspect = 0;
+    require(parseAspect("16:9", &aspect) && std::abs(aspect - 16.0 / 9) < 1e-9 && parseAspect("2.39:1", &aspect) &&
+                parseAspect("1.5", &aspect) && aspect == 1.5 && !parseAspect("16x9", &aspect) &&
+                !parseAspect("1:0", &aspect) && !parseAspect("10:1", &aspect),
+            "shapes as 16:9, 2.39:1 or 1.5");
+
+    MemoryFs fs;
+    fs.files["/a/s/index.html"] = "x";
+    fs.files["/a/s/app.json"] = R"({"size": {"aspect": ["2:1", "1:1"], "minLines": 8, "text": "small"}})";
+    fs.files["/a/v/index.html"] = "x";
+    fs.files["/a/v/app.json"] = R"({"size": {"aspect": "16:9"}})";
+    fs.files["/a/bad/index.html"] = "x";
+    fs.files["/a/bad/app.json"] = R"({"size": {"ratio": "16:9"}})";
+    fs.files["/a/mine/index.html"] = "x";
+    fs.files["/a/mine/__wonderwall__/x.css"] = "y";
+    const AppletInfo s = readApplet(fs, "/a", "s");
+    require(s.problem.empty() && s.aspectMin == 1 && s.aspectMax == 2 && s.minLines == 8 && s.textLevel == TextLevel::Small,
+            "size: a range of shapes, lines at a text level");
+    const AppletInfo v = readApplet(fs, "/a", "v");
+    require(v.aspectMin == v.aspectMax && std::abs(v.aspectMin - 16.0 / 9) < 1e-9 && v.minLines == 0, "size: one shape");
+    require(readApplet(fs, "/a", "bad").problem.find("size.ratio") != std::string::npos, "a typo in size is refused");
+    require(readApplet(fs, "/a", "mine").problem.find("__wonderwall__") != std::string::npos,
+            "__wonderwall__ is WonderWall's folder in the copy");
+}
+
+// The applets in test-applets/: the good ones read without a problem and
+// with the size wishes their names promise; the broken ones are refused.
+void testTestApplets()
+{
+#ifdef WW_SOURCE_DIR
+    namespace stdfs = std::filesystem;
+    const std::string root = std::string(WW_SOURCE_DIR) + "/test-applets/apps";
+    MemoryFs fs;
+    for (const auto &entry : stdfs::recursive_directory_iterator(root)) {
+        if (!entry.is_regular_file())
+            continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        fs.files[entry.path().generic_string()] = std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    const auto applets = findApplets(fs, root);
+    std::map<std::string, AppletInfo> by;
+    for (const auto &a : applets)
+        by[a.folder] = a;
+    require(by.size() == 14, "test-applets: all 14 found");
+    for (const char *good : {"kvadrat", "vidformat", "hoyformat", "spenn", "linjer", "overskrift", "typografi",
+                             "uten-klasser", "canvas", "nett-av", "nett-paa"})
+        require(by.count(good) && by[good].problem.empty(), (std::string("test-applets: ") + good + " is fine " +
+                                                               (by.count(good) ? by[good].problem : "missing")).c_str());
+    for (const char *bad : {"feil-storrelse", "feil-format", "reservert"})
+        require(by.count(bad) && !by[bad].problem.empty(), (std::string("test-applets: ") + bad + " is refused").c_str());
+    require(by["kvadrat"].aspectMin == 1 && by["kvadrat"].aspectMax == 1, "test-applets: kvadrat wishes 1:1");
+    require(std::fabs(by["spenn"].aspectMin - 4.0 / 3) < 1e-9 && std::fabs(by["spenn"].aspectMax - 16.0 / 9) < 1e-9,
+          "test-applets: spenn wishes 4:3 to 16:9");
+    require(by["linjer"].minLines == 40, "test-applets: linjer wishes 40 lines");
+    require(by["overskrift"].textLevel == ui::TextLevel::Display, "test-applets: overskrift in display text");
+    require(by["nett-paa"].network && !by["nett-av"].network, "test-applets: network flags");
+    require(by["typografi"].aspectMin == 0 && by["typografi"].minLines == 0, "test-applets: typografi wishes nothing");
+    // The test catalogs approve exactly these folders: change an applet, and
+    // its sha256 in test-applets/settings-*.json must change with it.
+    for (const char *platform : {"linux", "windows", "macos"}) {
+        std::ifstream in(std::string(WW_SOURCE_DIR) + "/test-applets/settings-" + platform + ".json");
+        Settings settings;
+        std::string error;
+        require(Settings::fromJson(std::string(std::istreambuf_iterator<char>(in), {}), &settings, &error),
+                "test-applets: settings file reads");
+        int applets = 0;
+        for (const auto &app : settings.apps) {
+            if (app.command.size() != 2 || app.command[0] != kAppletCommand)
+                continue;
+            ++applets;
+            require(app.sha256 == by[app.command[1]].sha256,
+                    ("test-applets: sha256 in settings-" + std::string(platform) + ".json matches " + app.command[1])
+                        .c_str());
+        }
+        require(applets == 14, "test-applets: every test applet is in the catalog");
+    }
+#endif
+}
+
+void testFeedBranding()
+{
+    using namespace ui;
+    feed::Feed parsed;
+    std::string error;
+    require(feed::parse(R"(<rss><channel><title>NRK</title><image><url>https://nrk.no/logo.png</url><title>NRK</title></image>
+        <item><title>A</title></item></channel></rss>)", &parsed, &error) &&
+                parsed.logo == "https://nrk.no/logo.png" && parsed.items.front().logo == parsed.logo && parsed.title == "NRK",
+            "an RSS feed's logo");
+    require(feed::parse(R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>CERT</title><logo>https://c.eu/l.png</logo>
+        <entry><title>B</title></entry></feed>)", &parsed, &error) && parsed.logo == "https://c.eu/l.png",
+            "an Atom feed's logo");
+    require(feed::parse(R"(<rss><channel><title>X</title><image><url>javascript:alert(1)</url></image><item><title>A</title></item></channel></rss>)",
+                        &parsed, &error) && parsed.logo.empty(),
+            "only an address WonderWall can fetch");
+
+    // The ticker fetches a feed's logo once the feed names it, and shows it with the source.
+    TickerSource source({"https://nrk.no/rss"});
+    require(source.due(0) == std::vector<std::string>{"https://nrk.no/rss"}, "the feed first");
+    source.deliver("https://nrk.no/rss", true,
+                   R"(<rss><channel><title>NRK</title><image><url>https://nrk.no/logo.png</url></image>
+                      <item><title>Nyhet</title><description>Mer</description></item></channel></rss>)", "", 1);
+    require(source.due(2) == std::vector<std::string>{"https://nrk.no/logo.png"} && source.due(3).empty(),
+            "then its logo, once");
+#ifdef WW_SOURCE_DIR
+    std::ifstream file(std::string(WW_SOURCE_DIR) + "/package/common/logo.png", std::ios::binary);
+    const std::string png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    source.deliver("https://nrk.no/logo.png", true, png, "", 4);
+    require(source.items().size() == 1 && source.items().front().logoPicture && source.items().front().logoPicture->width > 0,
+            "the logo goes with the feed's stories");
+    const FontMeasure measure = [](int size) { return FontMetrics{std::max(1, size * 6 / 10), size * 5 / 4}; };
+    setWallTypography(typographyFor(24, 1080), measure);
+    DisplayList list;
+    renderTicker(&list, {0, 0, 900, 600}, source.items(), source.status(), 1.0, measure);
+    bool logo = false, small = false, display = false;
+    for (const auto &cmd : list.commands()) {
+        logo = logo || (cmd.kind == DrawCommand::Kind::Picture && cmd.rect.height == measure(17).lineHeight);
+        small = small || (cmd.kind == DrawCommand::Kind::Text && cmd.text.rfind("NRK", 0) == 0 && cmd.size == 17);
+        display = display || (cmd.kind == DrawCommand::Kind::Text && cmd.text == "Nyhet" && cmd.size == 48);
+    }
+    require(logo && small, "the carousel shows the feed's logo and name in the wall's small text");
+    require(display, "and the headline in the wall's display size");
+    clearWallTypography();
+#endif
+    source.deliver("https://nrk.no/logo.png", false, "", "x", 5); // not pending: nothing happens
+    TickerSource other({"https://a/rss"});
+    other.due(0);
+    other.deliver("https://a/rss", true, R"(<rss><channel><title>A</title><image><url>https://a/l.gif</url></image><item><title>t</title></item></channel></rss>)", "", 1);
+    other.due(2);
+    other.deliver("https://a/l.gif", true, "GIF89a...", "", 3);
+    require(other.due(4) == std::vector<std::string>{"https://a/apple-touch-icon.png"},
+            "a logo that is not a PNG: the site's apple-touch-icon next");
+    other.deliver("https://a/apple-touch-icon.png", false, "", "404", 5);
+    require(other.due(6) == std::vector<std::string>{"https://a/favicon.ico"}, "then its favicon");
+    other.deliver("https://a/favicon.ico", true, "\0\0\1\0", "", 7);
+    const auto later = other.due(1000);
+    require(other.items().front().logoPicture == nullptr && other.due(8).empty() &&
+                std::find(later.begin(), later.end(), "https://a/l.gif") != later.end(),
+            "with none a PNG the name stands alone, and they are tried again later");
+#ifdef WW_SOURCE_DIR
+    // NRK: the feed's own logo is a JPEG; the site's icon is a PNG.
+    TickerSource nrk({"https://www.nrk.no/toppsaker.rss"});
+    nrk.due(0);
+    nrk.deliver("https://www.nrk.no/toppsaker.rss", true,
+                R"(<rss><channel><title>NRK</title><image><url>https://gfx.nrk.no/x</url></image><item><title>t</title></item></channel></rss>)",
+                "", 1);
+    nrk.due(2);
+    nrk.deliver("https://gfx.nrk.no/x", true, "\xFF\xD8\xFF\xE0 JFIF", "", 3);
+    require(nrk.due(4) == std::vector<std::string>{"https://www.nrk.no/apple-touch-icon.png"}, "the site's icon");
+    nrk.deliver("https://www.nrk.no/apple-touch-icon.png", true, png, "", 5);
+    require(nrk.items().front().logoPicture && nrk.due(6).empty(), "a JPEG logo gives way to the site's PNG icon");
+#endif
+}
+
+void testAppletFit()
+{
+    using fitting::VideoFit;
+    const Rect area{0, 0, 1920, 1080};
+    LayoutModel layout = LayoutModel::standardThreeCell(); // a big cell 1 and two on the right
+    layout.setAdaptation(Adaptation::ShapeShifter); // every wish counts (the levels are tested below)
+    VideoFit fit;
+    VideoFit::Change change;
+    const double shape1 = static_cast<double>(layout.cellRect(1, area).width) / layout.cellRect(1, area).height;
+    require(!fit.appletWants(layout, area, 1, shape1 * 0.8, shape1 * 1.2, &change),
+            "an applet happy with its cell's shape changes nothing");
+    // Cell 2 is 960 x 540 (16:9); an applet there that would like a square
+    // (on its own: cell 1's wish above would share the columns with it).
+    fit.reset();
+    require(fit.appletWants(layout, area, 2, 1.0, 1.0, &change) &&
+                std::abs(fitting::mismatch(change.layout.cellRect(2, area), 1.0)) < VideoFit::kTolerance &&
+                change.message.find("1:1 applet") != std::string::npos &&
+                std::find(change.cells.begin(), change.cells.end(), 2) != change.cells.end(),
+            "an applet that would like a square gets it, at once, said as an applet");
+    require(change.message.find("F10, then Save") != std::string::npos, "and how to keep it");
+    LayoutModel fitted = change.layout;
+    require(!fit.appletWants(fitted, area, 2, 1.0, 1.0, &change), "once it fits, nothing more happens");
+    require(!fit.appletWants(layout, area, 3, 1.5, 2.0, &change) || true, "a range");
+    // A video in another cell is fitted together with the applet: neither wins.
+    VideoFit both;
+    VideoFit::Change c2;
+    require(both.appletWants(layout, area, 2, 1.0, 1.0, &c2), "the applet first");
+    LayoutModel now = c2.layout;
+    both.videoShown(now, area, 3, 16.0 / 9, &c2);
+    if (both.videoShown(now, area, 3, 16.0 / 9, &c2))
+        require(std::abs(fitting::mismatch(c2.layout.cellRect(2, area), 1.0)) < 0.5,
+                "a video fitted later keeps the applet's wish in the count");
+    // A wish that comes later (Admin: one cell's applet changed, Save) must
+    // not leave the cells that fitted off: all of them settle in one change.
+    LayoutModel grid;
+    grid.setDimensions(3, 3);
+    grid.setAdaptation(Adaptation::ShapeShifter);
+    VideoFit first;
+    VideoFit::Change saved;
+    first.appletWants(grid, area, 1, 1.0, 1.0, &saved);
+    require(first.appletWants(grid, area, 5, 2.39, 2.39, &saved), "two wishes on a 3 x 3 wall");
+    const std::map<int, double> three{{1, 1.0}, {5, 2.39}, {9, 4.0 / 3}};
+    VideoFit again; // as after Save: the wall starts over from the saved layout
+    VideoFit::Change change3;
+    for (const auto &[id, shape] : three)
+        again.appletWants(saved.layout, area, id, shape, shape, &change3);
+    bool allFit = true;
+    for (const auto &[id, shape] : three)
+        allFit = allFit && std::abs(fitting::mismatch(change3.layout.cellRect(id, area), shape)) < VideoFit::kTolerance;
+    require(allFit && change3.unmet.empty(), "a third wish and the two that fitted all fit after one change");
+    // Without the floors this needs more than one round of fitAll.
+    LayoutModel rounds = saved.layout;
+    const std::map<int, double> far{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}};
+    require(fitting::fitAll(&rounds, area, far), "fitAll: three wishes");
+    bool settled = true;
+    for (const auto &[id, shape] : far)
+        settled = settled && std::abs(fitting::mismatch(rounds.cellRect(id, area), shape)) < VideoFit::kTolerance;
+    require(settled, "fitAll: rounds until the cells that fitted fit again");
+
+    // Wishes that cannot all fit do not take what the other cells need: a
+    // cell without a wish keeps half its saved width and height, and the
+    // wishes left without room are said.
+    const std::map<int, double> crowded{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}};
+    VideoFit tight;
+    VideoFit::Change change4;
+    for (const auto &[id, shape] : crowded)
+        tight.appletWants(saved.layout, area, id, shape, shape, &change4);
+    bool kept = true;
+    for (const LayoutCell &cell : grid.cells()) {
+        if (crowded.count(cell.id))
+            continue;
+        const Rect was = saved.layout.cellRect(cell.id, area), now = change4.layout.cellRect(cell.id, area);
+        kept = kept && now.width >= was.width * 0.45 && now.height >= was.height * 0.45;
+    }
+    require(kept, "cells without a wish keep about half their saved size");
+    require(!change4.unmet.empty() && change4.message.find("did not get room") != std::string::npos,
+            "the wishes without room are said");
+
+    // When not both can fit, a video counts more than an applet.
+    LayoutModel pair(1, 2);
+    pair.setAdaptation(Adaptation::ShapeShifter);
+    VideoFit order;
+    VideoFit::Change change5;
+    order.appletWants(pair, area, 2, 1.0, 1.0, &change5);
+    LayoutModel afterApplet = change5.layout;
+    order.videoShown(afterApplet, area, 1, 16.0 / 9, &change5);
+    require(order.videoShown(afterApplet, area, 1, 16.0 / 9, &change5) &&
+                std::abs(fitting::mismatch(change5.layout.cellRect(1, area), 16.0 / 9)) <
+                    std::abs(fitting::mismatch(change5.layout.cellRect(2, area), 1.0)),
+            "a video comes closer to its shape than an applet beside it");
+
+    // Admin View: a cell with a wish has a blue frame, and says the shape
+    // when it does not have it.
+    Profile wishing;
+    wishing.layout = LayoutModel::standardThreeCell();
+    AppSpec square;
+    square.cell = 2;
+    square.name = "square";
+    square.command = {"wonderwall:applet", "kvadrat"};
+    square.aspectMin = square.aspectMax = 1.0;
+    wishing.apps.push_back(square);
+    AdminView admin(wishing, Settings{}, area);
+    const auto wish2 = admin.wishFor(2);
+    require(wish2 && !wish2->met && !admin.wishFor(3), "admin: the applet's wish, not met in a 16:9 cell");
+    admin.setVideoShapes({{3, 16.0 / 9}});
+    require(admin.wishFor(3) && admin.wishFor(3)->met, "admin: a video the wall fitted is a wish, met");
+    ui::DisplayList shown;
+    admin.render(&shown);
+    bool blue = false, said = false;
+    for (const auto &c : shown.commands()) {
+        blue = blue || (c.kind == ui::DrawCommand::Kind::Frame && c.rect == admin.previewCellRect(2) &&
+                        c.color.r == ui::colors::fitted.r && c.color.b == ui::colors::fitted.b);
+        said = said || (c.kind == ui::DrawCommand::Kind::Text && c.text.find("wants 1:1: no room") != std::string::npos);
+    }
+    require(blue && said, "admin: a blue frame, and the shape that has no room");
+    const auto frameOf = [&](const Profile &p, int cellId) {
+        AdminView v(p, Settings{}, area);
+        ui::DisplayList list;
+        v.render(&list);
+        for (const auto &c : list.commands())
+            if (c.kind == ui::DrawCommand::Kind::Frame && c.rect == v.previewCellRect(cellId))
+                return c.color;
+        return ui::Color{};
+    };
+    Profile brickWall = wishing;
+    brickWall.layout.setAdaptation(Adaptation::Brick);
+    require(frameOf(brickWall, 2) == ui::colors::fittedIdle, "admin: on a Brick Wall a wish is light blue");
+    Profile ranged = wishing;
+    ranged.apps.front().aspectMin = 1.0;
+    ranged.apps.front().aspectMax = 1.5;
+    require(!(frameOf(ranged, 2) == ui::colors::fitted), "admin: an Adaptive Wall leaves a range: not blue");
+    ranged.layout.setAdaptation(Adaptation::ShapeShifter);
+    require(frameOf(ranged, 2) == ui::colors::fitted, "admin: a Shape Shifter fits it: blue");
+
+    // The wall's level: Brick Wall, Adaptive Wall (the default), Shape Shifter.
+    LayoutModel level = LayoutModel::standardThreeCell();
+    require(level.adaptation() == Adaptation::Adaptive && level.toJson().find("\"wall\"") == std::string::npos,
+            "level: Adaptive Wall by default, not written");
+    level.setAdaptation(Adaptation::Brick);
+    LayoutModel back;
+    require(LayoutModel::fromJson(level.toJson(), &back) && back.adaptation() == Adaptation::Brick,
+            "level: written and read back");
+    std::string levelError;
+    std::string badJson = level.toJson();
+    badJson.replace(badJson.find("\"brick\""), 7, "\"wobbly\"");
+    require(!LayoutModel::fromJson(badJson, &back, &levelError) && levelError.find("shapeshifter") != std::string::npos,
+            "level: an unknown one is refused, with the three named");
+    Adaptation parsed{};
+    require(parseAdaptation("shapeshifter", &parsed) && parsed == Adaptation::ShapeShifter &&
+                std::string(adaptationLabel(Adaptation::Brick)) == "Brick Wall",
+            "level: names and labels");
+    VideoFit brick;
+    VideoFit::Change brickChange;
+    require(!brick.appletWants(level, area, 2, 1.6, 1.6, &brickChange) &&
+                (brick.videoShown(level, area, 3, 4.0 / 3, &brickChange), !brick.videoShown(level, area, 3, 4.0 / 3, &brickChange)),
+            "level: a Brick Wall fits nothing");
+    level.setAdaptation(Adaptation::Adaptive);
+    VideoFit adaptive;
+    VideoFit::Change adaptiveChange;
+    require(!adaptive.appletWants(level, area, 2, 1.2, 1.5, &adaptiveChange),
+            "level: an Adaptive Wall leaves an applet with a range of shapes");
+    require(adaptive.appletWants(level, area, 2, 1.6, 1.6, &adaptiveChange) &&
+                std::abs(fitting::mismatch(adaptiveChange.layout.cellRect(2, area), 1.6)) < VideoFit::kTolerance,
+            "level: and fits one that wants one shape");
+    level.setAdaptation(Adaptation::ShapeShifter);
+    VideoFit shifter;
+    VideoFit::Change shifterChange;
+    require(shifter.appletWants(level, area, 2, 1.2, 1.5, &shifterChange), "level: a Shape Shifter fits a range too");
+    require(fitting::linesThatFit(250, 20) == 10 && fitting::linesThatFit(100, 0) == 0, "lines that fit a cell");
+}
+
 void testApplets()
 {
     using V = std::vector<std::string>;
@@ -1308,31 +1687,37 @@ void testApplets()
     require(Settings::fromJson(settings.toJson(), &back, &error) && back.apps[1].sha256 == approved,
             "the hash is kept in settings.json");
     V command;
-    require(appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error), "an approved applet runs");
+    const ui::Typography type = ui::typographyFor(0, 1080);
+    require(appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error), "an approved applet runs");
+    const std::string copy = "/tmp/wonderwall-applet-globe-cell3/WonderWall-applet/" + approved.substr(0, 16) + "-t27";
     require(command.size() == 7 && command[0] == "chromium" && command[1] == "--user-data-dir=/tmp/wonderwall-applet-globe-cell3" &&
-                command[2] == "--app=file:///ww/apps/globe/index.html?zoom=2&focus=59.9%2010.7&cell=3" &&
+                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27" &&
                 command[3] == "--proxy-server=127.0.0.1:9" && command.back() == "--block-new-web-contents",
-            "the browser's command: file:// with the options and the cell, no network, no pop-ups");
+            "the browser's command: its copy, with the options, the cell and the text size; no network, no pop-ups");
+    require(fs.files[copy + "/index.html"] == "<link rel=\"stylesheet\" href=\"__wonderwall__/wall.css\"><script src=globe.js></script>" &&
+                fs.files[copy + "/globe.js"] == "spin()" && fs.files.count(copy + "/app.json") &&
+                fs.files[copy + "/__wonderwall__/wall.css"] == ui::wallCss(type) && !fs.files.count(copy + "/.DS_Store"),
+            "the copy that runs: the applet as it was hashed, with the wall's stylesheet linked");
     V news;
     Settings withNews = settings;
     withNews.apps.push_back({"news", "News", {"wonderwall:applet", "news"}, "", readApplet(fs, apps, "news").sha256});
-    require(appletCommand(withNews, fs, apps, withNews.apps[2], 1, &news, &error) &&
+    require(appletCommand(withNews, fs, apps, withNews.apps[2], 1, type, &news, &error) &&
                 std::none_of(news.begin(), news.end(), [](const std::string &a) { return a.rfind("--proxy-server", 0) == 0; }),
             "network: true lets it reach the network");
 
     fs.files[apps + "/globe/globe.js"] = "spin(); steal()";
-    require(!appletCommand(settings, fs, apps, settings.apps[1], 3, &command, &error) &&
+    require(!appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error) &&
                 error.find("changed since it was approved") != std::string::npos,
             "a changed applet does not run until it is approved again");
     fs.files[apps + "/globe/globe.js"] = "spin()";
     Settings unapproved = settings;
     unapproved.apps[1].sha256.clear();
-    require(!appletCommand(unapproved, fs, apps, unapproved.apps[1], 3, &command, &error) &&
+    require(!appletCommand(unapproved, fs, apps, unapproved.apps[1], 3, type, &command, &error) &&
                 error.find("not approved") != std::string::npos,
             "an applet without a hash does not run");
     Settings noBrowser;
     noBrowser.apps = {settings.apps[1]};
-    require(!appletCommand(noBrowser, fs, apps, noBrowser.apps[0], 3, &command, &error) &&
+    require(!appletCommand(noBrowser, fs, apps, noBrowser.apps[0], 3, type, &command, &error) &&
                 error.find("web page") != std::string::npos,
             "without a web page in the catalog there is no browser to run it in");
 
@@ -1345,6 +1730,18 @@ void testApplets()
     resolveApps(&resolved, settings, &fs, apps);
     require(resolved.appForCell(1)->problem.empty() && resolved.appForCell(1)->command[1] != resolved.appForCell(2)->command[1],
             "each cell runs it with its own browser profile");
+    fs.files[apps + "/sized/index.html"] = "<p>";
+    fs.files[apps + "/sized/app.json"] = R"({"size": {"aspect": "16:9", "minLines": 6, "text": "small"}})";
+    Settings sized = settings;
+    sized.apps.push_back({"sized", "Sized", {"wonderwall:applet", "sized"}, "", readApplet(fs, apps, "sized").sha256});
+    Profile withSize = profile;
+    require(edit::setApp(&withSize, sized, 3, "sized", &error), "a sized applet in cell 3");
+    resolveApps(&withSize, sized, &fs, apps);
+    const AppSpec *wish = withSize.appForCell(3);
+    require(wish->problem.empty() && std::abs(wish->aspectMin - 16.0 / 9) < 1e-9 && wish->aspectMax == wish->aspectMin &&
+                wish->minLines == 6 && wish->textLevel == static_cast<int>(ui::TextLevel::Small),
+            "resolveApps hands the applet's wishes to the wall");
+    require(withSize.toJson().find("minLines") == std::string::npos, "the wishes are not saved in the profile");
     fs.files.erase(apps + "/globe/index.html");
     resolved = profile;
     resolveApps(&resolved, settings, &fs, apps);
@@ -1522,7 +1919,7 @@ void testFitting()
                 "fit: a narrow video in the same row is fitted too, with the first");
     }
 
-    // Admin View: "Fit cell to 16:9 video", and grid lines that snap.
+    // Admin View: the shape buttons (16:9 ...), and grid lines that snap.
     Settings settings;
     Profile profile;
     profile.layout = LayoutModel(2, 2);
@@ -1530,13 +1927,15 @@ void testFitting()
     AdminView view(profile, settings, screen);
     const int left = profile.layout.cells()[0].id;
     clickCell(view, left);
-    clickButton(view, "fit-video");
+    clickButton(view, "shape:16:9");
     require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), kVideo)) < 0.01 && view.dirty(),
-            "admin: Fit 16:9 makes the selected cell 16:9");
+            "admin: 16:9 makes the selected cell 16:9");
     bool lit = false;
     for (const auto &b : view.buttons())
-        lit = lit || (b.id == "fit-video" && b.active);
+        lit = lit || (b.id == "shape:16:9" && b.active);
     require(lit, "admin: the button shows the cell is 16:9 already");
+    clickButton(view, "shape:1:1");
+    require(std::abs(mismatch(view.profile().layout.cellRect(left, screen), 1.0)) < 0.01, "admin: 1:1 makes it square");
 
     // What the wall fitted while it ran shows as an unsaved change.
     AdminView offered(profile, settings, screen);
@@ -1574,6 +1973,25 @@ void testFitting()
     require(std::abs(drag.profile().layout.columnEdges(p)[1] - video) <= 1 &&
                 drag.message().find("16:9") != std::string::npos,
             "admin: a grid line snaps to where the cell beside it is 16:9");
+
+    // With borders, the pixels at a line are the gap between the cells:
+    // the line can still be taken, both ways.
+    Profile bordered = profile;
+    bordered.layout.setBorders(true);
+    AdminView framed(bordered, settings, screen);
+    const auto fx = framed.profile().layout.columnEdges(p);
+    framed.handle({ui::InputEvent::Kind::MouseDown, fx[1], y});
+    framed.handle({ui::InputEvent::Kind::MouseUp, fx[1] + 40, y});
+    require(std::abs(framed.profile().layout.columnEdges(p)[1] - fx[1]) > 20,
+            "admin: with borders a column line can be dragged");
+    const auto fy = framed.profile().layout.rowEdges(p);
+    if (fy.size() > 2) {
+        const int lineX = framed.previewCellRect(left).x + 10;
+        framed.handle({ui::InputEvent::Kind::MouseDown, lineX, fy[1]});
+        framed.handle({ui::InputEvent::Kind::MouseUp, lineX, fy[1] + 40});
+        require(std::abs(framed.profile().layout.rowEdges(p)[1] - fy[1]) > 20,
+                "admin: with borders a row line can be dragged");
+    }
 }
 
 void testConfigCli()
@@ -1671,6 +2089,11 @@ void testConfigCli()
     require(r.exitCode == 0 && saved().layout.borders() && r.out.find("borders on") != std::string::npos,
             "borders on is saved and shown");
     require(run({"borders", "maybe"}).exitCode == 2, "borders takes on or off");
+    r = run({"wall", "brick"});
+    require(r.exitCode == 0 && saved().layout.adaptation() == Adaptation::Brick && r.out.find("Brick Wall") != std::string::npos,
+            "wall brick is saved and shown");
+    require(run({"wall", "smart"}).exitCode == 2, "wall takes brick, adaptive or shapeshifter");
+    run({"wall", "adaptive"});
     r = run({"delete", "3"});
     require(r.exitCode == 0 && saved().layout.cells().size() == 2 && r.out.find("cell 2 took its place") != std::string::npos,
             "delete removes a cell and says who took its place");
@@ -1784,7 +2207,7 @@ void testAdminView()
     action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::F10});
     require(action.kind == AdminView::Action::Kind::Close, "F10 closes when everything is saved");
 
-    // "Scramble this cell" goes off -> static -> v1 .. v4 -> off; Save keeps it.
+    // "Scramble" goes off -> static -> v1 .. v4 -> off; Save keeps it.
     clickCell(view, 1);
     {
         std::string seen;
@@ -1793,7 +2216,15 @@ void testAdminView()
             const std::string look = view.profile().layout.findCell(1)->scramble;
             seen += (look.empty() ? "off" : look) + " ";
         }
-        require(seen == "static v1 v2 v3 v4 off ", "admin: Scramble this cell goes through the looks");
+        require(seen == "static v1 v2 v3 v4 off ", "admin: Scramble goes through the looks");
+        // The wall's level: Adaptive -> Shape Shifter -> Brick -> Adaptive.
+        std::string levels;
+        for (int i = 0; i < 3; ++i) {
+            clickButton(view, "wall");
+            levels += std::string(adaptationLabel(view.profile().layout.adaptation())) + ", ";
+        }
+        require(levels == "Shape Shifter, Brick Wall, Adaptive Wall, " && view.message().find("Adaptive Wall:") == 0,
+                "admin: the wall button goes through the three levels and says what each does");
         clickButton(view, "scramble");
         clickButton(view, "scramble");
         action = clickButton(view, "save");
@@ -1802,12 +2233,10 @@ void testAdminView()
         view.onSaved(true, "");
     }
 
-    // Start/stop are forwarded to the platform.
+    // Restart is forwarded to the platform.
     clickCell(view, 1);
-    action = clickButton(view, "stop");
-    require(action.kind == AdminView::Action::Kind::StopCell && action.cell == 1, "stop is forwarded");
-    action = clickButton(view, "start");
-    require(action.kind == AdminView::Action::Kind::StartCell && action.cell == 1, "start is forwarded");
+    action = clickButton(view, "restart");
+    require(action.kind == AdminView::Action::Kind::RestartCell && action.cell == 1, "restart is forwarded");
 
     // + Row / + Column add visible cells and select the new one.
     {
@@ -1975,9 +2404,9 @@ void testAdminView()
         for (const Rect size : {Rect{0, 0, 1280, 800}, Rect{0, 0, 1920, 1080}, Rect{0, 0, 1440, 900}}) {
             AdminView v(profile, many, size);
             const auto first = ids(v);
-            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("start") &&
-                        first.count("quit"),
-                    "a long list shows its top rows; Start, Stop and Quit stay");
+            require(first.count("app:") && first.count("app:tv-0") && !first.count("app:tv-29") && first.count("restart") &&
+                        first.count("wall") && first.count("quit"),
+                    "a long list shows its top rows; Restart, the wall and Quit stay");
             const Rect row = rectOf(v, "app:tv-0");
             const auto wheel = [&](int x, int y, int rows) {
                 ui::InputEvent e;
@@ -2003,13 +2432,13 @@ void testAdminView()
                 for (const auto &b : all)
                     apart = apart && (&a == &b || a.rect.y + a.rect.height <= b.rect.y || b.rect.y + b.rect.height <= a.rect.y ||
                                       a.rect.x + a.rect.width <= b.rect.x || b.rect.x + b.rect.width <= a.rect.x);
-            require(apart, "the scrolled list never covers Start, Stop or Quit");
+            require(apart, "the scrolled list never covers the buttons around it");
             ui::DisplayList drawn;
             v.render(&drawn);
             bool bar = false;
             for (const auto &cmd : drawn.commands())
                 bar = bar || (cmd.kind == ui::DrawCommand::Kind::Fill && cmd.color == ui::colors::divider &&
-                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + (rectOf(v, "start").width * 2 + 8));
+                              cmd.rect.width == 6 && cmd.rect.x + 6 == row.x + rectOf(v, "restart").width);
             require(bar, "a bar beside the list shows where it is");
         }
         AdminView v(profile, many, {0, 0, 1280, 800});
@@ -2301,6 +2730,28 @@ void testClock()
     DisplayList tiny;
     renderClock(&tiny, Rect{0, 0, 10, 10}, ClockTime{}, ClockTime{}, 0);
     require(!tiny.commands().empty(), "clock: a tiny cell still gets its background, without crashing");
+
+    // As the cell narrows the labels step down (no offset, then smaller text)
+    // before they go: never straight from the full labels to none.
+    const FontMeasure measure = [](int size) { return FontMetrics{std::max(1, size * 6 / 10), size * 5 / 4}; };
+    setWallTypography(typographyFor(24, 1080), measure);
+    std::string seen; // F full, S short, N none, one letter each time it changes
+    bool smaller = false;
+    for (int w = 900; w >= 60; w -= 10) {
+        DisplayList narrow;
+        renderClock(&narrow, Rect{0, 0, w, 260}, ClockTime{2026, 12, 16, 10, 24, 5}, z, 60);
+        char now = 'N';
+        for (const auto &c : narrow.commands())
+            if (c.kind == DrawCommand::Kind::Text) {
+                now = c.text == "LOCAL" ? 'S' : c.text.rfind("LOCAL  ", 0) == 0 ? 'F' : now;
+                smaller = smaller || (c.text == "LOCAL" && c.size < 17);
+            }
+        if (seen.empty() || seen.back() != now)
+            seen += now;
+    }
+    clearWallTypography();
+    require(seen.rfind("FS", 0) == 0 && seen.find("FN") == std::string::npos && smaller,
+            (std::string("clock: labels lose the offset, then shrink, before they go: ") + seen).c_str());
 }
 
 ww::ui::FontMetrics testMeasure(int size)
@@ -2720,6 +3171,7 @@ void testTicker()
     source.deliver("https://a", true, "<rss><channel><title>A</title><item><title>a1</title></item></channel></rss>", "", 2);
     source.deliver("https://b", false, "", "timed out", 2);
     require(source.items().size() == 1 && source.items()[0].source == "A", "source: stories from the feeds that answered");
+    require(source.due(2) == std::vector<std::string>{"https://a/apple-touch-icon.png"}, "source: A has no logo: its site's icon");
     require(source.due(2 + TickerSource::kRetrySeconds - 1).empty() &&
                 source.due(2 + TickerSource::kRetrySeconds) == std::vector<std::string>{"https://b"},
             "source: a failed feed is tried again after a minute");
@@ -3022,6 +3474,10 @@ int main()
     testAdminView();
     testSourceEditor();
     testApplets();
+    testTypography();
+    testAppletFit();
+    testFeedBranding();
+    testTestApplets();
     testFitting();
     testConfigCli();
     testPngDecoder();

@@ -1,0 +1,1 @@
+{ "name": "Test: kvadrat", "group": "Test applets", "description": "Wishes a square cell (1:1). The cell should glide to a square, with a note.", "size": { "aspect": "1:1" } }

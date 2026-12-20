@@ -1,0 +1,1 @@
+{ "name": "Test: vidformat", "group": "Test applets", "description": "Wishes a cinema shape (2.39:1): a wide, low cell.", "size": { "aspect": "2.39:1" } }

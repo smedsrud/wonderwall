@@ -1,0 +1,1 @@
+{ "name": "Test: canvas", "group": "Test applets", "description": "Draws on a canvas with textSize from the query; text should match the HTML text beside it.", "size": { "aspect": "16:9" } }

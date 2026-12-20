@@ -9,12 +9,15 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <utility>
 
 namespace ww {
 
 namespace {
 constexpr int kMargin = 16;
 constexpr int kGap = 8;
+// The shapes a cell can be given at once (the buttons under the cell's own).
+constexpr std::pair<const char *, double> kShapes[] = {{"16:9", 16.0 / 9}, {"4:3", 4.0 / 3}, {"1:1", 1.0}, {"1:2", 0.5}};
 constexpr int kDividerTolerance = 6;
 constexpr int kMinTrackPixels = 24;
 constexpr int kSnapPixels = 8; // a dragged grid line this close to a snap point jumps to it
@@ -162,6 +165,27 @@ void AdminView::offerLayout(const LayoutModel &layout, std::string why)
     if (!working_.layout.setRowWeights(layout.rowWeights()) || !working_.layout.setColumnWeights(layout.columnWeights()))
         return;
     message_ = std::move(why);
+}
+
+std::optional<AdminView::Wish> AdminView::wishFor(int cellId) const
+{
+    Wish wish;
+    if (const auto video = videoShapes_.find(cellId); video != videoShapes_.end()) {
+        wish.aspectMin = wish.aspectMax = video->second;
+    } else if (const AppSpec *app = working_.appForCell(cellId); app && app->aspectMax > 0 && app->problem.empty()) {
+        wish.aspectMin = app->aspectMin;
+        wish.aspectMax = app->aspectMax;
+    } else {
+        return std::nullopt;
+    }
+    // The preview is small: a pixel there is more than the wall's 3 %.
+    const Rect r = previewCellRect(cellId);
+    const double tolerance = fitting::VideoFit::kTolerance + 0.02;
+    wish.met = r.height > 0 && fitting::mismatch(r, wish.aspectMin) > -tolerance &&
+               fitting::mismatch(r, wish.aspectMax) < tolerance;
+    const Adaptation level = working_.layout.adaptation();
+    wish.active = level == Adaptation::ShapeShifter || (level == Adaptation::Adaptive && wish.aspectMin == wish.aspectMax);
+    return wish;
 }
 
 bool AdminView::sourceDirty() const
@@ -320,39 +344,48 @@ std::vector<AdminView::Button> AdminView::buttons() const
         list.push_back(std::move(b));
         y += h + kGap;
     };
+    const bool editing = src_.open;
+    const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
+
+    // Three parts, top to bottom: the cell (its place in the grid and its
+    // shape), what runs in it (Application, with Edit sources), and the
+    // wall (borders, its level) just above Quit and Save.
     pair({"split-h", "Split |", {}, have && (sel->columnSpan > 1 || canGrowColumns)},
          {"split-v", "Split -", {}, have && (sel->rowSpan > 1 || canGrowRows)});
     pair({"merge-right", "Merge right", {}, neighbour(1, 0) != nullptr},
          {"merge-down", "Merge down", {}, neighbour(0, 1) != nullptr});
     pair({"insert-column", "+ Column", {}, have && canGrowColumns},
          {"insert-row", "+ Row", {}, have && canGrowRows});
-    const bool borders = working_.layout.borders();
+    const std::string look = have ? sel->scramble : std::string();
     pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
-         {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
+         {"scramble", "Scramble: " + (look.empty() ? std::string("off") : look), {}, have, !look.empty()});
     {
-        const std::string look = have ? sel->scramble : std::string();
-        list.push_back({"scramble", "Scramble this cell: " + (look.empty() ? std::string("off") : look), {x, y, fullW, h}, have,
-                        !look.empty()});
-        y += h + kGap;
-    }
-    {
-        // The cell gets a video's shape. Lit when it has it already.
-        bool fits = false, possible = false;
-        if (have) {
-            fits = std::abs(fitting::mismatch(working_.layout.cellRect(selected_, screen_), fitting::kVideo)) < 0.005;
-            LayoutModel trial = working_.layout;
-            possible = !fits && fitting::fitCell(&trial, selected_, screen_, fitting::kVideo);
+        // The cell gets a shape at once, on every level of the wall. Lit
+        // when it has it; off when the cells around it would get too small.
+        const int quarterW = (fullW - 3 * kGap) / 4;
+        int sx = x;
+        for (const auto &[name, shape] : kShapes) {
+            bool fits = false, possible = false;
+            if (have) {
+                fits = std::abs(fitting::mismatch(working_.layout.cellRect(selected_, screen_), shape)) < 0.005;
+                LayoutModel trial = working_.layout;
+                possible = !fits && fitting::fitCell(&trial, selected_, screen_, shape);
+            }
+            list.push_back({std::string("shape:") + name, name, {sx, y, quarterW, h}, fits || possible, fits});
+            sx += quarterW + kGap;
         }
-        list.push_back({"fit-video", fits ? "Cell is 16:9" : "Fit cell to 16:9 video", {x, y, fullW, h}, fits || possible, fits});
         y += h + kGap;
     }
-    if (settings_.allowCatalogEdit) {
-        list.push_back({"sources", src_.open ? "Done editing sources" : "Edit sources...", {x, y, fullW, h}, true, src_.open});
-        y += h + kGap;
-    }
+    list.push_back({"restart", "Restart cell", {x, y, fullW, h}, have && current != nullptr && !editing});
+    y += h + kGap;
 
-    y += metrics_.lineHeight + kGap; // "Application" heading
-    const AppSpec *current = have ? working_.appForCell(selected_) : nullptr;
+    y += metrics_.lineHeight + kGap; // "Application" heading, with Edit sources at its right
+    if (settings_.allowCatalogEdit) {
+        const std::string label = editing ? "Done" : "Edit sources";
+        const int w = ui::textLength(label) * metrics_.charWidth + 8;
+        list.push_back({"sources", label, {x + fullW - w, y - metrics_.lineHeight - 4, w, metrics_.lineHeight}, true,
+                        editing});
+    }
     // One tab per catalog group (none when there is only one), in rows that
     // wrap; the list below shows the apps of the chosen tab.
     const auto groups = settings_.groups();
@@ -370,16 +403,15 @@ std::vector<AdminView::Button> AdminView::buttons() const
         }
         y += h + kGap;
     }
-    // The apps of the open tab, in the space between the tabs and Start /
-    // Stop. When they do not all fit, the list scrolls a row at a time
-    // (mouse wheel or trackpad over it) and a bar at its right shows where.
+    // The apps of the open tab, in the space between the tabs and the wall.
+    // When they do not all fit, the list scrolls a row at a time (mouse
+    // wheel or trackpad over it) and a bar at its right shows where.
     struct Entry
     {
         std::string id, label;
         bool active;
     };
     // Editing sources: the list chooses the source to edit, "(none)" makes a new one.
-    const bool editing = src_.open;
     std::vector<Entry> entries{editing ? Entry{"src-new", "+ New source", src_.chosen && src_.originalId.empty()}
                                        : Entry{"app:", "(none)", have && !current}};
     for (const auto &app : settings_.apps)
@@ -391,18 +423,23 @@ std::vector<AdminView::Button> AdminView::buttons() const
                            true});
     const int bottom = panel_.y + panel_.height - kMargin - h;
     const int quitY = bottom - h - metrics_.lineHeight - 12;
+    const int wallY = quitY - kGap - h;
+    const int wallHeading = wallY - metrics_.lineHeight - 4;
     const int rowH = h + 4;
     const int total = static_cast<int>(entries.size());
-    const int visible = std::clamp((quitY - kGap - h - kGap - y + 4) / rowH, 1, std::max(1, total));
+    const int visible = std::clamp((wallHeading - kGap - y + 4) / rowH, 1, std::max(1, total));
     const int first = std::clamp(appScroll_, 0, std::max(0, total - visible));
     const int listW = total > visible ? fullW - 10 : fullW;
     list_ = {{x, y, fullW, visible * rowH - 4}, first, visible, total};
     for (int i = first; i < first + visible && i < total; ++i)
         list.push_back({entries[i].id, entries[i].label, {x, y + (i - first) * rowH, listW, h}, have || editing,
                         entries[i].active});
-    y = std::max(quitY - kGap - h, y + visible * rowH - 4 + kGap);
-    pair({"start", "Start", {}, have && current != nullptr && !editing},
-         {"stop", "Stop", {}, have && current != nullptr && !editing});
+    y = std::max(wallY, y + visible * rowH - 4 + kGap + metrics_.lineHeight + 4);
+
+    // The wall: how it looks and how far it fits itself ("Wall" heading).
+    const bool borders = working_.layout.borders();
+    pair({"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders},
+         {"wall", adaptationLabel(working_.layout.adaptation()), {}, true, false});
 
     // Save / Discard / Close sit at the bottom of the panel; Quit above them,
     // with the version line in between.
@@ -519,24 +556,38 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
 {
     if (!contains(preview_, x, y))
         return false;
+    // The cell at a row and column of the grid. By the grid, not by pixels:
+    // with borders, the pixels at a line are the gap between the cells.
+    const auto cellIn = [&](int row, int column) -> const LayoutCell * {
+        for (const LayoutCell &c : working_.layout.cells())
+            if (row >= c.row && row < c.row + c.rowSpan && column >= c.column && column < c.column + c.columnSpan)
+                return &c;
+        return nullptr;
+    };
+    // The track (row or column) a coordinate is in: the last edge at or before it.
+    const auto trackAt = [](const std::vector<int> &edges, int v) {
+        int track = 0;
+        for (std::size_t k = 1; k + 1 < edges.size(); ++k)
+            if (v >= edges[k])
+                track = static_cast<int>(k);
+        return track;
+    };
     const auto xs = working_.layout.columnEdges(preview_);
+    const auto ys = working_.layout.rowEdges(preview_);
     for (std::size_t i = 1; i + 1 < xs.size(); ++i) {
         if (std::abs(x - xs[i]) > kDividerTolerance)
             continue;
         // Only where the line is visible: the cell left of it must end there.
-        const int left = cellAt(xs[i] - 1, y);
-        const LayoutCell *cell = working_.layout.findCell(left);
+        const LayoutCell *cell = cellIn(trackAt(ys, y), static_cast<int>(i) - 1);
         if (cell && cell->column + cell->columnSpan == static_cast<int>(i)) {
             *drag = {true, true, static_cast<int>(i), -1, {}};
             return true;
         }
     }
-    const auto ys = working_.layout.rowEdges(preview_);
     for (std::size_t i = 1; i + 1 < ys.size(); ++i) {
         if (std::abs(y - ys[i]) > kDividerTolerance)
             continue;
-        const int above = cellAt(x, ys[i] - 1);
-        const LayoutCell *cell = working_.layout.findCell(above);
+        const LayoutCell *cell = cellIn(static_cast<int>(i) - 1, trackAt(xs, x));
         if (cell && cell->row + cell->rowSpan == static_cast<int>(i)) {
             *drag = {true, false, static_cast<int>(i), -1, {}};
             return true;
@@ -684,13 +735,18 @@ AdminView::Action AdminView::press(const Button &button)
             layoutChanged("Cell " + std::to_string(sel) + " split.");
         else
             message_ = error;
-    } else if (button.id == "fit-video") {
+    } else if (button.id.rfind("shape:", 0) == 0) {
+        const std::string name = button.id.substr(6);
+        double shape = 0;
+        for (const auto &[n, s] : kShapes)
+            if (name == n)
+                shape = s;
         if (button.active)
-            message_ = "Cell " + std::to_string(sel) + " is 16:9 already.";
-        else if (fitting::fitCell(&working_.layout, sel, screen_, fitting::kVideo))
-            layoutChanged("Cell " + std::to_string(sel) + " is 16:9 now: a video fills it with no bars.");
+            message_ = "Cell " + std::to_string(sel) + " is " + name + " already.";
+        else if (shape > 0 && fitting::fitCell(&working_.layout, sel, screen_, shape))
+            layoutChanged("Cell " + std::to_string(sel) + " is " + name + " now.");
         else
-            message_ = "Cell " + std::to_string(sel) + " cannot be 16:9: the cells around it would get too small.";
+            message_ = "Cell " + std::to_string(sel) + " cannot be " + name + ": the cells around it would get too small.";
     } else if (button.id == "merge-right" || button.id == "merge-down") {
         const int other = edit::neighbour(working_, sel, button.id == "merge-right" ? 1 : 0,
                                           button.id == "merge-down" ? 1 : 0);
@@ -722,6 +778,16 @@ AdminView::Action AdminView::press(const Button &button)
         working_.layout.setScramble(sel, looks[next], &error);
         layoutChanged(next == 0 ? "Cell " + std::to_string(sel) + " is not scrambled."
                                 : "Cell " + std::to_string(sel) + " is scrambled with " + looks[next] + " (Save to show it).");
+    } else if (button.id == "wall") {
+        const Adaptation now = working_.layout.adaptation();
+        const Adaptation next = now == Adaptation::Brick      ? Adaptation::Adaptive
+                                : now == Adaptation::Adaptive ? Adaptation::ShapeShifter
+                                                              : Adaptation::Brick;
+        working_.layout.setAdaptation(next);
+        layoutChanged(std::string(adaptationLabel(next)) + ": " +
+                      (next == Adaptation::Brick      ? "the lines stay where you put them."
+                       : next == Adaptation::Adaptive ? "the wall fits videos, and applets that want one shape."
+                                                      : "the wall fits every wish: videos, then applets' shapes, then their ranges."));
     } else if (button.id == "borders") {
         working_.layout.setBorders(!working_.layout.borders());
         layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");
@@ -759,10 +825,10 @@ AdminView::Action AdminView::press(const Button &button)
                                         : "Cell " + std::to_string(sel) + " will run " + button.label + ".");
         else
             message_ = error;
-    } else if (button.id == "start" || button.id == "stop") {
-        action.kind = button.id == "start" ? Action::Kind::StartCell : Action::Kind::StopCell;
+    } else if (button.id == "restart") {
+        action.kind = Action::Kind::RestartCell;
         action.cell = sel;
-        message_ = (button.id == "start" ? "Starting cell " : "Stopping cell ") + std::to_string(sel) + ".";
+        message_ = "Restarting cell " + std::to_string(sel) + ": its app starts again from its own address.";
     } else if (button.id == "save") {
         Profile toSave;
         if (!edit::prepareSave(working_, settings_, &toSave, &error)) {
@@ -1288,6 +1354,7 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     out->fill(screen_, c::background);
 
     // Layout preview.
+    const Adaptation level = working_.layout.adaptation();
     const auto rects = working_.layout.cellRects(preview_);
     const auto &cells = working_.layout.cells();
     for (std::size_t i = 0; i < cells.size(); ++i) {
@@ -1299,10 +1366,22 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         if (state == "empty")
             state.clear(); // "(no app)" already says it
         out->fill(r, app ? c::cell : c::cellEmpty);
-        const ui::Color edge = state == "running" ? c::running
-                               : (state == "failed" || state == "waiting") ? c::problem
-                                                                            : c::divider;
-        out->frame(r, edge, 1);
+        const auto wish = wishFor(cell.id);
+        const bool problem = state == "failed" || state == "waiting";
+        // Green: running; red: a problem; blue: the wall fits it to its wish
+        // (light blue: a wish a Brick Wall leaves alone).
+        const bool fitted = wish && wish->active, idle = wish && level == Adaptation::Brick;
+        const ui::Color edge = problem              ? c::problem
+                               : fitted             ? c::fitted
+                               : idle               ? c::fittedIdle
+                               : state == "running" ? c::running
+                                                    : c::divider;
+        out->frame(r, edge, (fitted || idle) && !problem ? 2 : 1);
+        if (fitted && !wish->met && !problem) {
+            state = "wants " + fitting::aspectName(wish->aspectMin) +
+                    (wish->aspectMax > wish->aspectMin ? " to " + fitting::aspectName(wish->aspectMax) : std::string()) +
+                    ": no room";
+        }
         const int tx = r.x + kGap, tw = r.width - 2 * kGap;
         int ty = r.y + kGap;
         if (r.height >= m.lineHeight + kGap) {
@@ -1367,6 +1446,12 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0 || button.id == "src-new")) {
             out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, src_.open ? "Sources" : "Application");
             headingDone = true;
+        }
+        if (button.id == "borders")
+            out->text(px, button.rect.y - m.lineHeight - 4, c::textDim, "Wall");
+        if (button.id == "sources") { // a link beside the Application heading, not a button
+            out->text(button.rect.x + 4, button.rect.y, c::guide, button.label);
+            continue;
         }
         const ui::Color bg = !button.enabled ? c::buttonDisabled : button.active ? c::buttonActive : c::button;
         out->fill(button.rect, bg);

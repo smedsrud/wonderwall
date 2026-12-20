@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Test: kvadrat</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  main { box-sizing: border-box; height: 100%; display: flex; flex-direction: column;
+         align-items: center; justify-content: center; gap: 0.25em; border: 4px solid var(--ww-accent, #4af); }
+</style>
+</head>
+<body class="ww-wall">
+<main>
+  <div class="ww-small ww-dim">Ønsker 1 : 1</div>
+  <div id="ratio" class="ww-display ww-figure">–</div>
+  <div id="px" class="ww-body"></div>
+  <div id="verdict" class="ww-body ww-strong"></div>
+</main>
+<script>
+  const lo = 1, hi = 1;
+  function show() {
+    const r = innerWidth / innerHeight;
+    document.getElementById('ratio').textContent = r.toFixed(2) + ' : 1';
+    document.getElementById('px').textContent = innerWidth + ' × ' + innerHeight + ' px';
+    const ok = r >= lo * 0.97 && r <= hi * 1.03;
+    const v = document.getElementById('verdict');
+    v.textContent = ok ? '● ønsket form' : '● ikke ønsket form (veggen kan ha delt på avviket)';
+    v.className = 'ww-body ww-strong ' + (ok ? 'ww-ok' : 'ww-warn');
+  }
+  addEventListener('resize', show); show();
+</script>
+</body>
+</html>

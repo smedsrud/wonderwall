@@ -43,6 +43,8 @@
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
 #include "core/ui/ticker.h"
+#include "core/ui/typography.h"
+#include "core/layout/fit.h"
 #include "platform/fs/native_file_system.h"
 
 #include <algorithm>
@@ -65,6 +67,8 @@ constexpr wchar_t kStoyClass[] = L"WonderWallSpikeStoy";
 constexpr wchar_t kWallClass[] = L"WonderWallWall";
 constexpr UINT_PTR kTimerStoy = 2;
 constexpr UINT_PTR kTimerFrame = 3;             // moving news cells, about 30 frames a second
+constexpr UINT_PTR kTimerGlide = 4;             // cells gliding to fit applets' wishes, 60 a second
+constexpr wchar_t kNoteClass[] = L"WonderWallNote";
 constexpr UINT kMsgFeed = WM_APP + 2;          // lParam = FeedResult*, from a fetch thread
 constexpr ULONG_PTR kCopyDataCommand = 0x5757; // "WW"
 constexpr UINT kMsgJob = WM_APP + 1;           // wParam = message, lParam = cell index
@@ -676,7 +680,7 @@ void setStoy(bool on)
     updateStoyTimer();
 }
 
-// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Cells scrambled in the profile (Admin View: "Scramble", then
 // Save; or config scramble CELL LOOK): made at start, and again after Save.
 void updateCellMasks()
 {
@@ -1218,7 +1222,7 @@ void applySettings(const std::wstring &path)
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
     }
     loadedSettings = loaded.settings;
-    ww::resolveApps(&profile, loaded.settings, &fs, appletsFolder());
+    ww::resolveApps(&profile, loaded.settings, &fs, appletsFolder(), GetSystemMetrics(SM_CYSCREEN));
     for (const auto &warning : ww::lintProfile(profile))
         log(L"warning: %ls", widen(warning).c_str());
 }
@@ -1382,9 +1386,12 @@ void animateTickers()
         KillTimer(controlWindow, kTimerFrame);
 }
 
+void checkAppletFit(); // below: applets' size wishes and the note on the wall
+
 void onTick()
 {
     beat("timers");
+    checkAppletFit();
     readInbox();
     keepWallInPlace(); // another window may have come between the cells and the wall
     startFetches();
@@ -1545,8 +1552,7 @@ void applyAdminAction(const ww::AdminView::Action &action)
         admin.view->onSettingsSaved(ok, error);
         break;
     }
-    case Kind::StartCell: supervisor->start(action.cell, ww::Clock::now()); break;
-    case Kind::StopCell: supervisor->stop(action.cell, ww::Clock::now()); break;
+    case Kind::RestartCell: supervisor->restart(action.cell, ww::Clock::now()); break;
     case Kind::Quit:
         log(L"Quit in Admin View");
         PostQuitMessage(0);
@@ -1665,9 +1671,164 @@ void paintList(HDC dc, const ww::ui::DisplayList &list)
             }
             break;
         }
+        case ww::ui::DrawCommand::Kind::Picture: { // a news feed's logo
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = cmd.rect.width;
+            info.bmiHeader.biHeight = -cmd.rect.height; // top-down rows
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            SetDIBitsToDevice(dc, cmd.rect.x, cmd.rect.y, static_cast<DWORD>(cmd.rect.width),
+                              static_cast<DWORD>(cmd.rect.height), 0, 0, 0, static_cast<UINT>(cmd.rect.height),
+                              cmd.picture->data(), &info, DIB_RGB_COLORS);
+            break;
+        }
         }
     }
     SelectClipRgn(dc, nullptr);
+}
+
+// Applets' size wishes (app.json "size"), as the wall fits videos on macOS:
+// the cells glide to where every wish fits as well as the grid allows, and
+// a note says what happened and how to keep it.
+ww::fitting::VideoFit shapeFit;
+ULONGLONG appletFitDue = 0; // when to look at the wishes (a moment after the cells start)
+ULONGLONG noteUntil = 0;
+struct Glide
+{
+    bool on = false;
+    ww::LayoutModel from, to;
+    ULONGLONG start = 0;
+} glide;
+HWND noteWindow = nullptr;
+ww::ui::DisplayList noteList;
+
+LRESULT CALLBACK noteProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        HGDIOBJ oldFont = SelectObject(dc, admin.font);
+        SetBkMode(dc, TRANSPARENT);
+        paintList(dc, noteList);
+        SelectObject(dc, oldFont);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_NCHITTEST)
+        return HTTRANSPARENT; // clicks go to the cell under it
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void hideWallNote()
+{
+    if (noteWindow)
+        ShowWindow(noteWindow, SW_HIDE);
+    noteUntil = 0;
+}
+
+// A note at the bottom of the wall for a few seconds: what the wall did.
+void showWallNote(const std::string &text)
+{
+    hideWallNote();
+    if (text.empty() || stoyOn)
+        return;
+    if (!noteWindow) {
+        WNDCLASSW noteClass{};
+        noteClass.lpfnWndProc = noteProc;
+        noteClass.hInstance = GetModuleHandleW(nullptr);
+        noteClass.lpszClassName = kNoteClass;
+        RegisterClassW(&noteClass);
+        noteWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kNoteClass, L"WonderWall note",
+                                     WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    }
+    const int areaW = area.right - area.left, areaH = area.bottom - area.top;
+    const int size = ww::ui::typographyFor(profile.textSize, areaH).small; // the wall's small text
+    const ww::ui::FontMetrics m = winMeasure(size);
+    const int pad = size / 2 + 6;
+    const int w = std::min(areaW - 40, ww::ui::textLength(text) * m.charWidth + 2 * pad);
+    const int h = m.lineHeight + 2 * pad;
+    noteList = ww::ui::DisplayList();
+    noteList.fill({0, 0, w, h}, ww::ui::colors::panel);
+    noteList.frame({0, 0, w, h}, ww::ui::colors::running, 2);
+    noteList.text(pad, pad, ww::ui::colors::text, text, size);
+    SetWindowPos(noteWindow, HWND_TOPMOST, area.left + (areaW - w) / 2, area.top + areaH - h - 30, w, h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(noteWindow, nullptr, TRUE);
+    noteUntil = GetTickCount64() + 6000;
+}
+
+// Every applet's wish for its cell's shape, fitted together, and a word
+// where a cell has fewer lines than its applet would like. Not while Admin
+// View is open or the screen is scrambled.
+void fitApplets()
+{
+    if (admin.open || stoyOn || glide.on) {
+        appletFitDue = GetTickCount64() + 1000; // later
+        return;
+    }
+    const ww::Rect wallArea{0, 0, area.right - area.left, area.bottom - area.top};
+    const ww::ui::Typography type = ww::ui::typographyFor(profile.textSize, wallArea.height);
+    ww::fitting::VideoFit::Change change;
+    bool moved = false;
+    for (const auto &app : profile.apps)
+        if (app.aspectMax > 0 && app.problem.empty() &&
+            shapeFit.appletWants(profile.layout, wallArea, app.cell, app.aspectMin, app.aspectMax, &change))
+            moved = true; // each call counts every wish so far: the last change has them all
+    const ww::LayoutModel after = moved ? change.layout : profile.layout;
+    std::string note = moved ? change.message : std::string();
+    for (const auto &app : profile.apps) {
+        if (app.minLines <= 0 || !app.problem.empty())
+            continue;
+        const int lines = ww::fitting::linesThatFit(after.cellRect(app.cell, wallArea).height,
+                                                    type.size(static_cast<ww::ui::TextLevel>(app.textLevel)));
+        if (lines < app.minLines) {
+            const std::string word = "Cell " + std::to_string(app.cell) + " has room for " + std::to_string(lines) +
+                                     " lines; " + (app.name.empty() ? std::string("its applet") : "'" + app.name + "'") +
+                                     " would like " + std::to_string(app.minLines) + ".";
+            log(L"%ls", widen(word).c_str());
+            note += (note.empty() ? "" : "  ") + word;
+        }
+    }
+    if (moved) {
+        log(L"applets' wishes fit the cells: %ls", widen(change.message).c_str());
+        glide.on = true;
+        glide.from = profile.layout;
+        glide.to = change.layout;
+        glide.start = GetTickCount64();
+        SetTimer(controlWindow, kTimerGlide, 16, nullptr);
+    }
+    showWallNote(note);
+}
+
+void checkAppletFit()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (noteUntil && (now >= noteUntil || stoyOn))
+        hideWallNote();
+    if (appletFitDue && now >= appletFitDue) {
+        appletFitDue = 0;
+        fitApplets();
+    }
+}
+
+// One step of a glide: the cells move, the apps' windows follow.
+void stepGlide()
+{
+    const double t = glide.on ? std::min(1.0, static_cast<double>(GetTickCount64() - glide.start) / 800.0) : 1.0;
+    const double eased = t * t * (3 - 2 * t);
+    if (glide.on)
+        profile.layout = t < 1 ? ww::fitting::blend(glide.from, glide.to, eased) : glide.to;
+    for (auto &cell : cells)
+        if (cell.tiled && IsWindow(cell.tiled))
+            placeTiled(cell);
+    InvalidateRect(wall.window, nullptr, FALSE);
+    if (t >= 1) {
+        glide.on = false;
+        KillTimer(controlWindow, kTimerGlide);
+        updateCellMasks();
+    }
 }
 
 void paintAdmin(HDC target)
@@ -1909,6 +2070,8 @@ LRESULT CALLBACK controlProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 step(screenMask);
         } else if (wparam == kTimerFrame) {
             animateTickers();
+        } else if (wparam == kTimerGlide) {
+            stepGlide();
         } else {
             onTick();
         }
@@ -2511,7 +2674,9 @@ int wmain(int argc, wchar_t **argv)
         cells.push_back(cell);
     }
     supervisor = std::make_unique<ww::Supervisor>(profile, backend);
+    ww::ui::setWallTypography(ww::ui::typographyFor(profile.textSize, area.bottom - area.top), winMeasure); // built-in tools
     supervisor->startAll(ww::Clock::now());
+    appletFitDue = GetTickCount64() + 1500; // once the cells are up: the applets' wishes
     updateCellMasks(); // cells scrambled in the profile are covered from the start
     log(L"WonderWall %ls", widen(ww::version()).c_str());
     log(L"running, work area %ldx%ld at %ld,%ld", area.right - area.left, area.bottom - area.top,
