@@ -35,8 +35,36 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
 - [ ] CPU og minne per celle i Admin View, og grenser som starter en applet
       på nytt eller stopper den.
 - [ ] Applets testet med ekte Chrome/Edge/Chromium på alle tre plattformer.
+- [x] Veggens nivå: Brick Wall (ingenting flytter seg), Adaptive Wall
+      (standard: video, og applets med én fast form) og Shape Shifter (alle
+      ønsker). Video får formen sin først. Admin View: celle, innhold og vegg
+      hver for seg; blå ramme der veggen tilpasser, lyseblå på Brick.
 - [ ] Refresh: celler (nettsider og applets) må kunne ha et refresh-intervall,
-      og det må kunne skrus helt av.
+      og det må kunne skrus helt av. På vent: det må virke likt på alle
+      plattformer, og på Windows/Linux er nettsidene egne Chromium-prosesser
+      som veggen ikke ser inn i. Ønsket oppførsel: clean (på egen adresse) /
+      dirty (noen har navigert bort: regelen venter til siden er tilbake),
+      behold scroll, intervall og fast klokkeslett, ingen refresh mens video
+      spilles, HTTP-koder (404, 503 ...) synlige i Admin View, et pause-ikon
+      på veggen når regelen står på vent.
+- [ ] Meldingsbuss mellom applets (`wall.publish` / `wall.subscribe`, siste
+      melding per emne). **Bygges ikke før det er vist at den ikke gir nye
+      angrepsflater.** Veggen står på skjermer mange ser; blir den hacket, er
+      det flaut og alvorlig. Skissen er en lyttende port på 127.0.0.1 i
+      WonderWall, og det *er* en ny flate. Må gjennomgås før en eneste linje:
+      - Andre prosesser på maskinen kan koble til porten (nøkkel per celle,
+        men en lokal angriper kan lese prosesslister og filer).
+      - En nettside i en annen celle (vg.no) eller i en nettleser på maskinen
+        kan prøve å nå 127.0.0.1 (DNS rebinding, CSRF mot localhost).
+      - En godkjent applet kan sende innhold som andre applets viser: XSS fra
+        celle til celle hvis mottakeren setter HTML.
+      - Et feil i HTTP-tolkningen i WonderWall selv (C++) er en mulig vei inn
+        i prosessen som styrer hele veggen.
+      - Oversvømmelse: mange meldinger, store meldinger, mange tilkoblinger.
+      Alternativer å vurdere: ingen buss i det hele tatt; en buss uten socket
+      (bare der plattformen har en lukket kanal inn i siden, men det er ikke
+      likt på alle plattformer); bare meldinger fra WonderWall til applets
+      (veggen sender, applets lytter, ingen applet sender).
 - [ ] Scheduling av celler?
 
 # Gjenstår
