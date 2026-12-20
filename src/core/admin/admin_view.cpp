@@ -519,24 +519,38 @@ bool AdminView::hitDivider(int x, int y, Drag *drag) const
 {
     if (!contains(preview_, x, y))
         return false;
+    // The cell at a row and column of the grid. By the grid, not by pixels:
+    // with borders, the pixels at a line are the gap between the cells.
+    const auto cellIn = [&](int row, int column) -> const LayoutCell * {
+        for (const LayoutCell &c : working_.layout.cells())
+            if (row >= c.row && row < c.row + c.rowSpan && column >= c.column && column < c.column + c.columnSpan)
+                return &c;
+        return nullptr;
+    };
+    // The track (row or column) a coordinate is in: the last edge at or before it.
+    const auto trackAt = [](const std::vector<int> &edges, int v) {
+        int track = 0;
+        for (std::size_t k = 1; k + 1 < edges.size(); ++k)
+            if (v >= edges[k])
+                track = static_cast<int>(k);
+        return track;
+    };
     const auto xs = working_.layout.columnEdges(preview_);
+    const auto ys = working_.layout.rowEdges(preview_);
     for (std::size_t i = 1; i + 1 < xs.size(); ++i) {
         if (std::abs(x - xs[i]) > kDividerTolerance)
             continue;
         // Only where the line is visible: the cell left of it must end there.
-        const int left = cellAt(xs[i] - 1, y);
-        const LayoutCell *cell = working_.layout.findCell(left);
+        const LayoutCell *cell = cellIn(trackAt(ys, y), static_cast<int>(i) - 1);
         if (cell && cell->column + cell->columnSpan == static_cast<int>(i)) {
             *drag = {true, true, static_cast<int>(i), -1, {}};
             return true;
         }
     }
-    const auto ys = working_.layout.rowEdges(preview_);
     for (std::size_t i = 1; i + 1 < ys.size(); ++i) {
         if (std::abs(y - ys[i]) > kDividerTolerance)
             continue;
-        const int above = cellAt(x, ys[i] - 1);
-        const LayoutCell *cell = working_.layout.findCell(above);
+        const LayoutCell *cell = cellIn(static_cast<int>(i) - 1, trackAt(xs, x));
         if (cell && cell->row + cell->rowSpan == static_cast<int>(i)) {
             *drag = {true, false, static_cast<int>(i), -1, {}};
             return true;

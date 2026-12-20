@@ -1816,6 +1816,25 @@ void testFitting()
     require(std::abs(drag.profile().layout.columnEdges(p)[1] - video) <= 1 &&
                 drag.message().find("16:9") != std::string::npos,
             "admin: a grid line snaps to where the cell beside it is 16:9");
+
+    // With borders, the pixels at a line are the gap between the cells:
+    // the line can still be taken, both ways.
+    Profile bordered = profile;
+    bordered.layout.setBorders(true);
+    AdminView framed(bordered, settings, screen);
+    const auto fx = framed.profile().layout.columnEdges(p);
+    framed.handle({ui::InputEvent::Kind::MouseDown, fx[1], y});
+    framed.handle({ui::InputEvent::Kind::MouseUp, fx[1] + 40, y});
+    require(std::abs(framed.profile().layout.columnEdges(p)[1] - fx[1]) > 20,
+            "admin: with borders a column line can be dragged");
+    const auto fy = framed.profile().layout.rowEdges(p);
+    if (fy.size() > 2) {
+        const int lineX = framed.previewCellRect(left).x + 10;
+        framed.handle({ui::InputEvent::Kind::MouseDown, lineX, fy[1]});
+        framed.handle({ui::InputEvent::Kind::MouseUp, lineX, fy[1] + 40});
+        require(std::abs(framed.profile().layout.rowEdges(p)[1] - fy[1]) > 20,
+                "admin: with borders a row line can be dragged");
+    }
 }
 
 void testConfigCli()
@@ -2543,6 +2562,28 @@ void testClock()
     DisplayList tiny;
     renderClock(&tiny, Rect{0, 0, 10, 10}, ClockTime{}, ClockTime{}, 0);
     require(!tiny.commands().empty(), "clock: a tiny cell still gets its background, without crashing");
+
+    // As the cell narrows the labels step down (no offset, then smaller text)
+    // before they go: never straight from the full labels to none.
+    const FontMeasure measure = [](int size) { return FontMetrics{std::max(1, size * 6 / 10), size * 5 / 4}; };
+    setWallTypography(typographyFor(24, 1080), measure);
+    std::string seen; // F full, S short, N none, one letter each time it changes
+    bool smaller = false;
+    for (int w = 900; w >= 60; w -= 10) {
+        DisplayList narrow;
+        renderClock(&narrow, Rect{0, 0, w, 260}, ClockTime{2026, 12, 16, 10, 24, 5}, z, 60);
+        char now = 'N';
+        for (const auto &c : narrow.commands())
+            if (c.kind == DrawCommand::Kind::Text) {
+                now = c.text == "LOCAL" ? 'S' : c.text.rfind("LOCAL  ", 0) == 0 ? 'F' : now;
+                smaller = smaller || (c.text == "LOCAL" && c.size < 17);
+            }
+        if (seen.empty() || seen.back() != now)
+            seen += now;
+    }
+    clearWallTypography();
+    require(seen.rfind("FS", 0) == 0 && seen.find("FN") == std::string::npos && smaller,
+            (std::string("clock: labels lose the offset, then shrink, before they go: ") + seen).c_str());
 }
 
 ww::ui::FontMetrics testMeasure(int size)

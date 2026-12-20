@@ -215,16 +215,31 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
     // local time and Zulu time side by side, each under a quiet label. The
     // date is as wide as one time (so it comes out a little smaller), centred
     // over both. Only white and grey; plenty of margin.
-    const std::string localLabel = "LOCAL  " + offsetLabel(offsetMinutes);
-    const std::string zuluLabel = "ZULU  UTC";
     // The labels are text: the wall's small text when it has a typography.
-    // The digits are graphics and keep their own size.
+    // The digits are graphics and keep their own size. When the labels do not
+    // fit, they step down before they go: first without the offset, then in
+    // smaller text, down to six tenths of the small text.
+    struct Labels { std::string local, zulu; int size; };
+    std::vector<Labels> steps;
     const Typography *type = wallTypography();
-    const int labelSize = type ? type->small : 0;
-    const FontMetrics m = type ? wallMeasure()(labelSize) : metrics;
+    const std::string fullLocal = "LOCAL  " + offsetLabel(offsetMinutes), fullZulu = "ZULU  UTC";
+    if (type) {
+        const int smallest = std::max(kMinTextSize, type->small * 6 / 10);
+        for (int s = type->small;; s = std::max(smallest, s * 85 / 100)) {
+            steps.push_back({fullLocal, fullZulu, s});
+            steps.push_back({"LOCAL", "ZULU", s});
+            if (s <= smallest)
+                break;
+        }
+    } else {
+        steps.push_back({fullLocal, fullZulu, 0});
+        steps.push_back({"LOCAL", "ZULU", 0});
+    }
+    std::string localLabel, zuluLabel;
+    int labelSize = 0;
+    FontMetrics m = metrics;
+    int labelH = 0, labelGap = 0;
     const int margin = std::max(6, std::min(area.width, area.height) * 12 / 100);
-    const int labelH = m.lineHeight;
-    const int labelGap = std::max(2, labelH / 2);
     const int availW = area.width - 2 * margin, availH = area.height - 2 * margin;
     if (availW < 20 || availH < 12)
         return; // the cell is too small for a clock
@@ -251,13 +266,25 @@ void renderClock(DisplayList *out, const Rect &area, const ClockTime &local, con
         }
         return lo;
     };
-    bool labels = true;
-    int width = widest(true);
-    // Labels must fit over each time; if the cell is too small, leave them out.
-    if (width < availW / 3 || layout(width, true).timeW < m.charWidth * static_cast<int>(localLabel.size())) {
-        labels = false;
-        width = widest(false);
+    bool labels = false;
+    int width = 0;
+    for (const Labels &step : steps) {
+        localLabel = step.local;
+        zuluLabel = step.zulu;
+        labelSize = step.size;
+        m = type ? wallMeasure()(labelSize) : metrics;
+        labelH = m.lineHeight;
+        labelGap = std::max(2, labelH / 2);
+        width = widest(true);
+        const int longest = static_cast<int>(std::max(localLabel.size(), zuluLabel.size()));
+        // Labels must fit over each time and not squeeze the clock too much.
+        if (width >= availW / 3 && layout(width, true).timeW >= m.charWidth * longest) {
+            labels = true;
+            break;
+        }
     }
+    if (!labels)
+        width = widest(false);
     const Layout l = layout(width, labels);
     if (l.dateH < 6)
         return;
