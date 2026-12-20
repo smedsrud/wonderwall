@@ -191,12 +191,15 @@ WonderWall reads the applet's folder once, checks its hash, and writes a
 copy next to the cell's browser profile (`…-applet-ID-cellN/WonderWall-applet/
 HASH-tSIZE/`) with `wall.css` in `__wonderwall__/` and linked in
 `index.html`. The copy is what runs, so nothing can be swapped in after the
-check. The command: the browser and flags of the catalog's first web page
+check (and it lies in the user's own folder when the catalog uses `{data}`
+for browser profiles, as the delivered catalogs do). The command: the browser and flags of the catalog's first web page
 (so there must be one), `--app=file:///…/index.html?…`, its own
 `--user-data-dir` for the cell
 (`…-applet-ID-cellN`), `--block-new-web-contents`, and without network
 `--proxy-server=127.0.0.1:9 --proxy-bypass-list=<-loopback>
---host-resolver-rules="MAP * ~NOTFOUND"`. It is supervised, placed and
+--host-resolver-rules="MAP * ~NOTFOUND"
+--force-webrtc-ip-handling-policy=disable_non_proxied_udp` (WebRTC may not
+send UDP past the proxy). It is supervised, placed and
 restarted like any other app.
 
 On macOS the page runs in WonderWall's own web view instead; without

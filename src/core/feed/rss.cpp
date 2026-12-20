@@ -283,4 +283,104 @@ std::string filePathOf(const std::string &url)
     return path;
 }
 
+namespace {
+std::string schemeOf(const std::string &url)
+{
+    const std::size_t end = url.find("://");
+    if (end == std::string::npos || end == 0)
+        return {};
+    std::string scheme = url.substr(0, end);
+    for (char &ch : scheme)
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    return scheme;
+}
+
+// "www.nrk.no" from "https://user@WWW.nrk.no:443/x"; empty if there is none.
+std::string hostOf(const std::string &url)
+{
+    const std::size_t start = url.find("://");
+    if (start == std::string::npos)
+        return {};
+    std::string authority = url.substr(start + 3, url.find_first_of("/?#\\", start + 3) - (start + 3));
+    if (const std::size_t at = authority.rfind('@'); at != std::string::npos)
+        authority = authority.substr(at + 1);
+    if (!authority.empty() && authority.front() == '[') // IPv6 literal: kept whole
+        return authority.substr(0, authority.find(']') + 1);
+    authority = authority.substr(0, authority.find(':'));
+    while (!authority.empty() && authority.back() == '.')
+        authority.pop_back();
+    for (char &ch : authority)
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    return authority;
+}
+
+bool isIpLiteral(const std::string &host)
+{
+    return !host.empty() && (host.front() == '[' || host.find_first_not_of("0123456789.") == std::string::npos);
+}
+
+// The domain a site belongs to: "nrk.no" for "www.nrk.no", "bbc.co.uk" for
+// "feeds.bbc.co.uk" (co, com, org, ... under a country code are taken as
+// part of the suffix). An IP address is its own domain.
+std::string domainOf(const std::string &host)
+{
+    if (isIpLiteral(host))
+        return host;
+    std::vector<std::string> labels;
+    std::size_t start = 0;
+    while (start <= host.size()) {
+        const std::size_t dot = host.find('.', start);
+        labels.push_back(host.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos)
+            break;
+        start = dot + 1;
+    }
+    std::size_t keep = 2;
+    if (labels.size() >= 3 && labels.back().size() == 2) {
+        const std::string &second = labels[labels.size() - 2];
+        for (const char *suffix : {"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "mil", "gob", "nic"})
+            if (second == suffix)
+                keep = 3;
+    }
+    if (labels.size() <= keep)
+        return host;
+    std::string domain;
+    for (std::size_t i = labels.size() - keep; i < labels.size(); ++i)
+        domain += (domain.empty() ? "" : ".") + labels[i];
+    return domain;
+}
+} // namespace
+
+bool logoAllowed(const std::string &feedUrl, const std::string &logo)
+{
+    if (logo.empty() || logo.size() > 2048)
+        return false;
+    for (const char ch : logo)
+        if (static_cast<unsigned char>(ch) <= 0x20 || ch == 0x7f)
+            return false;
+    const std::string feedScheme = schemeOf(feedUrl);
+    const std::string logoScheme = schemeOf(logo);
+    if (feedScheme == "file") // a local feed, chosen by the administrator
+        return logoScheme == "file" || logoScheme == "https";
+    if (logoScheme != "https" && !(logoScheme == "http" && feedScheme == "http"))
+        return false;
+    if (feedScheme != "https" && feedScheme != "http")
+        return false;
+    const std::string feedHost = hostOf(feedUrl);
+    const std::string logoHost = hostOf(logo);
+    if (feedHost.empty() || logoHost.empty())
+        return false;
+    if (logoHost == feedHost)
+        return true;
+    if (isIpLiteral(feedHost) || isIpLiteral(logoHost))
+        return false;
+    const std::string domain = domainOf(feedHost);
+    return logoHost == domain ||
+           (logoHost.size() > domain.size() &&
+            logoHost.compare(logoHost.size() - domain.size(), domain.size(), domain) == 0 &&
+            logoHost[logoHost.size() - domain.size() - 1] == '.');
+}
+
 } // namespace ww::feed

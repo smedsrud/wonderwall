@@ -44,4 +44,13 @@ bool parse(std::string_view xml, Feed *feed, std::string *error = nullptr, std::
 // "C:/x.xml"); empty for every other address. Lets a kiosk show a local feed.
 std::string filePathOf(const std::string &url);
 
+// May the wall fetch `logo`, an address that the feed at `feedUrl` named?
+// The address comes from whoever serves the feed, so it may only point where
+// the feed itself could: never a local file (unless the feed is a local file
+// the administrator chose), never down from https to http, and only the
+// feed's own site or one under the same domain (static.nrk.no for
+// www.nrk.no). A feed cannot make the wall read its files or ask other
+// machines on its network.
+bool logoAllowed(const std::string &feedUrl, const std::string &logo);
+
 } // namespace ww::feed

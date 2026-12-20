@@ -53,6 +53,24 @@ jobs:
           cp package/common/logo.png "$RUNNER_TEMP/ww/"   # empty cells show it
           # macOS has no GNU timeout; perl alarm gives the same 60 s limit.
           WW_SELFTEST_PNG="$RUNNER_TEMP/ww/admin.png" perl -e 'alarm shift; exec @ARGV' 60 ./build/wonderwall --profile "$RUNNER_TEMP/ww/profile.json" --self-test
+      # The macOS delivery folder (Apple silicon), as a tar so the program stays
+      # executable. Not signed yet: after download, remove the quarantine
+      # (xattr -dr com.apple.quarantine WonderWall). Saved only when the
+      # tests and the self-test above passed.
+      - name: Make the delivery folder (macOS arm64)
+        if: runner.os == 'macOS'
+        run: |
+          cmake --install build --config Release --prefix dist/WonderWall --strip
+          test -x dist/WonderWall/wonderwall
+          tar -C dist -czf WonderWall-macos-arm64.tar.gz WonderWall
+      - name: Keep the macOS build (arm64)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-macos-arm64
+          path: WonderWall-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   core-sanitizers:
     runs-on: ubuntu-24.04
@@ -75,7 +93,7 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
           cmake --build build
           ctest --test-dir build --output-on-failure
-      - name: Fuzz the profile parser and Admin View
+      - name: Fuzz the parsers (profile, Admin View, fonts, news feeds, pictures)
         run: |
           CXX=clang++-18 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DWONDERWALL_FUZZ=ON -DBUILD_TESTING=OFF
@@ -85,6 +103,10 @@ jobs:
           ./build-fuzz/fuzz_admin -max_total_time=60 -max_len=2048
           mkdir -p font-corpus && cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf font-corpus/ 2>/dev/null || true
           ./build-fuzz/fuzz_truetype font-corpus -max_total_time=60 -max_len=400000 -rss_limit_mb=4096
+          # News feeds come from the network; pictures can be put next to the profile.
+          mkdir -p rss-corpus png-corpus && cp package/common/*.png png-corpus/ 2>/dev/null || true
+          ./build-fuzz/fuzz_rss rss-corpus -max_total_time=60 -max_len=16384
+          ./build-fuzz/fuzz_png png-corpus -max_total_time=60 -max_len=65536 -rss_limit_mb=2048
 
   # Optional Qt development shell, built so it does not rot.
   qt-shell:

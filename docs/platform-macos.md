@@ -77,6 +77,19 @@ mkdir -p ~/wonderwall-test && cp package/macos/* package/common/* ~/wonderwall-t
 `profile.json` and `settings.json` are copied out of the repository, because
 Admin View saves over the profile.
 
+### A CI build
+
+Every build on GitHub Actions keeps `wonderwall-macos-arm64` (Apple silicon):
+`WonderWall-macos-arm64.tar.gz` with the program, profile, catalog and
+pictures. It is not signed yet, so macOS stops it after download until the
+quarantine is removed:
+
+```sh
+tar -xzf WonderWall-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine WonderWall
+./WonderWall/wonderwall --profile ./WonderWall/profile.json
+```
+
 ## Using Admin View
 
 | Action | How |
@@ -124,7 +137,7 @@ the first Chrome (Admin View refuses to save that):
 
 ```json
 {"id": "chrome-1", "name": "Browser 1",
- "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-chrome-1",
+ "command": ["/Applications/Google Chrome.app", "--user-data-dir={data}/chrome-1",
              "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
 ```
 

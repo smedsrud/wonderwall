@@ -12,7 +12,7 @@ What the user sees and can do is in the delivered [README.txt](package/common/RE
 
 ## Product goals
 
-- Native desktop application; no browser-based UI, iframe, or embedded web engine.
+- Native desktop application; no browser-based UI or iframe. Web content runs in real browsers in the cells (on the Mac in WonderWall's own WebKit view).
 - One shared C++ codebase for Windows and Ubuntu Linux. macOS is used for development and feasibility testing, not as a production target.
 - Configurable grid layouts with adjustable rows and columns, merged cells, and draggable dividers that snap to even parts of the screen and to 16:9 cells; one button makes a cell 16:9.
 - Per-cell application selection, launch, and a dedicated stop action.
@@ -83,7 +83,9 @@ Built-in apps are drawn by WonderWall itself, with no process to start:
 - `["wonderwall:globe", OPTION, ...]`: the Earth seen from space, drawn as lines (coastlines, dimmer land borders, a faint grid), with the pins of `pins.json`. Options, all optional: `rotate=6` (degrees a second it turns; `0` stands still), `focus=LAT,LON` (the place it faces, e.g. `focus=59.91,10.75`; default `20,10`), `zoom=1` (0.5 to 8; above 1 it fills the cell and more), `pins=FILE` (default `pins.json` next to the profile). In Admin View the options are the source's address. `pins.json` is `{"pins": [{"name": "Oslo", "lat": 59.91, "lon": 10.75, "color": "red", "status": "alert"}]}`: `name`, `color` (red, orange, yellow, green, cyan, blue, purple, pink, white, gray or `#rrggbb`) and `status` (`ok`, `warn`, `alert`: a color when none is given, and an alert pulses harder) may be left out. A changed file is shown within a second or two; a broken one is logged and the pins already shown stay. The map is Natural Earth 1:110m (public domain), built into the program (`tools/globe-data.sh`), so it works offline.
 - `["wonderwall:rss", URL, ...]`: news from one or more RSS or Atom feeds (`https://...` or `file://...`). In a low or narrow cell it is a ticker scrolling the headlines; in a bigger cell it is a carousel showing one story at a time (headline, summary, time) and sliding on every 9 seconds. Feeds refresh every 10 minutes; when a fetch fails the stories already shown stay up. Ubuntu fetches with `curl`, Windows with WinHTTP, macOS with NSURLSession.
 
-Two cells with the same browser need separate profile directories (`--user-data-dir=` for Chrome/Edge, `--profile` for Firefox); WonderWall logs a warning otherwise.
+Two cells with the same browser need separate profile directories (`--user-data-dir=` for Chrome/Edge, `--profile` for Firefox); WonderWall logs a warning otherwise. Put them under `{data}` (`"--user-data-dir={data}/web-1"`): WonderWall replaces it with the user's own folder (`~/.local/state/wonderwall` on Ubuntu, `~/Library/Application Support/WonderWall` on the Mac, `%LOCALAPPDATA%\WonderWall` on Windows). Not `/tmp` or `C:\ProgramData`: another user on the machine can create a profile folder there first and read or change what the browser keeps (cookies, sign-ins, extensions).
+
+A feed's own logo is fetched only from the feed's site or domain, over https when the feed is https, and never from a `file://` address (unless the feed itself is a local file): the address comes from whoever serves the feed.
 
 **TV and sound (macOS for now).** On the Mac a browser `--app=URL` cell is shown by WonderWall itself (WebKit). There:
 
@@ -121,7 +123,8 @@ End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](
 
 - [Applets: web pages as tools in the cells](docs/applets.md)
 - [Remote administration over SSH (`wonderwall config`)](docs/remote-administration.md)
-- [Architecture and implementation plan](docs/architecture.md)
+- [Security design: trust, inputs, controls, deployment, limits](docs/security.md)
+- [Architecture](docs/architecture.md)
 - [Requirements and platform constraints](docs/requirements-and-platform-constraints.md)
 
 ## Current milestone

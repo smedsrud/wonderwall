@@ -56,6 +56,10 @@ bool NativeFileSystem::read(const std::string &path, std::string *content, std::
     if (file == INVALID_HANDLE_VALUE)
         return fail(error, GetLastError() == ERROR_FILE_NOT_FOUND ? "file not found"
                                                                   : lastError("open"));
+    if (GetFileType(file) != FILE_TYPE_DISK) { // a pipe or a device could block or never end
+        CloseHandle(file);
+        return fail(error, "not an ordinary file");
+    }
     std::string data;
     char buffer[65536];
     DWORD n = 0;
@@ -105,9 +109,16 @@ bool NativeFileSystem::writeAtomic(const std::string &path, const std::string &c
 
 bool NativeFileSystem::read(const std::string &path, std::string *content, std::string *error)
 {
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    // O_NONBLOCK: opening a FIFO must not wait for a writer. Only ordinary
+    // files are read: a FIFO or a device could block the wall or never end.
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
         return fail(error, errno == ENOENT ? "file not found" : std::strerror(errno));
+    struct stat info{};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(fd);
+        return fail(error, "not an ordinary file");
+    }
     std::string data;
     char buffer[65536];
     ssize_t n;
@@ -130,7 +141,9 @@ bool NativeFileSystem::writeAtomic(const std::string &path, const std::string &c
                                    std::string *error)
 {
     const std::string tmp = path + ".tmp" + std::to_string(getpid());
-    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    // A new file of our own: never through a link someone left at that name.
+    unlink(tmp.c_str());
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0)
         return fail(error, std::string("create temporary file: ") + std::strerror(errno));
     std::size_t done = 0;
@@ -165,6 +178,59 @@ bool NativeFileSystem::writeAtomic(const std::string &path, const std::string &c
         close(dirFd);
     }
     return true;
+}
+
+FILE *openPrivateFile(const std::string &path, bool append)
+{
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+    if (append) {
+        flags |= O_APPEND;
+    } else {
+        unlink(path.c_str()); // then a new file, never one someone else left there
+        flags |= O_EXCL;
+    }
+    const int fd = open(path.c_str(), flags, 0600);
+    if (fd < 0)
+        return nullptr;
+    struct stat info{};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
+        close(fd);
+        errno = EPERM;
+        return nullptr;
+    }
+    FILE *file = fdopen(fd, append ? "a" : "w");
+    if (!file)
+        close(fd);
+    return file;
+}
+
+bool readOwnFile(const std::string &path, std::string *content, std::string *error)
+{
+    struct stat info{};
+    if (lstat(path.c_str(), &info) != 0)
+        return fail(error, std::strerror(errno));
+    if (!S_ISREG(info.st_mode))
+        return fail(error, "not an ordinary file (a link is not followed)");
+    if (info.st_uid != geteuid())
+        return fail(error, "not owned by the user WonderWall runs as");
+    if (info.st_mode & S_IWOTH)
+        return fail(error, "writable by every user");
+    NativeFileSystem fs;
+    return fs.read(path, content, error);
+}
+
+int openLockFile(const std::string &path)
+{
+    const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -1;
+    struct stat info{};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
+        close(fd); // someone else's file at our name: not ours to lock
+        errno = EPERM;
+        return -1;
+    }
+    return fd;
 }
 
 #endif

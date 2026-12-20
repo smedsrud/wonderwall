@@ -360,7 +360,9 @@ void TickerSource::deliver(const std::string &url, bool ok, const std::string &b
         if (ok && feed::parse(body, &parsed, &why)) {
             if (!logos_.count(url)) { // fetched by the next due()
                 Logo &logo = logos_[url];
-                if (!parsed.logo.empty() && parsed.logo != url)
+                // The feed names its logo: an address from the network, so
+                // only one the feed's own site could serve (feed::logoAllowed).
+                if (!parsed.logo.empty() && parsed.logo != url && feed::logoAllowed(url, parsed.logo))
                     logo.candidates.push_back(parsed.logo);
                 if (const std::string site = siteOf(url); !site.empty())
                     for (const char *icon : {"/apple-touch-icon.png", "/favicon.ico"})

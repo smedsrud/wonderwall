@@ -39,6 +39,7 @@
 
 #include <filesystem>
 #include <cerrno>
+#include <climits>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -1143,7 +1144,8 @@ void fetchFeeds()
                 continue;
             }
             NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
-            if (!address || !address.scheme) {
+            NSString *scheme = address.scheme.lowercaseString;
+            if (!address || !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
                 cell.ticker->deliver(url, false, "", "not a web address", now);
                 continue;
             }
@@ -1154,9 +1156,13 @@ void fetchFeeds()
             NSURLSessionDataTask *task = [[NSURLSession sharedSession]
                 dataTaskWithRequest:request
                   completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
-                      std::string body = data ? std::string(static_cast<const char *>(data.bytes), data.length)
-                                              : std::string();
-                      std::string why = failure ? std::string(failure.localizedDescription.UTF8String) : std::string();
+                      const bool tooLarge = data && data.length > (8u << 20); // as curl's --max-filesize
+                      std::string body = data && !tooLarge
+                                             ? std::string(static_cast<const char *>(data.bytes), data.length)
+                                             : std::string();
+                      std::string why = failure ? std::string(failure.localizedDescription.UTF8String)
+                                        : tooLarge ? std::string("the answer is too large")
+                                                   : std::string();
                       if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
                           const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
                           if (status >= 400)
@@ -2800,9 +2806,13 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     // written meanwhile goes to a new file and is never lost.
     const std::string inbox = profilePath + ".commands", taken = inbox + ".taken";
     if (std::rename(inbox.c_str(), taken.c_str()) == 0) {
-        ww::NativeFileSystem fs;
         std::string text, error;
-        fs.read(taken, &text, &error);
+        // Only a file of this user's own: whoever else could leave lines here
+        // could turn scramble off or stop the wall.
+        if (!ww::readOwnFile(taken, &text, &error)) {
+            log("control: ignored %s: %s", inbox.c_str(), error.c_str());
+            text.clear();
+        }
         std::remove(taken.c_str());
         controlBuffer += text;
         if (!text.empty() && text.back() != '\n')
@@ -2846,7 +2856,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         return;
     const std::string path = controlPath + ".status";
     const std::string tmp = path + ".tmp";
-    FILE *file = std::fopen(tmp.c_str(), "w");
+    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
     if (!file)
         return;
     const std::string problem = quoteFree(profileProblem);
@@ -3465,7 +3475,7 @@ int main(int argc, char **argv)
             return 2;
         }
         const std::string inbox = profilePath + ".commands";
-        FILE *file = std::fopen(inbox.c_str(), "a");
+        FILE *file = ww::openPrivateFile(inbox, true); // this user's own, through no link
         if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
             std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
             return 1;
@@ -3477,8 +3487,15 @@ int main(int argc, char **argv)
     // One WonderWall per user: a second start would fight the first over the
     // same windows. The lock goes with the process, also after a crash.
     {
-        const std::string lockPath = "/tmp/wonderwall-" + std::to_string(getuid()) + ".lock";
-        const int lockFd = open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        // The user's own temporary folder (the one $TMPDIR names in a login,
+        // also from an SSH session); /tmp is shared with every user.
+        char userTemp[PATH_MAX] = {};
+        const size_t got = confstr(_CS_DARWIN_USER_TEMP_DIR, userTemp, sizeof userTemp);
+        std::string lockDir = got > 0 && got <= sizeof userTemp ? std::string(userTemp) : std::string("/tmp");
+        while (lockDir.size() > 1 && lockDir.back() == '/')
+            lockDir.pop_back();
+        const std::string lockPath = lockDir + "/wonderwall-" + std::to_string(getuid()) + ".lock";
+        const int lockFd = ww::openLockFile(lockPath); // ours, not a link or another user's file
         if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
             std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
                                  "--send and config control it\n");
@@ -3495,7 +3512,7 @@ int main(int argc, char **argv)
     if (!controlPath.empty()) {
         unlink(controlPath.c_str());
         if (mkfifo(controlPath.c_str(), 0600) == 0)
-            controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         else
             log("cannot create control FIFO %s: %s", controlPath.c_str(), std::strerror(errno));
     }

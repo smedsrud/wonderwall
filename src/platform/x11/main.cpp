@@ -1011,8 +1011,12 @@ void startFetches()
                 sigset_t none;
                 sigemptyset(&none);
                 sigprocmask(SIG_SETMASK, &none, nullptr);
-                execlp("curl", "curl", "-fsSL", "--max-time", "20", "--max-filesize", "8388608", "--", url.c_str(),
-                       static_cast<char *>(nullptr));
+                // Only http(s), also after a redirect, and never from https
+                // down to http; curl reads no ~/.curlrc (-q, first).
+                const bool secure = url.rfind("https://", 0) == 0;
+                execlp("curl", "curl", "-q", "-fsSL", "--proto", "=http,https", "--proto-redir",
+                       secure ? "=https" : "=http,https", "--max-redirs", "5", "--max-time", "20",
+                       "--max-filesize", "8388608", "--", url.c_str(), static_cast<char *>(nullptr));
                 _exit(127);
             }
             close(out[1]);
@@ -1119,9 +1123,13 @@ void readInbox()
     const std::string inbox = profilePathForSave + ".commands", taken = inbox + ".taken";
     if (std::rename(inbox.c_str(), taken.c_str()) != 0)
         return; // nothing queued
-    ww::NativeFileSystem fs;
     std::string text, error;
-    fs.read(taken, &text, &error);
+    // Only a file of this user's own: whoever else could leave lines here
+    // could turn scramble off or stop the wall.
+    if (!ww::readOwnFile(taken, &text, &error)) {
+        log("control: ignored %s: %s", inbox.c_str(), error.c_str());
+        text.clear();
+    }
     std::remove(taken.c_str());
     std::istringstream lines(text);
     std::string line;
@@ -1230,7 +1238,7 @@ void writeStatus()
         return;
     const std::string path = controlPath + ".status";
     const std::string tmp = path + ".tmp";
-    FILE *file = std::fopen(tmp.c_str(), "w");
+    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
     if (!file)
         return;
     const std::string problem = quoteFree(profileProblem);
@@ -3064,7 +3072,7 @@ int main(int argc, char **argv)
             return 2;
         }
         const std::string inbox = profilePath + ".commands";
-        FILE *file = std::fopen(inbox.c_str(), "a");
+        FILE *file = ww::openPrivateFile(inbox, true); // this user's own, through no link
         if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
             std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
             return 1;
@@ -3105,7 +3113,7 @@ int main(int argc, char **argv)
         const char *runtime = std::getenv("XDG_RUNTIME_DIR");
         const std::string lockPath = (runtime && *runtime ? std::string(runtime) : std::string("/tmp")) +
                                      "/wonderwall-" + std::to_string(getuid()) + display + ".lock";
-        const int lockFd = open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        const int lockFd = ww::openLockFile(lockPath); // ours, not a link or another user's file
         if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
             std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
                                  "--send and config control it\n");
@@ -3215,7 +3223,7 @@ int main(int argc, char **argv)
             return 1;
         }
         // O_RDWR keeps a writer open so the FIFO never reports EOF.
-        controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        controlFd = open(controlPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     }
 
     for (const auto &layoutCell : profile.layout.cells()) {

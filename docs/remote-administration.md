@@ -36,6 +36,8 @@ wonderwall --profile $P config add-column 2             # new empty cells right 
 wonderwall --profile $P config delete 3                 # delete cell 3 and its app; a neighbour takes its place
 wonderwall --profile $P config sizes columns 2,1        # relative sizes of all columns (or rows)
 wonderwall --profile $P config borders on               # lines between the cells (off to remove)
+wonderwall --profile $P config wall adaptive            # the wall's level: brick, adaptive (default) or shapeshifter
+wonderwall --profile $P config text-size 28             # the wall's body text in pixels (auto: from the screen's height)
 wonderwall --profile $P config scramble 2 v4            # cover cell 2, always: static, v1, v2, v3 or v4 (off to show it)
 wonderwall --profile $P config check                    # is the profile valid, as Save would see it?
 wonderwall --profile $P config logo /path/to/our-logo.png  # the picture in empty cells (logo none: no picture)
@@ -74,5 +76,10 @@ Rules are the same as in Admin View:
 |---|---|
 | Ubuntu and macOS | `wonderwall --profile P --send "stop 2"` works from any terminal, also over SSH: the line is left in `P.commands` and WonderWall runs it within a second. Tests also use `echo "stop 2" > /tmp/ww` (the `--control` FIFO). Status: `cat /tmp/ww.status` |
 | Windows | `wonderwall --profile P --send "stop 2"`. In an SSH session the wall's desktop cannot be reached directly, so the command is left in `P.commands` and WonderWall runs it within a second. Status: the `--status` file |
+
+WonderWall takes `P.commands` only when it is an ordinary file (not a link),
+owned by the user the wall runs as and not writable by every user; otherwise
+it is ignored and the log says why. Run `--send` as that user (not with
+`sudo`). The status file is written as a new file readable only by that user.
 
 Commands: `start N`, `stop N`, `restart N`, `scramble on|off|toggle [static|v1 .. v4]` (the whole screen, as F9; the look: TV static, your own pictures `scramble-v1.png` .. `scramble-v3.png` next to the profile, or v4: the text crawl of `scramble-v4.txt`; the last one chosen stays until WonderWall restarts; single cells are scrambled in the profile with `config scramble CELL LOOK`; `stoy` is an old name), `status` (writes the status file now), `quit`. Start and stop act on what runs now and are not saved: the next start of WonderWall, or Save, starts every cell again.

@@ -111,6 +111,15 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
 // An applet gets the wall's text sizes (the profile's textSize, or one made
 // from `screenHeight`), and its app's aspectMin/aspectMax/minLines/textLevel
 // are set from its app.json "size".
+// "{data}" in a catalog command is the user's own folder for WonderWall's
+// browser profiles: ~/.local/state/wonderwall (Linux, or $XDG_STATE_HOME),
+// ~/Library/Application Support/WonderWall (macOS), %LOCALAPPDATA%\WonderWall
+// (Windows). Unlike /tmp or C:\ProgramData, no other user can create or read
+// a profile there. Empty if the platform does not say where home is.
+std::string userDataFolder();
+// `command` with every "{data}" replaced by `folder`.
+std::vector<std::string> expandDataFolder(std::vector<std::string> command, const std::string &folder);
+
 class FileSystem;
 void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs = nullptr,
                  const std::string &appsFolder = {}, int screenHeight = 1080);

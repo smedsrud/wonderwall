@@ -387,6 +387,14 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
     std::vector<std::string> command;
     if (!browserCommand(settings, "applet-" + entry.id + "-cell" + std::to_string(cell), "about:blank", &command, error))
         return fail(error, "applet '" + entry.id + "': " + (error ? *error : std::string()));
+    for (const auto &arg : command)
+        if (arg.find("{data}") != std::string::npos) {
+            const std::string data = userDataFolder();
+            if (data.empty())
+                return fail(error, "applet '" + entry.id + "': the catalog uses {data}, but this computer does not say where the user's home is");
+            command = expandDataFolder(command, data);
+            break;
+        }
     std::string profileDir;
     for (const auto &arg : command)
         if (arg.rfind("--user-data-dir=", 0) == 0)
@@ -431,6 +439,8 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
         command.push_back("--proxy-server=127.0.0.1:9");
         command.push_back("--proxy-bypass-list=<-loopback>");
         command.push_back("--host-resolver-rules=MAP * ~NOTFOUND");
+        // WebRTC can send UDP past the proxy, straight to an IP address.
+        command.push_back("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     command.push_back("--block-new-web-contents"); // no pop-up windows over the wall
     *out = std::move(command);
