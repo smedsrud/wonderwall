@@ -387,6 +387,14 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
     std::vector<std::string> command;
     if (!browserCommand(settings, "applet-" + entry.id + "-cell" + std::to_string(cell), "about:blank", &command, error))
         return fail(error, "applet '" + entry.id + "': " + (error ? *error : std::string()));
+    for (const auto &arg : command)
+        if (arg.find("{data}") != std::string::npos) {
+            const std::string data = userDataFolder();
+            if (data.empty())
+                return fail(error, "applet '" + entry.id + "': the catalog uses {data}, but this computer does not say where the user's home is");
+            command = expandDataFolder(command, data);
+            break;
+        }
     std::string profileDir;
     for (const auto &arg : command)
         if (arg.rfind("--user-data-dir=", 0) == 0)

@@ -124,7 +124,7 @@ the first Chrome (Admin View refuses to save that):
 
 ```json
 {"id": "chrome-1", "name": "Browser 1",
- "command": ["/Applications/Google Chrome.app", "--user-data-dir=/tmp/wonderwall-chrome-1",
+ "command": ["/Applications/Google Chrome.app", "--user-data-dir={data}/chrome-1",
              "--no-first-run", "--no-default-browser-check", "--app=https://www.nrk.no"]}
 ```
 

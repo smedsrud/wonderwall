@@ -8,7 +8,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-nrk1",
+        "--user-data-dir={data}/nrk1",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://tv.nrk.no/direkte/nrk1",
@@ -21,7 +21,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-nrk2",
+        "--user-data-dir={data}/nrk2",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://tv.nrk.no/direkte/nrk2",
@@ -34,7 +34,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-aljazeera",
+        "--user-data-dir={data}/aljazeera",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.aljazeera.com/live",
@@ -47,7 +47,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-skynews",
+        "--user-data-dir={data}/skynews",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://news.sky.com/watch-live",
@@ -60,7 +60,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-dwnews",
+        "--user-data-dir={data}/dwnews",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.dw.com/en/live-tv/channel-english",
@@ -73,7 +73,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-euronews",
+        "--user-data-dir={data}/euronews",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.euronews.com/live",
@@ -86,7 +86,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-bloomberg",
+        "--user-data-dir={data}/bloomberg",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.bloomberg.com/live",
@@ -99,7 +99,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-cgtn",
+        "--user-data-dir={data}/cgtn",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.cgtn.com/tv",
@@ -112,7 +112,7 @@
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-nhkworld",
+        "--user-data-dir={data}/nhkworld",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www3.nhk.or.jp/nhkworld/en/live/",
@@ -125,7 +125,7 @@
       "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-chrome-1",
+        "--user-data-dir={data}/chrome-1",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.vg.no"
@@ -137,7 +137,7 @@
       "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-chrome-2",
+        "--user-data-dir={data}/chrome-2",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.nrk.no"
@@ -149,7 +149,7 @@
       "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-chrome-4",
+        "--user-data-dir={data}/chrome-4",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://e24.no"
@@ -161,7 +161,7 @@
       "group": "Nett",
       "command": [
         "/Applications/Google Chrome.app",
-        "--user-data-dir=/tmp/wonderwall-youtube",
+        "--user-data-dir={data}/youtube",
         "--no-first-run",
         "--no-default-browser-check",
         "--app=https://www.youtube.com/watch?v=yv83M2iquto"

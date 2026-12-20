@@ -75,7 +75,7 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
           cmake --build build
           ctest --test-dir build --output-on-failure
-      - name: Fuzz the profile parser and Admin View
+      - name: Fuzz the parsers (profile, Admin View, fonts, news feeds, pictures)
         run: |
           CXX=clang++-18 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DWONDERWALL_FUZZ=ON -DBUILD_TESTING=OFF
@@ -85,6 +85,10 @@ jobs:
           ./build-fuzz/fuzz_admin -max_total_time=60 -max_len=2048
           mkdir -p font-corpus && cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf font-corpus/ 2>/dev/null || true
           ./build-fuzz/fuzz_truetype font-corpus -max_total_time=60 -max_len=400000 -rss_limit_mb=4096
+          # News feeds come from the network; pictures can be put next to the profile.
+          mkdir -p rss-corpus png-corpus && cp package/common/*.png png-corpus/ 2>/dev/null || true
+          ./build-fuzz/fuzz_rss rss-corpus -max_total_time=60 -max_len=16384
+          ./build-fuzz/fuzz_png png-corpus -max_total_time=60 -max_len=65536 -rss_limit_mb=2048
 
   # Optional Qt development shell, built so it does not rot.
   qt-shell:

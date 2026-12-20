@@ -894,6 +894,15 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
     std::string error;
     HINTERNET session = WinHttpOpen(L"WonderWall", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP) {
+        if (session)
+            WinHttpCloseHandle(session);
+        return "not a web address";
+    }
+    if (session) { // never from https down to http after a redirect (also WinHTTP's default)
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
+    }
     HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
     const std::wstring object = std::wstring(path) + extra;
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr,
@@ -919,8 +928,12 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
         char chunk[65536];
         DWORD got = 0;
         while (WinHttpReadData(request, chunk, static_cast<DWORD>(sizeof chunk), &got) && got > 0) {
-            if (body->size() < kMaxFeedBytes)
-                body->append(chunk, got);
+            if (body->size() + got > kMaxFeedBytes) { // stop: a server must not keep the fetch going
+                error = "the answer is too large";
+                body->clear();
+                break;
+            }
+            body->append(chunk, got);
         }
     }
     if (request)

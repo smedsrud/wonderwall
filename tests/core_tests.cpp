@@ -1439,6 +1439,42 @@ void testFeedBranding()
                 std::find(later.begin(), later.end(), "https://a/l.gif") != later.end(),
             "with none a PNG the name stands alone, and they are tried again later");
 #ifdef WW_SOURCE_DIR
+    // The logo address comes from the feed's server: it may not point at the
+    // wall's own files or at other machines.
+    require(feed::logoAllowed("https://www.nrk.no/toppsaker.rss", "https://gfx.nrk.no/x.png") &&
+                feed::logoAllowed("https://www.nrk.no/rss", "https://nrk.no/l.png") &&
+                feed::logoAllowed("https://feeds.bbc.co.uk/news/rss.xml", "https://news.bbc.co.uk/l.png") &&
+                feed::logoAllowed("http://a.example/rss", "http://a.example/l.png") &&
+                feed::logoAllowed("file:///srv/feed.xml", "file:///srv/logo.png"),
+            "a logo from the feed's own site or domain is fetched");
+    require(!feed::logoAllowed("https://www.nrk.no/rss", "file:///etc/passwd") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "file:///tmp/ww") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "http://gfx.nrk.no/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://192.168.1.1/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://intranet/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://evilnrk.no/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://nrk.no.evil.example/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://evil.example@nrk.no.evil.example/") &&
+                !feed::logoAllowed("https://feeds.bbc.co.uk/rss", "https://evil.co.uk/x.png") &&
+                !feed::logoAllowed("https://10.0.0.5/rss", "https://10.0.0.6/x.png") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "https://gfx.nrk.no/a b") &&
+                !feed::logoAllowed("https://www.nrk.no/rss", "ftp://gfx.nrk.no/x.png"),
+            "a feed cannot make the wall read its own files, go down to http or ask other machines");
+    {
+        TickerSource local({"https://evil.example/rss"});
+        local.due(0);
+        local.deliver("https://evil.example/rss", true,
+                      R"(<rss><channel><title>E</title><image><url>file:///dev/zero</url></image><item><title>t</title></item></channel></rss>)",
+                      "", 1);
+        require(local.due(2) == std::vector<std::string>{"https://evil.example/apple-touch-icon.png"},
+                "a feed's file:// logo is never asked for");
+    }
+    {
+        const auto expanded = expandDataFolder({"chromium", "--user-data-dir={data}/web-1", "--app=x"}, "/home/u/.local/state/wonderwall");
+        require(expanded[1] == "--user-data-dir=/home/u/.local/state/wonderwall/web-1" && expanded[2] == "--app=x",
+                "{data} becomes the user's own folder");
+    }
+
     // NRK: the feed's own logo is a JPEG; the site's icon is a PNG.
     TickerSource nrk({"https://www.nrk.no/toppsaker.rss"});
     nrk.due(0);

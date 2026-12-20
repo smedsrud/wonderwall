@@ -7,8 +7,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <set>
+
+#ifdef _WIN32
+#include <cwchar>
+#endif
 
 namespace ww {
 
@@ -508,10 +514,71 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
     return fail(error, "Unknown kind of source.");
 }
 
+namespace {
+constexpr const char *kDataToken = "{data}";
+
+#ifdef _WIN32
+std::string utf8FromWide(const wchar_t *wide)
+{
+    std::string out; // UTF-16 to UTF-8 by hand: the core has no Win32 headers
+    for (const wchar_t *p = wide; *p; ++p) {
+        std::uint32_t c = static_cast<std::uint16_t>(*p);
+        if (c >= 0xD800 && c <= 0xDBFF && p[1] >= 0xDC00 && p[1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (static_cast<std::uint16_t>(p[1]) - 0xDC00);
+            ++p;
+        }
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+#endif
+} // namespace
+
+std::string userDataFolder()
+{
+#ifdef _WIN32
+    const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
+    return local && *local ? utf8FromWide(local) + "\\WonderWall" : std::string();
+#else
+    const char *home = std::getenv("HOME");
+#ifdef __APPLE__
+    return home && *home == '/' ? std::string(home) + "/Library/Application Support/WonderWall" : std::string();
+#else
+    if (const char *state = std::getenv("XDG_STATE_HOME"); state && *state == '/')
+        return std::string(state) + "/wonderwall";
+    return home && *home == '/' ? std::string(home) + "/.local/state/wonderwall" : std::string();
+#endif
+#endif
+}
+
+std::vector<std::string> expandDataFolder(std::vector<std::string> command, const std::string &folder)
+{
+    const std::string token = kDataToken;
+    for (auto &arg : command)
+        for (std::size_t at = arg.find(token); at != std::string::npos; at = arg.find(token, at + folder.size()))
+            arg.replace(at, token.size(), folder);
+    return command;
+}
+
 void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, const std::string &appsFolder,
                  int screenHeight)
 {
     const ui::Typography typography = ui::typographyFor(profile->textSize, screenHeight);
+    const std::string dataFolder = userDataFolder();
     for (auto &app : profile->apps) {
         if (!app.appId.empty()) {
             const CatalogApp *entry = settings.find(app.appId);
@@ -523,6 +590,21 @@ void resolveApps(Profile *profile, const Settings &settings, FileSystem *fs, con
             app.command = entry->command;
             if (app.name.empty())
                 app.name = entry->name;
+            bool usesData = false;
+            for (const auto &arg : entry->command)
+                usesData = usesData || arg.find(kDataToken) != std::string::npos;
+            if (usesData) {
+                if (dataFolder.empty()) {
+                    app.command.clear();
+                    app.problem = "the catalog uses {data}, but this computer does not say where the user's home is";
+                    continue;
+                }
+                if (fs) {
+                    std::string why;
+                    fs->makeFolders(dataFolder, &why);
+                }
+                app.command = expandDataFolder(app.command, dataFolder);
+            }
             std::string why;
             AppletInfo applet;
             if (fs && sourceKind(entry->command) == SourceKind::Applet) {

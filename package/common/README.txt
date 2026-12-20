@@ -148,7 +148,9 @@ Built-in apps
                             one story at a time in a bigger one
 
 Two cells with the same browser need separate profile folders
-(--user-data-dir= for Chrome and Edge); settings.json already has them.
+(--user-data-dir= for Chrome and Edge); settings.json already has them,
+under {data}: the user's own folder, which WonderWall fills in. Do not use
+/tmp or C:\ProgramData for them: other users can get at those.
 
 
 TV and sound (Mac)
