@@ -283,6 +283,19 @@ bool tickerAnimating(const Rect &area, std::size_t items, double seconds)
     return items > 1 && phase > kCarouselSeconds - kCarouselSlide - 0.1;
 }
 
+namespace {
+// "https://www.nrk.no" from "https://www.nrk.no/toppsaker.rss"; empty for
+// what is not a web address (a file:// feed has no site to ask).
+std::string siteOf(const std::string &url)
+{
+    const std::size_t scheme = url.find("://");
+    if (scheme == std::string::npos || (url.compare(0, scheme, "https") != 0 && url.compare(0, scheme, "http") != 0))
+        return {};
+    const std::size_t end = url.find_first_of("/?#", scheme + 3);
+    return end == std::string::npos ? url : url.substr(0, end);
+}
+} // namespace
+
 TickerSource::TickerSource(std::vector<std::string> urls)
 {
     for (auto &url : urls) {
@@ -301,10 +314,10 @@ std::vector<std::string> TickerSource::due(double now)
             urls.push_back(source.url);
         }
     }
-    for (auto &[url, logo] : logos_) // a logo once; again a while after a failed fetch
-        if (!logo.pending && !logo.picture && now >= logo.next) {
+    for (auto &[feedUrl, logo] : logos_) // a logo once; again a while after none of them worked
+        if (!logo.pending && !logo.picture && now >= logo.next && logo.tried < logo.candidates.size()) {
             logo.pending = true;
-            urls.push_back(url);
+            urls.push_back(logo.candidates[logo.tried]);
         }
     return urls;
 }
@@ -314,7 +327,7 @@ void TickerSource::gather()
     items_.clear();
     for (const auto &source : sources_)
         for (feed::Item item : source.items) {
-            if (const auto it = logos_.find(item.logo); it != logos_.end())
+            if (const auto it = logos_.find(source.url); it != logos_.end())
                 item.logoPicture = it->second.picture;
             items_.push_back(std::move(item));
         }
@@ -323,13 +336,17 @@ void TickerSource::gather()
 void TickerSource::deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
                            double now)
 {
-    if (const auto logo = logos_.find(url); logo != logos_.end() && logo->second.pending) {
-        logo->second.pending = false;
+    for (auto &[feedUrl, logo] : logos_) {
+        if (!logo.pending || logo.candidates[logo.tried] != url)
+            continue;
+        logo.pending = false;
         auto picture = std::make_shared<image::Rgba>();
-        if (ok && image::decodePng(body, picture.get(), nullptr, 1024) && picture->width > 0)
-            logo->second.picture = std::move(picture);
-        else
-            logo->second.next = now + kRefreshSeconds; // not a PNG, or no answer: the name alone for now
+        if (ok && image::decodePng(body, picture.get(), nullptr, 1024) && picture->width > 0) {
+            logo.picture = std::move(picture);
+        } else if (++logo.tried >= logo.candidates.size()) {
+            logo.tried = 0; // none was a PNG, or none answered: the name alone for now
+            logo.next = now + kRefreshSeconds;
+        }
         gather();
         return;
     }
@@ -341,8 +358,15 @@ void TickerSource::deliver(const std::string &url, bool ok, const std::string &b
         feed::Feed parsed;
         std::string why = error;
         if (ok && feed::parse(body, &parsed, &why)) {
-            if (!parsed.logo.empty() && parsed.logo != url)
-                logos_.try_emplace(parsed.logo); // fetched by the next due()
+            if (!logos_.count(url)) { // fetched by the next due()
+                Logo &logo = logos_[url];
+                if (!parsed.logo.empty() && parsed.logo != url)
+                    logo.candidates.push_back(parsed.logo);
+                if (const std::string site = siteOf(url); !site.empty())
+                    for (const char *icon : {"/apple-touch-icon.png", "/favicon.ico"})
+                        if (site + icon != parsed.logo)
+                            logo.candidates.push_back(site + icon);
+            }
             source.items = std::move(parsed.items);
             source.error.clear();
             source.next = now + kRefreshSeconds;

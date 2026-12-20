@@ -1429,10 +1429,28 @@ void testFeedBranding()
     other.deliver("https://a/rss", true, R"(<rss><channel><title>A</title><image><url>https://a/l.gif</url></image><item><title>t</title></item></channel></rss>)", "", 1);
     other.due(2);
     other.deliver("https://a/l.gif", true, "GIF89a...", "", 3);
+    require(other.due(4) == std::vector<std::string>{"https://a/apple-touch-icon.png"},
+            "a logo that is not a PNG: the site's apple-touch-icon next");
+    other.deliver("https://a/apple-touch-icon.png", false, "", "404", 5);
+    require(other.due(6) == std::vector<std::string>{"https://a/favicon.ico"}, "then its favicon");
+    other.deliver("https://a/favicon.ico", true, "\0\0\1\0", "", 7);
     const auto later = other.due(1000);
-    require(other.items().front().logoPicture == nullptr && other.due(4).empty() &&
+    require(other.items().front().logoPicture == nullptr && other.due(8).empty() &&
                 std::find(later.begin(), later.end(), "https://a/l.gif") != later.end(),
-            "a logo that is not a PNG is left out, and tried again later");
+            "with none a PNG the name stands alone, and they are tried again later");
+#ifdef WW_SOURCE_DIR
+    // NRK: the feed's own logo is a JPEG; the site's icon is a PNG.
+    TickerSource nrk({"https://www.nrk.no/toppsaker.rss"});
+    nrk.due(0);
+    nrk.deliver("https://www.nrk.no/toppsaker.rss", true,
+                R"(<rss><channel><title>NRK</title><image><url>https://gfx.nrk.no/x</url></image><item><title>t</title></item></channel></rss>)",
+                "", 1);
+    nrk.due(2);
+    nrk.deliver("https://gfx.nrk.no/x", true, "\xFF\xD8\xFF\xE0 JFIF", "", 3);
+    require(nrk.due(4) == std::vector<std::string>{"https://www.nrk.no/apple-touch-icon.png"}, "the site's icon");
+    nrk.deliver("https://www.nrk.no/apple-touch-icon.png", true, png, "", 5);
+    require(nrk.items().front().logoPicture && nrk.due(6).empty(), "a JPEG logo gives way to the site's PNG icon");
+#endif
 }
 
 void testAppletFit()
@@ -3019,6 +3037,7 @@ void testTicker()
     source.deliver("https://a", true, "<rss><channel><title>A</title><item><title>a1</title></item></channel></rss>", "", 2);
     source.deliver("https://b", false, "", "timed out", 2);
     require(source.items().size() == 1 && source.items()[0].source == "A", "source: stories from the feeds that answered");
+    require(source.due(2) == std::vector<std::string>{"https://a/apple-touch-icon.png"}, "source: A has no logo: its site's icon");
     require(source.due(2 + TickerSource::kRetrySeconds - 1).empty() &&
                 source.due(2 + TickerSource::kRetrySeconds) == std::vector<std::string>{"https://b"},
             "source: a failed feed is tried again after a minute");

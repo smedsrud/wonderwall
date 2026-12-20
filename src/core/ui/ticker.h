@@ -6,8 +6,9 @@
 //  - a bigger cell: a carousel, one story at a time (source, time, headline,
 //    summary), sliding on to the next every few seconds, with dots that show
 //    where in the feed it is. The source is the feed's own name and logo
-//    (RSS <image>, Atom <logo>; a PNG), in the wall's small text, so a story
-//    is known by where it comes from while every feed looks the same.
+//    (RSS <image>, Atom <logo>, else the site's icon; a PNG), in the
+//    wall's small text, so a story is known by where it comes from while
+//    every feed looks the same.
 // With the wall's typography (ui::setWallTypography) its text has the
 // wall's sizes: headline display (or body when it does not fit), summary
 // body (or small), source and time small.
@@ -73,13 +74,18 @@ private:
         bool pending = false;
         bool answered = false;
     };
+    // A feed's logo: the first of its candidates that is a PNG. The feed's
+    // own (RSS <image>, Atom <logo>), then its site's apple-touch-icon.png
+    // and favicon.ico (often a PNG): nobody has to say where a logo is.
     struct Logo {
+        std::vector<std::string> candidates;
+        std::size_t tried = 0; // the candidate fetched now, or next
         bool pending = false;
         double next = 0;
         std::shared_ptr<const image::Rgba> picture;
     };
     std::vector<Source> sources_;
-    std::map<std::string, Logo> logos_; // by address
+    std::map<std::string, Logo> logos_; // by the feed's address
     std::vector<feed::Item> items_;
     void gather(); // items_ from the sources, with their logos
 };
