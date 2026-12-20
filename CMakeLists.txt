@@ -24,7 +24,6 @@ set(WONDERWALL_PLATFORM ${_ww_default_platform} CACHE STRING "Platform shell: x1
 set_property(CACHE WONDERWALL_PLATFORM PROPERTY STRINGS x11 win32 macos none)
 option(WONDERWALL_E2E "Register end-to-end tests (x11: needs Xvfb, xterm, xdotool)" OFF)
 option(WONDERWALL_FUZZ "Build the profile fuzzer (requires Clang)" OFF)
-option(WONDERWALL_QT_SHELL "Build the old Qt 6 development shell" OFF)
 option(WONDERWALL_LITE "TV static as the only scramble: no scramble pictures or crawl text, in the program or the package" OFF)
 
 if(MSVC)
@@ -151,18 +150,6 @@ if(TARGET wonderwall)
         install(DIRECTORY package/common/ DESTINATION .)
     endif()
     install(DIRECTORY package/${_package_dir}/ DESTINATION . USE_SOURCE_PERMISSIONS)
-endif()
-
-if(WONDERWALL_QT_SHELL)
-    set(CMAKE_AUTOMOC ON)
-    find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
-    add_executable(wonderwall-qt-shell src/main.cpp src/main_window.cpp src/main_window.h)
-    target_link_libraries(wonderwall-qt-shell PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets wonderwall_core)
-    if(MSVC)
-        target_compile_options(wonderwall-qt-shell PRIVATE /W4 /permissive-)
-    else()
-        target_compile_options(wonderwall-qt-shell PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
 endif()
 
 if(BUILD_TESTING AND WONDERWALL_LITE) # the full build's looks are not there: only what lite changes

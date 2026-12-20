@@ -5,7 +5,7 @@
 - Product name: WonderWall.
 - Native desktop application; no browser UI or iframe. Changed since: web content is shown by real browsers in the cells, and on the Mac (development platform) by WonderWall's own WebKit view; applets are web pages in such browsers (see applets.md).
 - Shared C++ codebase for Windows and Ubuntu Linux. macOS is a development/feasibility platform.
-- Changed since: no Qt. The product uses only the C++ standard library and the OS (Win32, libX11, AppKit); the old Qt shell is an optional development POC.
+- Changed since: no Qt. The product uses only the C++ standard library and the OS (Win32, libX11, AppKit). The first Qt prototype has been removed.
 - C++20, CMake, and Ninja.
 - JSON profiles/settings; no SQL or database.
 - Configurable rows and columns, merged cells, and direct divider dragging.

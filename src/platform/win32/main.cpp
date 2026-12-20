@@ -1,7 +1,7 @@
 // WonderWall for Windows: WonderWall is the shell.
 //
 // It places real, interactive application windows in grid cells and starts,
-// stops and restarts those applications, using only Win32 (no Qt, no extra
+// stops and restarts those applications, using only Win32 (no extra
 // libraries).
 //
 // Approach: no cross-process SetParent. Each application stays a top-level
