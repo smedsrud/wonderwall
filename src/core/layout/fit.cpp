@@ -268,9 +268,8 @@ bool solve(LayoutModel *layout, const Rect &area, const std::map<int, double> &s
     return true;
 }
 
-} // namespace
-
-bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack)
+// One round of fitAll.
+bool fitOnce(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack)
 {
     // Rows only, columns only, or both: the simplest that is as good as the
     // best (a cell beside a fitted one in its row keeps its shape when only
@@ -308,6 +307,32 @@ bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &
             (!pick || o.axes < pick->axes || (o.axes == pick->axes && o.moved < pick->moved)))
             pick = &o;
     *layout = pick->layout;
+    return true;
+}
+
+} // namespace
+
+bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &shapes, int minTrack)
+{
+    // A round holds the lines back (they move no more than they must), so
+    // when a new wish pushes cells that fitted, one round can leave them
+    // off. More rounds, while they get closer, settle every cell at once:
+    // not the newest wish first and the others never.
+    LayoutModel trial = *layout;
+    if (!fitOnce(&trial, area, shapes, minTrack))
+        return false;
+    double worst = worstMismatch(trial, area, shapes);
+    for (int round = 1; round < 4 && worst >= VideoFit::kTolerance; ++round) {
+        LayoutModel next = trial;
+        if (!fitOnce(&next, area, shapes, minTrack))
+            break;
+        const double now = worstMismatch(next, area, shapes);
+        if (now > worst - 0.005)
+            break; // no closer: as good as the grid allows
+        trial = std::move(next);
+        worst = now;
+    }
+    *layout = std::move(trial);
     return true;
 }
 

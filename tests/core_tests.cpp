@@ -1466,6 +1466,22 @@ void testAppletFit()
     if (both.videoShown(now, area, 3, 16.0 / 9, &c2))
         require(std::abs(fitting::mismatch(c2.layout.cellRect(2, area), 1.0)) < 0.5,
                 "a video fitted later keeps the applet's wish in the count");
+    // A wish that comes later (Admin: one cell's applet changed, Save) must
+    // not leave the cells that fitted off: all of them settle in one change.
+    LayoutModel grid;
+    grid.setDimensions(3, 3);
+    VideoFit first;
+    VideoFit::Change saved;
+    first.appletWants(grid, area, 1, 1.0, 1.0, &saved);
+    require(first.appletWants(grid, area, 5, 2.39, 2.39, &saved), "two wishes on a 3 x 3 wall");
+    VideoFit again; // as after Save: the wall starts over from the saved layout
+    VideoFit::Change change3;
+    for (const auto &[id, shape] : std::map<int, double>{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}})
+        again.appletWants(saved.layout, area, id, shape, shape, &change3);
+    bool allFit = true;
+    for (const auto &[id, shape] : std::map<int, double>{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}})
+        allFit = allFit && std::abs(fitting::mismatch(change3.layout.cellRect(id, area), shape)) < VideoFit::kTolerance;
+    require(allFit, "a third wish and the two that fitted all fit after one change");
     require(fitting::linesThatFit(250, 20) == 10 && fitting::linesThatFit(100, 0) == 0, "lines that fit a cell");
 }
 
