@@ -164,6 +164,25 @@ void AdminView::offerLayout(const LayoutModel &layout, std::string why)
     message_ = std::move(why);
 }
 
+std::optional<AdminView::Wish> AdminView::wishFor(int cellId) const
+{
+    Wish wish;
+    if (const auto video = videoShapes_.find(cellId); video != videoShapes_.end()) {
+        wish.aspectMin = wish.aspectMax = video->second;
+    } else if (const AppSpec *app = working_.appForCell(cellId); app && app->aspectMax > 0 && app->problem.empty()) {
+        wish.aspectMin = app->aspectMin;
+        wish.aspectMax = app->aspectMax;
+    } else {
+        return std::nullopt;
+    }
+    // The preview is small: a pixel there is more than the wall's 3 %.
+    const Rect r = previewCellRect(cellId);
+    const double tolerance = fitting::VideoFit::kTolerance + 0.02;
+    wish.met = r.height > 0 && fitting::mismatch(r, wish.aspectMin) > -tolerance &&
+               fitting::mismatch(r, wish.aspectMax) < tolerance;
+    return wish;
+}
+
 bool AdminView::sourceDirty() const
 {
     if (!src_.open || !src_.chosen)
@@ -1313,10 +1332,20 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         if (state == "empty")
             state.clear(); // "(no app)" already says it
         out->fill(r, app ? c::cell : c::cellEmpty);
-        const ui::Color edge = state == "running" ? c::running
-                               : (state == "failed" || state == "waiting") ? c::problem
-                                                                            : c::divider;
-        out->frame(r, edge, 1);
+        // Red for a problem first; then blue for a cell the wall sizes to a
+        // wish (with the shape, when the grid has no room for it).
+        const auto wish = wishFor(cell.id);
+        const bool problem = state == "failed" || state == "waiting";
+        const ui::Color edge = problem              ? c::problem
+                               : wish               ? c::fitted
+                               : state == "running" ? c::running
+                                                    : c::divider;
+        out->frame(r, edge, wish && !problem ? 2 : 1);
+        if (wish && !wish->met && !problem) {
+            state = "wants " + fitting::aspectName(wish->aspectMin) +
+                    (wish->aspectMax > wish->aspectMin ? " to " + fitting::aspectName(wish->aspectMax) : std::string()) +
+                    ": no room";
+        }
         const int tx = r.x + kGap, tw = r.width - 2 * kGap;
         int ty = r.y + kGap;
         if (r.height >= m.lineHeight + kGap) {

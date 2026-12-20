@@ -33,6 +33,8 @@
 #include "core/ui/display_list.h"
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,6 +91,14 @@ public:
     // keeps them and Discard goes back. Ignored unless the cells are the
     // same as in the saved layout.
     void offerLayout(const LayoutModel &layout, std::string why);
+    // The cells whose video the wall fitted them to (cell -> shape), for the
+    // blue frame; applets' wishes Admin View knows from the profile.
+    void setVideoShapes(std::map<int, double> shapes) { videoShapes_ = std::move(shapes); }
+    // A cell with a wish for its shape (an applet's size.aspect, a video):
+    // the shape, and whether the cell has it now (in the preview). nullopt:
+    // no wish. Such cells get a blue frame, with the shape when it is not met.
+    struct Wish { double aspectMin = 0, aspectMax = 0; bool met = false; };
+    std::optional<Wish> wishFor(int cellId) const;
 
     const Profile &profile() const noexcept { return working_; }
     const Settings &settings() const noexcept { return settings_; }
@@ -196,6 +206,7 @@ private:
     std::string message_;
     SourceEditor src_;
     std::vector<AppletInfo> applets_;
+    std::map<int, double> videoShapes_; // cell -> the shape of the video the wall fitted it to
     const AppletInfo *foundApplet(const std::string &address) const; // by the address's first word
     Rect editor_;
     bool restartPending_ = false; // saved sources change what running cells run: Save restarts them

@@ -1492,14 +1492,79 @@ void testAppletFit()
     VideoFit::Change saved;
     first.appletWants(grid, area, 1, 1.0, 1.0, &saved);
     require(first.appletWants(grid, area, 5, 2.39, 2.39, &saved), "two wishes on a 3 x 3 wall");
+    const std::map<int, double> three{{1, 1.0}, {5, 2.39}, {9, 4.0 / 3}};
     VideoFit again; // as after Save: the wall starts over from the saved layout
     VideoFit::Change change3;
-    for (const auto &[id, shape] : std::map<int, double>{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}})
+    for (const auto &[id, shape] : three)
         again.appletWants(saved.layout, area, id, shape, shape, &change3);
     bool allFit = true;
-    for (const auto &[id, shape] : std::map<int, double>{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}})
+    for (const auto &[id, shape] : three)
         allFit = allFit && std::abs(fitting::mismatch(change3.layout.cellRect(id, area), shape)) < VideoFit::kTolerance;
-    require(allFit, "a third wish and the two that fitted all fit after one change");
+    require(allFit && change3.unmet.empty(), "a third wish and the two that fitted all fit after one change");
+    // Without the floors this needs more than one round of fitAll.
+    LayoutModel rounds = saved.layout;
+    const std::map<int, double> far{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}};
+    require(fitting::fitAll(&rounds, area, far), "fitAll: three wishes");
+    bool settled = true;
+    for (const auto &[id, shape] : far)
+        settled = settled && std::abs(fitting::mismatch(rounds.cellRect(id, area), shape)) < VideoFit::kTolerance;
+    require(settled, "fitAll: rounds until the cells that fitted fit again");
+
+    // Wishes that cannot all fit do not take what the other cells need: a
+    // cell without a wish keeps half its saved width and height, and the
+    // wishes left without room are said.
+    const std::map<int, double> crowded{{1, 1.0}, {5, 2.39}, {9, 9.0 / 16}};
+    VideoFit tight;
+    VideoFit::Change change4;
+    for (const auto &[id, shape] : crowded)
+        tight.appletWants(saved.layout, area, id, shape, shape, &change4);
+    bool kept = true;
+    for (const LayoutCell &cell : grid.cells()) {
+        if (crowded.count(cell.id))
+            continue;
+        const Rect was = saved.layout.cellRect(cell.id, area), now = change4.layout.cellRect(cell.id, area);
+        kept = kept && now.width >= was.width * 0.45 && now.height >= was.height * 0.45;
+    }
+    require(kept, "cells without a wish keep about half their saved size");
+    require(!change4.unmet.empty() && change4.message.find("did not get room") != std::string::npos,
+            "the wishes without room are said");
+
+    // When not both can fit, a video counts more than an applet.
+    LayoutModel pair(1, 2);
+    VideoFit order;
+    VideoFit::Change change5;
+    order.appletWants(pair, area, 2, 1.0, 1.0, &change5);
+    LayoutModel afterApplet = change5.layout;
+    order.videoShown(afterApplet, area, 1, 16.0 / 9, &change5);
+    require(order.videoShown(afterApplet, area, 1, 16.0 / 9, &change5) &&
+                std::abs(fitting::mismatch(change5.layout.cellRect(1, area), 16.0 / 9)) <
+                    std::abs(fitting::mismatch(change5.layout.cellRect(2, area), 1.0)),
+            "a video comes closer to its shape than an applet beside it");
+
+    // Admin View: a cell with a wish has a blue frame, and says the shape
+    // when it does not have it.
+    Profile wishing;
+    wishing.layout = LayoutModel::standardThreeCell();
+    AppSpec square;
+    square.cell = 2;
+    square.name = "square";
+    square.command = {"wonderwall:applet", "kvadrat"};
+    square.aspectMin = square.aspectMax = 1.0;
+    wishing.apps.push_back(square);
+    AdminView admin(wishing, Settings{}, area);
+    const auto wish2 = admin.wishFor(2);
+    require(wish2 && !wish2->met && !admin.wishFor(3), "admin: the applet's wish, not met in a 16:9 cell");
+    admin.setVideoShapes({{3, 16.0 / 9}});
+    require(admin.wishFor(3) && admin.wishFor(3)->met, "admin: a video the wall fitted is a wish, met");
+    ui::DisplayList shown;
+    admin.render(&shown);
+    bool blue = false, said = false;
+    for (const auto &c : shown.commands()) {
+        blue = blue || (c.kind == ui::DrawCommand::Kind::Frame && c.rect == admin.previewCellRect(2) &&
+                        c.color.r == ui::colors::fitted.r && c.color.b == ui::colors::fitted.b);
+        said = said || (c.kind == ui::DrawCommand::Kind::Text && c.text.find("wants 1:1: no room") != std::string::npos);
+    }
+    require(blue && said, "admin: a blue frame, and the shape that has no room");
     require(fitting::linesThatFit(250, 20) == 10 && fitting::linesThatFit(100, 0) == 0, "lines that fit a cell");
 }
 

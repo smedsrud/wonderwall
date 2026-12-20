@@ -2512,6 +2512,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     if (layoutBeforeFit)
         saved.layout = *layoutBeforeFit; // the wall fitted cells to their video: offered below
     adminView = std::make_unique<ww::AdminView>(saved, loadedSettings, bounds, [self adminMetrics]);
+    adminView->setVideoShapes(videoFit.videos()); // blue frames for the cells fitted to their video
     {
         ww::NativeFileSystem appsFs;
         adminView->setApplets(ww::findApplets(appsFs, appletsFolder()));
@@ -2770,6 +2771,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                               static_cast<int>(self.adminWidget.bounds.size.height)};
         adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        adminView->setVideoShapes(videoFit.videos());
         {
             ww::NativeFileSystem appsFs;
             adminView->setApplets(ww::findApplets(appsFs, appletsFolder()));
