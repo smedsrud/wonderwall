@@ -12,6 +12,17 @@ namespace json { class Value; }
 // Horizontal: side by side (column direction). Vertical: stacked (rows).
 enum class Orientation { Horizontal, Vertical };
 
+// How much the wall changes its own grid to fit what the cells show:
+//  - Brick: not at all; the lines stay where they were put.
+//  - Adaptive (the default): for videos, and for applets that want one
+//    shape (app.json size.aspect, one value); cells without a wish keep
+//    three quarters of their size.
+//  - ShapeShifter: for every wish, ranges too; cells without a wish keep half.
+enum class Adaptation { Brick, Adaptive, ShapeShifter };
+const char *adaptationName(Adaptation a) noexcept;  // "brick", "adaptive", "shapeshifter" (in the profile)
+const char *adaptationLabel(Adaptation a) noexcept; // "Brick Wall", "Adaptive Wall", "Shape Shifter"
+bool parseAdaptation(const std::string &name, Adaptation *out) noexcept;
+
 struct Rect
 {
     int x = 0;
@@ -100,6 +111,8 @@ public:
     // "v4"); "" or "off": not scrambled. The rest of the screen stays visible.
     bool setScramble(int cellId, const std::string &look, std::string *error = nullptr);
     void setBorders(bool on) noexcept { borders_ = on; }
+    Adaptation adaptation() const noexcept { return adaptation_; }
+    void setAdaptation(Adaptation a) noexcept { adaptation_ = a; }
     static constexpr int borderWidth() noexcept { return 4; }
 
     std::string toJson() const;
@@ -120,6 +133,7 @@ private:
     static void setError(std::string *error, const std::string &message);
 
     bool borders_ = false;
+    Adaptation adaptation_ = Adaptation::Adaptive;
     std::vector<double> rowWeights_;
     std::vector<double> columnWeights_;
     std::vector<LayoutCell> cells_;

@@ -2596,7 +2596,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     }
 }
 
-// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Cells scrambled in the profile (Admin View: "Scramble", then
 // Save): each is covered by its own mask with its own look, all the time,
 // above the apps and below Admin View. Made again whenever the profile or the
 // screen changes.

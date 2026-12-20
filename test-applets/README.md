@@ -33,7 +33,7 @@ line endings, which would change it too).
 | `kvadrat` | `size.aspect` 1:1 | The cell glides to a square, with a note at the bottom; the page says "ønsket form" |
 | `vidformat` | `size.aspect` 2.39:1 | A wide, low cell |
 | `hoyformat` | `size.aspect` 9:16 | A portrait cell |
-| `spenn` | `size.aspect` range 4:3 to 16:9 | Nothing moves if the cell is already in the range |
+| `spenn` | `size.aspect` range 4:3 to 16:9 | On an Adaptive Wall (the default) it moves nothing, only a blue frame when the cell is outside the range; as Shape Shifter (`config wall shapeshifter`) the cell glides into the range |
 | `linjer` | `size.minLines` 40, body text | In a small cell the note says how many lines there is room for; the page says the same in its corner |
 | `overskrift` | `size.minLines` 6, display text | As `linjer`, with text twice the size |
 | `typografi` | All of wall.css | Three sizes, two weights, figures, dim, accent and status colors; the CSS variables and `textSize` at the bottom |
@@ -44,6 +44,10 @@ line endings, which would change it too).
 | `feil-storrelse` | Unknown `size` field | Refused in Admin View with a clear problem |
 | `feil-format` | `aspect` 10:1 (outside 0.2 to 5) | Refused |
 | `reservert` | Its own `__wonderwall__` folder | Refused (a red page means its own wall.css got through) |
+
+The wall's level decides how much moves: try the same wall as Brick Wall,
+Adaptive Wall and Shape Shifter (the button beside Borders in Admin View, or
+`config wall brick|adaptive|shapeshifter`).
 
 Ideas for combinations: `kvadrat` and `vidformat` side by side (the wishes
 pull against each other and should share what is off), an applet next to a

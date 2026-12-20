@@ -346,14 +346,12 @@ std::vector<AdminView::Button> AdminView::buttons() const
     pair({"insert-column", "+ Column", {}, have && canGrowColumns},
          {"insert-row", "+ Row", {}, have && canGrowRows});
     const bool borders = working_.layout.borders();
+    const std::string look = have ? sel->scramble : std::string();
     pair({"delete-cell", "Delete cell", {}, have && working_.layout.cells().size() > 1},
-         {"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders});
-    {
-        const std::string look = have ? sel->scramble : std::string();
-        list.push_back({"scramble", "Scramble this cell: " + (look.empty() ? std::string("off") : look), {x, y, fullW, h}, have,
-                        !look.empty()});
-        y += h + kGap;
-    }
+         {"scramble", "Scramble: " + (look.empty() ? std::string("off") : look), {}, have, !look.empty()});
+    // The wall's level: one button, each click the next of the three.
+    pair({"borders", borders ? "[x] Borders" : "[ ] Borders", {}, true, borders},
+         {"wall", adaptationLabel(working_.layout.adaptation()), {}, true, false});
     {
         // The cell gets a video's shape. Lit when it has it already.
         bool fits = false, possible = false;
@@ -755,6 +753,16 @@ AdminView::Action AdminView::press(const Button &button)
         working_.layout.setScramble(sel, looks[next], &error);
         layoutChanged(next == 0 ? "Cell " + std::to_string(sel) + " is not scrambled."
                                 : "Cell " + std::to_string(sel) + " is scrambled with " + looks[next] + " (Save to show it).");
+    } else if (button.id == "wall") {
+        const Adaptation now = working_.layout.adaptation();
+        const Adaptation next = now == Adaptation::Brick      ? Adaptation::Adaptive
+                                : now == Adaptation::Adaptive ? Adaptation::ShapeShifter
+                                                              : Adaptation::Brick;
+        working_.layout.setAdaptation(next);
+        layoutChanged(std::string(adaptationLabel(next)) + ": " +
+                      (next == Adaptation::Brick      ? "the lines stay where you put them."
+                       : next == Adaptation::Adaptive ? "the wall fits videos, and applets that want one shape."
+                                                      : "the wall fits every wish: videos, then applets' shapes, then their ranges."));
     } else if (button.id == "borders") {
         working_.layout.setBorders(!working_.layout.borders());
         layoutChanged(working_.layout.borders() ? "Borders between the cells: on." : "Borders between the cells: off.");

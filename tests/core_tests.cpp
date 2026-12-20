@@ -1458,6 +1458,7 @@ void testAppletFit()
     using fitting::VideoFit;
     const Rect area{0, 0, 1920, 1080};
     LayoutModel layout = LayoutModel::standardThreeCell(); // a big cell 1 and two on the right
+    layout.setAdaptation(Adaptation::ShapeShifter); // every wish counts (the levels are tested below)
     VideoFit fit;
     VideoFit::Change change;
     const double shape1 = static_cast<double>(layout.cellRect(1, area).width) / layout.cellRect(1, area).height;
@@ -1488,6 +1489,7 @@ void testAppletFit()
     // not leave the cells that fitted off: all of them settle in one change.
     LayoutModel grid;
     grid.setDimensions(3, 3);
+    grid.setAdaptation(Adaptation::ShapeShifter);
     VideoFit first;
     VideoFit::Change saved;
     first.appletWants(grid, area, 1, 1.0, 1.0, &saved);
@@ -1531,6 +1533,7 @@ void testAppletFit()
 
     // When not both can fit, a video counts more than an applet.
     LayoutModel pair(1, 2);
+    pair.setAdaptation(Adaptation::ShapeShifter);
     VideoFit order;
     VideoFit::Change change5;
     order.appletWants(pair, area, 2, 1.0, 1.0, &change5);
@@ -1565,6 +1568,41 @@ void testAppletFit()
         said = said || (c.kind == ui::DrawCommand::Kind::Text && c.text.find("wants 1:1: no room") != std::string::npos);
     }
     require(blue && said, "admin: a blue frame, and the shape that has no room");
+
+    // The wall's level: Brick Wall, Adaptive Wall (the default), Shape Shifter.
+    LayoutModel level = LayoutModel::standardThreeCell();
+    require(level.adaptation() == Adaptation::Adaptive && level.toJson().find("\"wall\"") == std::string::npos,
+            "level: Adaptive Wall by default, not written");
+    level.setAdaptation(Adaptation::Brick);
+    LayoutModel back;
+    require(LayoutModel::fromJson(level.toJson(), &back) && back.adaptation() == Adaptation::Brick,
+            "level: written and read back");
+    std::string levelError;
+    std::string badJson = level.toJson();
+    badJson.replace(badJson.find("\"brick\""), 7, "\"wobbly\"");
+    require(!LayoutModel::fromJson(badJson, &back, &levelError) && levelError.find("shapeshifter") != std::string::npos,
+            "level: an unknown one is refused, with the three named");
+    Adaptation parsed{};
+    require(parseAdaptation("shapeshifter", &parsed) && parsed == Adaptation::ShapeShifter &&
+                std::string(adaptationLabel(Adaptation::Brick)) == "Brick Wall",
+            "level: names and labels");
+    VideoFit brick;
+    VideoFit::Change brickChange;
+    require(!brick.appletWants(level, area, 2, 1.6, 1.6, &brickChange) &&
+                (brick.videoShown(level, area, 3, 4.0 / 3, &brickChange), !brick.videoShown(level, area, 3, 4.0 / 3, &brickChange)),
+            "level: a Brick Wall fits nothing");
+    level.setAdaptation(Adaptation::Adaptive);
+    VideoFit adaptive;
+    VideoFit::Change adaptiveChange;
+    require(!adaptive.appletWants(level, area, 2, 1.2, 1.5, &adaptiveChange),
+            "level: an Adaptive Wall leaves an applet with a range of shapes");
+    require(adaptive.appletWants(level, area, 2, 1.6, 1.6, &adaptiveChange) &&
+                std::abs(fitting::mismatch(adaptiveChange.layout.cellRect(2, area), 1.6)) < VideoFit::kTolerance,
+            "level: and fits one that wants one shape");
+    level.setAdaptation(Adaptation::ShapeShifter);
+    VideoFit shifter;
+    VideoFit::Change shifterChange;
+    require(shifter.appletWants(level, area, 2, 1.2, 1.5, &shifterChange), "level: a Shape Shifter fits a range too");
     require(fitting::linesThatFit(250, 20) == 10 && fitting::linesThatFit(100, 0) == 0, "lines that fit a cell");
 }
 
@@ -1841,6 +1879,7 @@ void testFitting()
         // the narrow one is far off 16:9, and fitted with the first all the same.
         const Rect mac{0, 0, 1512, 982};
         LayoutModel row(2, 4);
+        row.setAdaptation(Adaptation::ShapeShifter); // an Adaptive Wall keeps three quarters of the clock
         require(row.setColumnWeights({636, 306, 291, 278}) && row.setRowWeights({1, 1.4}) &&
                     row.mergeCells(row.cells()[1].id, row.cells()[2].id),
                 "fit: the row of three is laid out");
@@ -2031,6 +2070,11 @@ void testConfigCli()
     require(r.exitCode == 0 && saved().layout.borders() && r.out.find("borders on") != std::string::npos,
             "borders on is saved and shown");
     require(run({"borders", "maybe"}).exitCode == 2, "borders takes on or off");
+    r = run({"wall", "brick"});
+    require(r.exitCode == 0 && saved().layout.adaptation() == Adaptation::Brick && r.out.find("Brick Wall") != std::string::npos,
+            "wall brick is saved and shown");
+    require(run({"wall", "smart"}).exitCode == 2, "wall takes brick, adaptive or shapeshifter");
+    run({"wall", "adaptive"});
     r = run({"delete", "3"});
     require(r.exitCode == 0 && saved().layout.cells().size() == 2 && r.out.find("cell 2 took its place") != std::string::npos,
             "delete removes a cell and says who took its place");
@@ -2144,7 +2188,7 @@ void testAdminView()
     action = view.handle({ui::InputEvent::Kind::KeyDown, 0, 0, ui::Key::F10});
     require(action.kind == AdminView::Action::Kind::Close, "F10 closes when everything is saved");
 
-    // "Scramble this cell" goes off -> static -> v1 .. v4 -> off; Save keeps it.
+    // "Scramble" goes off -> static -> v1 .. v4 -> off; Save keeps it.
     clickCell(view, 1);
     {
         std::string seen;
@@ -2153,7 +2197,15 @@ void testAdminView()
             const std::string look = view.profile().layout.findCell(1)->scramble;
             seen += (look.empty() ? "off" : look) + " ";
         }
-        require(seen == "static v1 v2 v3 v4 off ", "admin: Scramble this cell goes through the looks");
+        require(seen == "static v1 v2 v3 v4 off ", "admin: Scramble goes through the looks");
+        // The wall's level: Adaptive -> Shape Shifter -> Brick -> Adaptive.
+        std::string levels;
+        for (int i = 0; i < 3; ++i) {
+            clickButton(view, "wall");
+            levels += std::string(adaptationLabel(view.profile().layout.adaptation())) + ", ";
+        }
+        require(levels == "Shape Shifter, Brick Wall, Adaptive Wall, " && view.message().find("Adaptive Wall:") == 0,
+                "admin: the wall button goes through the three levels and says what each does");
         clickButton(view, "scramble");
         clickButton(view, "scramble");
         action = clickButton(view, "save");

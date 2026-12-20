@@ -548,7 +548,7 @@ void raiseStoy()
 
 void releaseStoyMemory();
 
-// Cells scrambled in the profile (Admin View: "Scramble this cell", then
+// Cells scrambled in the profile (Admin View: "Scramble", then
 // Save; or config scramble CELL LOOK): made at start, and again after Save.
 void updateCellMasks()
 {

@@ -198,7 +198,7 @@ bool solve(LayoutModel *layout, const Rect &area, const std::map<int, double> &s
             const Rect was = rules.saved->cellRect(cell.id, area), now = layout->cellRect(cell.id, area);
             Floor f{static_cast<std::size_t>(cell.column), static_cast<std::size_t>(cell.column + cell.columnSpan),
                     static_cast<std::size_t>(cell.row), static_cast<std::size_t>(cell.row + cell.rowSpan), 0, 0,
-                    std::max(1.0, was.width / 2.0), std::max(1.0, was.height / 2.0)};
+                    std::max(1.0, was.width * rules.keep), std::max(1.0, was.height * rules.keep)};
             f.gapW = (xe[f.c1] - xe[f.c0]) - now.width;
             f.gapH = (ye[f.r1] - ye[f.r0]) - now.height;
             floors.push_back(f);
@@ -372,6 +372,8 @@ bool fitAll(LayoutModel *layout, const Rect &area, const std::map<int, double> &
 
 bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellId, double aspect, Change *change)
 {
+    if (layout.adaptation() == Adaptation::Brick)
+        return false; // the lines stay where they were put
     if (!(aspect > 0.2 && aspect < 5) || !layout.findCell(cellId)) {
         seen_.erase(cellId);
         return false; // no video, or not a shape a video has
@@ -398,6 +400,12 @@ bool VideoFit::videoShown(const LayoutModel &layout, const Rect &area, int cellI
 bool VideoFit::appletWants(const LayoutModel &layout, const Rect &area, int cellId, double aspectMin, double aspectMax,
                            Change *change)
 {
+    // A Brick Wall fits nothing; an Adaptive Wall only an applet that wants
+    // one shape (a range says it can live with more than one).
+    if (layout.adaptation() == Adaptation::Brick || (layout.adaptation() == Adaptation::Adaptive && aspectMin != aspectMax)) {
+        forget(cellId);
+        return false;
+    }
     if (!(aspectMin > 0.2 && aspectMax < 5 && aspectMin <= aspectMax) || !layout.findCell(cellId))
         return false;
     const Rect cell = layout.cellRect(cellId, area);
@@ -419,6 +427,7 @@ bool VideoFit::refit(const LayoutModel &layout, const Rect &area, Change *change
         saved_ = layout; // the first layout since reset(): the one saved
     FitRules rules;
     rules.saved = &*saved_;
+    rules.keep = layout.adaptation() == Adaptation::ShapeShifter ? 0.5 : 0.75;
     for (const auto &[id, shape] : shapes_)
         rules.weights[id] = weights_.count(id) ? weights_.at(id) : 1.0;
     const double before = worstMismatch(layout, area, shapes_);

@@ -72,15 +72,25 @@ the room, so it is the wall's (the profile's text size, below). An applet
 that needs 12 lines of body text needs a bigger cell on a wall that is read
 from far away, without knowing anything about the screen.
 
-The wall treats the wishes the way it treats videos: a moment after the
-cells start, every applet's shape (the one in its range nearest the cell's
-own) is fitted together with every video, as far as the grid allows; the
-cells glide there and a note at the bottom of the wall says what happened
-and that **F10, then Save** keeps it. No wish wins over another, and none
-can make the layout impossible: where they cannot all fit, they share what
-is off. Where a cell has fewer lines than `minLines`, the note says so
-(“Cell 3 has room for 8 lines; 'Globus' would like 12.”); the layout stays
-the operator's.
+How far the wall goes is the wall's level (the layout's `"wall"`; Admin
+View's button beside Borders, or `config wall`):
+
+| Level | What moves the grid lines |
+|---|---|
+| Brick Wall (`brick`) | Nothing: the lines stay where they were put |
+| Adaptive Wall (`adaptive`, the default) | Videos, and applets that want one shape. A range says the applet can live with more than one, so it moves nothing. Cells without a wish keep three quarters of their size |
+| Shape Shifter (`shapeshifter`) | Every wish, ranges too. Cells without a wish keep half their size |
+
+When the wall fits, a moment after the cells start, the wishes are fitted
+together with every video, as far as the grid allows; the cells glide there
+and a note at the bottom of the wall says what happened and that **F10,
+then Save** keeps it. When not all fit, a video counts most, then an applet
+that wants one shape, then one with a range, and the note says which wish
+got no room. Admin View frames every cell with a wish in blue (on every
+level, so a Brick Wall shows what the wall would do) and writes the shape
+when the cell does not have it. Where a cell has fewer lines than
+`minLines`, the note says so (“Cell 3 has room for 8 lines; 'Globus' would
+like 12.”); lines never move for it.
 
 ## What the page gets
 
