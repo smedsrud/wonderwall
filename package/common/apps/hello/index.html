@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Hello applet: the smallest useful WonderWall applet, in three files.
+     index.html  what is on the page
+     style.css   how it looks (after the wall's stylesheet, so it wins)
+     app.js      what it does
+     Copy the folder to apps/<your-name>/, change it, and approve it in Admin
+     View (Edit sources, + New source, Type: Applet). Open index.html in any
+     browser to work on it; add ?cell=1&name=Ada to see what WonderWall passes. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hello applet</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="ww-wall">
+<main>
+  <div class="pulse" aria-hidden="true"></div>
+  <h1 id="greeting" class="ww-display">Hello, world!</h1>
+  <div id="time" class="ww-display ww-figure">--:--:--</div>
+  <div id="cell" class="ww-body"></div>
+  <div id="details" class="ww-small ww-dim"></div>
+  <div id="starts" class="ww-small ww-accent"></div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

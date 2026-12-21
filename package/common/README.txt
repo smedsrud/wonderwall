@@ -27,7 +27,10 @@ Files
   scramble-v4.txt               the text of the scramble crawl
   apps/                         applets: web pages that run in cells once approved
                                 in Admin View (Edit sources, + New source, Type:
-                                Applet). apps/example/ shows what one gets. Read
+                                Applet). apps/hello/ is the smallest one, in three files (HTML,
+                                CSS, JavaScript): copy it to start a new applet.
+                                apps/example/ shows what one gets. Both are in the
+                                catalog, under Applets. Read
                                 next to settings.json (see "Where the files are").
   wonderwall.log                written while it runs: send it along with a problem.
                                 It says which apps started and stopped (and why),
