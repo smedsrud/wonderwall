@@ -186,6 +186,10 @@ jobs:
           test "$(stat -c %U:%a "$RUNNER_TEMP/opt/apps/example")" = root:755
           sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/pkg/install.sh" --remove
           test ! -e "$RUNNER_TEMP/opt" && test ! -e "$RUNNER_TEMP/xsessions/wonderwall.desktop"
+          # uninstall.sh does the same, also run from the installed copy.
+          sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/pkg/install.sh"
+          sudo WW_PREFIX="$RUNNER_TEMP/opt" WW_SESSIONS="$RUNNER_TEMP/xsessions" "$RUNNER_TEMP/opt/uninstall.sh"
+          test ! -e "$RUNNER_TEMP/opt" && test ! -e "$RUNNER_TEMP/xsessions/wonderwall.desktop"
       # The delivery folder (program, profile, catalog, pictures, start.sh), as a
       # tar so the program and start.sh stay executable after download.
       - name: Make the delivery folder (x86_64)

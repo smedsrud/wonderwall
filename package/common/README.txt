@@ -19,7 +19,8 @@ Files
                                 ones that may run
   settings-edge.json            Windows: the same apps in Edge, used by start.cmd when
                                 Chrome is not installed
-  install.sh, session.sh        Ubuntu, optional: see "A screen of its own" below
+  install.sh, session.sh,       Ubuntu, optional: see "A screen of its own" below
+  uninstall.sh
   logo.png                      shown in cells without an app
   scramble-v1.png .. v3.png     scramble pictures (not in the lite build, where TV
                                 static is the only look)
@@ -177,5 +178,5 @@ For a screen that shows only WonderWall: sudo ./install.sh copies this folder
 to /opt/WonderWall (owned by root, so the app catalog and the applets in
 apps/ cannot be changed from the screen) and adds the login session
 "WonderWall" (the cog on the login screen). That session has no desktop behind WonderWall; the layout and the
-log are then in ~/.config/wonderwall. sudo ./install.sh --remove takes both
+log are then in ~/.config/wonderwall. sudo ./uninstall.sh (or sudo ./install.sh --remove) takes both
 away again. Without sudo, use ./start.sh in the desktop.
