@@ -47,24 +47,25 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
       behold scroll, intervall og fast klokkeslett, ingen refresh mens video
       spilles, HTTP-koder (404, 503 ...) synlige i Admin View, et pause-ikon
       på veggen når regelen står på vent.
-- [ ] Meldingsbuss mellom applets (`wall.publish` / `wall.subscribe`, siste
-      melding per emne). **Bygges ikke før det er vist at den ikke gir nye
-      angrepsflater.** Veggen står på skjermer mange ser; blir den hacket, er
-      det flaut og alvorlig. Skissen er en lyttende port på 127.0.0.1 i
-      WonderWall, og det *er* en ny flate. Må gjennomgås før en eneste linje:
-      - Andre prosesser på maskinen kan koble til porten (nøkkel per celle,
-        men en lokal angriper kan lese prosesslister og filer).
-      - En nettside i en annen celle (vg.no) eller i en nettleser på maskinen
-        kan prøve å nå 127.0.0.1 (DNS rebinding, CSRF mot localhost).
-      - En godkjent applet kan sende innhold som andre applets viser: XSS fra
-        celle til celle hvis mottakeren setter HTML.
-      - Et feil i HTTP-tolkningen i WonderWall selv (C++) er en mulig vei inn
-        i prosessen som styrer hele veggen.
-      - Oversvømmelse: mange meldinger, store meldinger, mange tilkoblinger.
-      Alternativer å vurdere: ingen buss i det hele tatt; en buss uten socket
-      (bare der plattformen har en lukket kanal inn i siden, men det er ikke
-      likt på alle plattformer); bare meldinger fra WonderWall til applets
-      (veggen sender, applets lytter, ingen applet sender).
+- [ ] Meldingsbuss mellom applets: **venter på en use case.** Der to applets
+      trenger det samme, er én applet over begge cellene enklere og sikrere.
+      Skissen med en lyttende port på 127.0.0.1 er forkastet (ny angrepsflate:
+      andre prosesser, DNS rebinding/CSRF mot localhost, HTTP-tolkning i C++).
+      Mulige use caser: én handling som påvirker flere celler; bare én kilde med
+      nettverk; jordkloden som følger det nyhetsruten viser. Hvis det kommer:
+      - Først en strøm én vei, fra WonderWall til applets (veggen henter og
+        skriver data, applets bare leser), som RSS i dag.
+      - Trengs applet til applet, uten socket: inn til appleten via en fil i
+        dens egen kopi (`bus.js`, JSON pakket ut med `JSON.parse`, lastet på
+        nytt med `<script>`), ut via vindustittelen (veggen leser bare titler fra
+        applet-celler den selv har startet, kjent på PID). Mac: WebKits lukkede
+        kanal (`WKScriptMessageHandler`).
+      - Emner erklært i `app.json` (en del av den godkjente hashen), grense på
+        størrelse og antall per sekund, siste melding per emne, data og aldri
+        HTML (`textContent`).
+      - Prøves først: at Chromium i app-modus gir sidetittelen uendret som
+        vindustittel (Linux og Windows) og hvor lang den kan være; at `bus.js`
+        ikke hentes fra cache; at om lag ett sekund forsinkelse holder.
 - [ ] Scheduling av celler?
 
 # Gjenstår
