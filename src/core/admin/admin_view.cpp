@@ -20,7 +20,24 @@ constexpr int kGap = 8;
 constexpr std::pair<const char *, double> kShapes[] = {{"16:9", 16.0 / 9}, {"4:3", 4.0 / 3}, {"1:1", 1.0}, {"1:2", 0.5}};
 constexpr int kDividerTolerance = 6;
 constexpr int kMinTrackPixels = 24;
+constexpr int kEditFrame = 4; // the source editor's orange edge, thicker than a selection
 constexpr int kSnapPixels = 8; // a dragged grid line this close to a snap point jumps to it
+
+// A dashed edge drawn inside `r`: short fills along each side.
+void dashedFrame(ui::DisplayList *out, const Rect &r, ui::Color color, int t)
+{
+    constexpr int dash = 6, gap = 4;
+    for (int x = r.x; x < r.x + r.width; x += dash + gap) {
+        const int w = std::min(dash, r.x + r.width - x);
+        out->fill({x, r.y, w, t}, color);
+        out->fill({x, r.y + r.height - t, w, t}, color);
+    }
+    for (int y = r.y; y < r.y + r.height; y += dash + gap) {
+        const int h = std::min(dash, r.y + r.height - y);
+        out->fill({r.x, y, t, h}, color);
+        out->fill({r.x + r.width - t, y, t, h}, color);
+    }
+}
 
 bool contains(const Rect &r, int x, int y)
 {
@@ -145,11 +162,19 @@ void AdminView::setScreen(Rect screen)
         w = availH * screen.width / std::max(1, screen.height);
     }
     preview_ = {screen.x + kMargin + (availW - w) / 2, screen.y + kMargin + (availH - h) / 2, w, h};
-    // The source editor lies over the top of the preview area, as high as it needs.
+    // The source editor floats in the middle of the preview, narrower than
+    // it and as high as it needs, so it reads as a window of its own.
     const int lh = metrics_.lineHeight, fh = lh + 12;
     const int wanted = 2 * kMargin + lh + kGap + 4 * (lh + 4 + fh + kGap) + 3 * lh + kGap + fh;
-    editor_ = {screen.x + kMargin, screen.y + kMargin, std::max(0, panel_.x - screen.x - 2 * kMargin),
-               std::max(0, std::min(screen.height - (bar_.height) - 2 * kMargin, wanted))};
+    const int roomW = std::max(0, panel_.x - screen.x - 4 * kMargin);
+    const int roomH = std::max(0, screen.height - bar_.height - 4 * kMargin);
+    const int ew = std::min(roomW, std::max(64 * metrics_.charWidth, availW * 2 / 3));
+    const int eh = std::min(roomH, wanted);
+    const int ex = std::clamp(preview_.x + (preview_.width - ew) / 2, screen.x + 2 * kMargin,
+                              std::max(screen.x + 2 * kMargin, panel_.x - 2 * kMargin - ew));
+    const int ey = std::clamp(preview_.y + (preview_.height - eh) / 2, screen.y + 2 * kMargin,
+                              std::max(screen.y + 2 * kMargin, bar_.y - 2 * kMargin - eh));
+    editor_ = {ex, ey, ew, eh};
 }
 
 void AdminView::offerLayout(const LayoutModel &layout, std::string why)
@@ -1238,17 +1263,18 @@ void AdminView::renderSource(ui::DisplayList *out) const
     const auto &m = metrics_;
     const int tw = editor_.width - 2 * kMargin;
     const int tx = editor_.x + kMargin;
-    if (!src_.chosen) { // only a strip that says what to do
-        const Rect strip{editor_.x, editor_.y, editor_.width, 2 * kMargin + 2 * m.lineHeight + 4};
+    if (!src_.chosen) { // only a strip that says what to do, in the editor's middle
+        const int sh = 2 * kMargin + 2 * m.lineHeight + 4;
+        const Rect strip{editor_.x, editor_.y + std::max(0, (editor_.height - sh) / 2), editor_.width, sh};
         out->fill(strip, c::panel);
-        out->frame(strip, c::selection, 2);
-        out->text(tx, strip.y + kMargin, c::text, fit("Edit sources (settings.json)", tw, m));
+        out->frame(strip, c::edit, kEditFrame);
+        out->text(tx, strip.y + kMargin, c::edit, fit("Edit sources (settings.json)", tw, m));
         out->text(tx, strip.y + kMargin + m.lineHeight + 4, c::textDim,
                   fit("Choose a source in the app list at the right (tabs: groups), or + New source.", tw, m));
         return;
     }
     out->fill(editor_, c::panel);
-    out->frame(editor_, c::selection, 2);
+    out->frame(editor_, c::edit, kEditFrame);
     const bool isNew = src_.originalId.empty();
     std::string named = trim(src_.draft.name); // an applet without a name gets app.json's
     if (named.empty() && src_.draft.kind == SourceKind::Applet)
@@ -1453,8 +1479,18 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
             out->text(button.rect.x + 4, button.rect.y, c::guide, button.label);
             continue;
         }
-        const ui::Color bg = !button.enabled ? c::buttonDisabled : button.active ? c::buttonActive : c::button;
+        // Editing sources: + New source is orange (blue while it is the one
+        // in the editor) and every source that can be edited has an orange
+        // dashed edge.
+        const bool newSource = button.id == "src-new";
+        const bool candidate = src_.open && button.id.rfind("app:", 0) == 0 && button.id.size() > 4;
+        const ui::Color bg = !button.enabled                ? c::buttonDisabled
+                             : button.active                ? c::buttonActive
+                             : newSource                    ? c::edit
+                                                            : c::button;
         out->fill(button.rect, bg);
+        if (candidate && !button.active)
+            dashedFrame(out, button.rect, c::edit, 2);
         const int textX = button.rect.x + 8;
         const int textY = button.rect.y + (button.rect.height - m.lineHeight) / 2;
         out->text(textX, textY, button.enabled ? c::text : c::textDim,
