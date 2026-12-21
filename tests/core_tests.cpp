@@ -1728,7 +1728,7 @@ void testApplets()
     require(appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error), "an approved applet runs");
     const std::string copy = "/tmp/wonderwall-applet-globe-cell3/WonderWall-applet/" + approved.substr(0, 16) + "-t27";
     require(command.size() == 8 && command[0] == "chromium" && command[1] == "--user-data-dir=/tmp/wonderwall-applet-globe-cell3" &&
-                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27" &&
+                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27&source=Globus" &&
                 command[3] == "--proxy-server=127.0.0.1:9" && command[6] == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" && command.back() == "--block-new-web-contents",
             "the browser's command: its copy, with the options, the cell and the text size; no network, no pop-ups");
     require(fs.files[copy + "/index.html"] == "<link rel=\"stylesheet\" href=\"__wonderwall__/wall.css\"><script src=globe.js></script>" &&

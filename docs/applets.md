@@ -121,9 +121,10 @@ like 12.”); lines never move for it.
 
 - **Its cell**: the browser window fills the cell; the page should fill the
   window (`html, body { height: 100% }`) and follow `resize`.
-- **Its options and its cell number**, as the page's query: the catalog entry
-  `["wonderwall:applet", "globe", "zoom=2", "focus=59.9,10.7"]` in cell 3 opens
-  `index.html?zoom=2&focus=59.9,10.7&cell=3&textSize=27`. Options are set in Admin View
+- **Its options, its cell number and its source's name**, as the page's query:
+  the catalog entry `{"name": "Globus", "command": ["wonderwall:applet", "globe",
+  "zoom=2", "focus=59.9,10.7"]}` in cell 3 opens
+  `index.html?zoom=2&focus=59.9,10.7&cell=3&textSize=27&source=Globus`. Options are set in Admin View
   (Edit sources: the folder, then `key=value` words).
 - **Its own browser profile per cell**: `localStorage` and IndexedDB survive a
   restart of the cell, and two cells running the same applet do not share them.
@@ -240,22 +241,31 @@ One approved applet serves every channel. Each channel is a source of its
 own in the catalog, with the stream in its options:
 
 ```json
-{ "id": "tv-dw", "name": "DW News", "group": "TV",
+{ "id": "tv-dw", "name": "DW News", "group": "TV streams",
   "command": ["wonderwall:applet", "tv",
-              "src=https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
-              "name=DW News"],
+              "src=https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8"],
   "sha256": "…" }
 ```
 
 | Option | |
 |---|---|
 | `src=` | The stream or video (required) |
-| `name=` | Shown in the cell while it connects or when it fails |
+| `name=` | Shown in the cell while it connects or when it fails (default: the source's name in the catalog, which is what to use: an option cannot hold a space) |
 | `hosts=` | Other hosts the stream sends the player to, comma-separated (`*.cdn.example` for every name under it) |
 
 Add a channel in Admin View: Edit sources, + New source, Type: Applet,
-`tv src=https://... name=...`, Save new source. The delivered catalogs have
-DW News and France 24, not approved yet.
+`tv src=https://...` (and `hosts=...` if the test asks for it), Save new
+source.
+
+The delivered catalogs have 19 news channels under **TV streams**, not
+approved yet: DW News, France 24 (English and French), Al Jazeera English,
+TRT World, BFM TV, TV5Monde Info, Tagesschau, Bloomberg TV, Newsmax, Cheddar
+News, NTD News (and UK), Arirang TV, Россия 24 (SD and HD), RBC TV, MIR 24
+and TASS. Each played from Norway when it was added (December 2026); stream
+addresses change, and Admin View's test says when one has. Approve one, and
+each of the others once: later versions of the player are then approved for
+all of them at once. The Mac catalog keeps its channel web pages (group TV) as
+before; some of them are the same channels.
 
 In the cell: the video fills it and keeps its shape (the applet wishes for
 16:9); the browser's own controls are not shown, so the cell looks the same

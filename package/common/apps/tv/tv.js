@@ -6,7 +6,7 @@
   'use strict';
   const query = new URLSearchParams(location.search);
   const src = query.get('src') || '';
-  const name = query.get('name') || '';
+  const name = query.get('name') || query.get('source') || ''; // default: the source's name in the catalog
   const video = document.getElementById('video');
   const status = document.getElementById('status');
   const state = document.getElementById('state');
