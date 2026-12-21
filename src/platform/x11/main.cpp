@@ -1021,7 +1021,7 @@ void finishFetch(Fetch &f)
         return;
     const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
     source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
-    log("fetch %s: %s", f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+    log("%s %s: %s", source->what(), f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
     wall.dirty = true;
     if (admin.open && admin.view) // the stream test may have its answer
         drawAdmin();

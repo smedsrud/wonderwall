@@ -1135,7 +1135,8 @@ void readPins()
 // Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks
 // for now. file:// addresses are read directly (a local feed works offline);
 // the rest go through NSURLSession and are delivered on the main thread, if
-// the fetcher is still there; then `done` (redraw) runs.
+// the fetcher is still there; then `done` (redraw) runs. `who` starts its
+// lines in the log ("cell 3: ").
 void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::string &who, void (^done)(void))
 {
     if (!fetcher)
@@ -1148,7 +1149,7 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::stri
             std::string body, error;
             const bool ok = fs.read(path, &body, &error);
             fetcher->deliver(url, ok, body, error, now);
-            log("%s: %s: %s", who.c_str(), url.c_str(), ok ? "read" : error.c_str());
+            log("%s%s %s: %s", who.c_str(), fetcher->what(), url.c_str(), ok ? "read" : error.c_str());
             done();
             continue;
         }
@@ -1181,7 +1182,7 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::stri
                   dispatch_async(dispatch_get_main_queue(), ^{
                       if (const auto source = weak.lock()) {
                           source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
-                          log("%s: %s: %s", label.c_str(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
+                          log("%s%s %s: %s", label.c_str(), source->what(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
                           done();
                       }
                   });
@@ -1195,7 +1196,7 @@ void fetchFeeds()
 {
     for (auto &cell : cells)
         if (cell.ticker)
-            fetchFor(cell.ticker, "cell " + std::to_string(cell.id) + ": feed", ^{
+            fetchFor(cell.ticker, "cell " + std::to_string(cell.id) + ": ", ^{
                 [wallHost setNeedsDisplay:YES];
             });
 }
@@ -2474,7 +2475,7 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     reapChildren();
     fetchFeeds();
     if (self.adminWindow.visible && adminView) // Edit sources' stream test
-        fetchFor(adminView->fetcher(wallSeconds()), "admin view: stream test", ^{
+        fetchFor(adminView->fetcher(wallSeconds()), "Admin View: ", ^{
             [self.adminWidget setNeedsDisplay:YES];
         });
     readPins();

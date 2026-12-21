@@ -971,7 +971,7 @@ void deliverFeed(FeedResult *result)
     std::unique_ptr<FeedResult> owned(result);
     if (auto source = result->source.lock()) {
         source->deliver(result->url, result->ok, result->body, result->error, wallSeconds());
-        log(L"fetch %ls: %ls", widen(result->url).c_str(), result->ok ? L"fetched" : widen(result->error).c_str());
+        log(L"%ls %ls: %ls", widen(source->what()).c_str(), widen(result->url).c_str(), result->ok ? L"fetched" : widen(result->error).c_str());
         redrawAfterFetch();
     }
 }

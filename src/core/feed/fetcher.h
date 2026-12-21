@@ -14,6 +14,8 @@ class Fetcher
 {
 public:
     virtual ~Fetcher() = default;
+    // What it fetches, for the log: "feed", "stream test".
+    virtual const char *what() const noexcept = 0;
     // The addresses to fetch now; each is returned once until it is delivered.
     virtual std::vector<std::string> due(double now) = 0;
     // What came back (`ok` false: `error` says why).

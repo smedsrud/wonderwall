@@ -68,6 +68,20 @@ std::vector<std::pair<std::string, std::string>> attributes(std::string_view tex
     return out;
 }
 
+// A number as a playlist writes it; 0 when there is none (or it is not finite).
+double number(const std::string &text)
+{
+    char *end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    return end == text.c_str() || !std::isfinite(value) ? 0 : value;
+}
+
+int whole(const std::string &text)
+{
+    const double value = number(text);
+    return value > 0 && value < 1e6 ? static_cast<int>(value) : 0;
+}
+
 std::string attribute(const std::vector<std::pair<std::string, std::string>> &attrs, const char *key)
 {
     for (const auto &[k, v] : attrs)
@@ -183,14 +197,14 @@ bool parse(std::string_view text, Playlist *playlist, std::string *error)
         if (startsWith(line, "#EXT-X-STREAM-INF:")) {
             const auto attrs = attributes(line.substr(18));
             pending = Variant{};
-            pending.bandwidth = std::atoll(attribute(attrs, "BANDWIDTH").c_str());
+            pending.bandwidth = static_cast<long long>(number(attribute(attrs, "BANDWIDTH")));
             pending.codecs = attribute(attrs, "CODECS");
-            pending.frameRate = std::atof(attribute(attrs, "FRAME-RATE").c_str());
+            pending.frameRate = number(attribute(attrs, "FRAME-RATE"));
             const std::string resolution = attribute(attrs, "RESOLUTION");
             const std::size_t x = lower(resolution).find('x');
             if (x != std::string::npos) {
-                pending.width = std::atoi(resolution.substr(0, x).c_str());
-                pending.height = std::atoi(resolution.substr(x + 1).c_str());
+                pending.width = whole(resolution.substr(0, x));
+                pending.height = whole(resolution.substr(x + 1));
             }
             p.master = true;
             wantVariant = true;
@@ -198,11 +212,11 @@ bool parse(std::string_view text, Playlist *playlist, std::string *error)
             if (const std::string uri = attribute(attributes(line.substr(13)), "URI"); !uri.empty())
                 p.others.push_back(uri);
         } else if (startsWith(line, "#EXT-X-TARGETDURATION:")) {
-            p.targetDuration = std::atof(std::string(line.substr(22)).c_str());
+            p.targetDuration = number(std::string(line.substr(22)));
             tagged = true;
         } else if (startsWith(line, "#EXTINF:")) {
-            const double seconds = std::atof(std::string(line.substr(8)).c_str());
-            if (std::isfinite(seconds) && seconds > 0)
+            const double seconds = number(std::string(line.substr(8)));
+            if (seconds > 0)
                 p.duration += seconds;
             wantSegment = true;
         } else if (line == "#EXT-X-ENDLIST") {

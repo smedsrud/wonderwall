@@ -62,6 +62,7 @@ public:
     std::vector<std::string> due(double now) override;
     void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
                  double now) override;
+    const char *what() const noexcept override { return "feed"; }
 
     const std::vector<feed::Item> &items() const noexcept { return items_; }
     // What to show while there are no stories.

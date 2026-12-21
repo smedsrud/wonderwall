@@ -60,6 +60,7 @@ public:
     std::vector<std::string> due(double now) override;
     void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
                  double now) override;
+    const char *what() const noexcept override { return "stream test"; }
 
     State state() const noexcept { return state_; }
     // What it found, one line each, for the people setting up the wall.
