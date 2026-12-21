@@ -18,7 +18,7 @@ ClockTime fromTm(const std::tm &t)
 std::string two(int v)
 {
     char text[8];
-    std::snprintf(text, sizeof text, "%02d", v);
+    (void)std::snprintf(text, sizeof text, "%02d", v);
     return text;
 }
 
@@ -347,8 +347,11 @@ bool timeOfDay(const std::string &s, std::size_t *p, int *h, int *m, int *sec)
     *sec = 0;
     if (!number(s, p, 2, h) || !literal(s, p, ':') || !number(s, p, 2, m))
         return false;
-    if (*p < s.size() && s[*p] == ':' && !(++*p, number(s, p, 2, sec)))
-        return false;
+    if (*p < s.size() && s[*p] == ':') {
+        ++*p;
+        if (!number(s, p, 2, sec))
+            return false;
+    }
     return *h < 24 && *m < 60 && *sec < 60;
 }
 

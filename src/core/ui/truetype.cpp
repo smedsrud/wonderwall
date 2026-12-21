@@ -332,7 +332,7 @@ struct Accumulator
             for (int x = 0; x < w; ++x) {
                 sum += acc[z(y) * z(stride) + z(x)];
                 out[z(y) * z(w) + z(x)] =
-                    static_cast<std::uint8_t>(std::min(1.0f, std::fabs(sum)) * 255.0f + 0.5f);
+                    static_cast<std::uint8_t>(std::lround(std::min(1.0f, std::fabs(sum)) * 255.0f));
             }
         }
         return out;

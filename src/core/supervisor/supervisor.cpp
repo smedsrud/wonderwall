@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
 #include <sstream>
 
@@ -28,12 +29,9 @@ bool parseCellNumber(const std::string &token, int *out)
 {
     if (token.empty() || token.size() > 6)
         return false;
-    for (char c : token) {
-        if (c < '0' || c > '9')
-            return false;
-    }
-    *out = std::atoi(token.c_str());
-    return *out > 0;
+    const char *end = token.data() + token.size();
+    const auto [stop, problem] = std::from_chars(token.data(), end, *out);
+    return problem == std::errc() && stop == end && *out > 0;
 }
 }
 

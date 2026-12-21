@@ -98,7 +98,7 @@ std::string aspectName(double aspect)
         if (std::abs(aspect / (static_cast<double>(c.w) / c.h) - 1) < 0.015)
             return std::to_string(c.w) + ":" + std::to_string(c.h);
     char text[32];
-    std::snprintf(text, sizeof text, "%.2f:1", aspect);
+    (void)std::snprintf(text, sizeof text, "%.2f:1", aspect);
     return text;
 }
 

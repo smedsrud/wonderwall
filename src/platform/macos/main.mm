@@ -39,6 +39,8 @@
 
 #include <filesystem>
 #include <cerrno>
+#include <charconv>
+#include <string_view>
 #include <climits>
 #include <chrono>
 #include <cmath>
@@ -2880,8 +2882,11 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         const std::string extra = " pid=" + std::to_string(cell.pid) + (cell.placed ? " placed=1" : " placed=0");
         std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
     }
-    std::fclose(file);
-    std::rename(tmp.c_str(), path.c_str());
+    // Put in place only when written whole: a failed write (a full disk)
+    // leaves the last status.
+    const bool written = !std::ferror(file);
+    if (std::fclose(file) != 0 || !written || std::rename(tmp.c_str(), path.c_str()) != 0)
+        (void)std::remove(tmp.c_str());
 }
 
 // --self-test: used by CI on the macOS runner. Drives Admin View through its
@@ -3415,8 +3420,11 @@ int main(int argc, char **argv)
         }
         if (arg == "--scrambled" && i + 1 < argc) {
             startScrambled = true;
-            const int look = std::atoi(argv[++i]);
-            if (look >= 0 && look <= ww::image::kMaxStoyLook)
+            const std::string_view value = argv[++i];
+            int look = -1;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), look);
+            if (parsed.ec == std::errc() && parsed.ptr == value.data() + value.size() && look >= 0 &&
+                look <= ww::image::kMaxStoyLook)
                 stoyStyle = static_cast<ww::image::StoyStyle>(look);
             continue;
         }
@@ -3476,11 +3484,15 @@ int main(int argc, char **argv)
         }
         const std::string inbox = profilePath + ".commands";
         FILE *file = ww::openPrivateFile(inbox, true); // this user's own, through no link
-        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
-            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+        // Queued only if the line reached the file: a failed close (a full
+        // disk) can lose it.
+        const bool written = file && std::fprintf(file, "%s\n", sendLine.c_str()) >= 0;
+        if (!written || std::fclose(file) != 0) {
+            if (!written && file)
+                (void)std::fclose(file);
+            (void)std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
             return 1;
         }
-        std::fclose(file);
         std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
         return 0;
     }

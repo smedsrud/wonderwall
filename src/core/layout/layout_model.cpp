@@ -105,7 +105,7 @@ bool LayoutModel::setDimensions(int rowCount, int columnCount, std::string *erro
     std::vector<double> newRows(static_cast<std::size_t>(rowCount), 1.0);
     std::vector<double> newColumns(static_cast<std::size_t>(columnCount), 1.0);
     std::vector<LayoutCell> newCells;
-    newCells.reserve(static_cast<std::size_t>(rowCount * columnCount));
+    newCells.reserve(static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(columnCount));
     int id = 1;
     for (int row = 0; row < rowCount; ++row) {
         for (int column = 0; column < columnCount; ++column)
