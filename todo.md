@@ -17,8 +17,11 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
       OS Notes i stedet for en egen?
 - [ ] Meme-app.
 - [ ] Graf-app som henter data fra en JSON-fil.
-- [ ] Jordklode videre, hvis bruksområdet blir klart: mer detaljerte kart,
-      innstillinger per celle, bytte fokus mellom pins, dag og natt.
+- [ ] Jordklode som applet (JavaScript/canvas). Den innebygde kloden blir som
+      den er. Ruter mellom to eller flere punkter som følger krumningen
+      (storsirkel), med en liten bue over bakken, skjult på baksiden, og et
+      fly eller en prikk som glir langs ruten. Videre, hvis bruksområdet blir
+      klart: mer detaljerte kart, bytte fokus mellom pins, dag og natt.
 
 ## WonderWall selv
 
