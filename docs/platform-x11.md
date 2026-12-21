@@ -24,7 +24,21 @@ described below. `install.sh` (sudo) adds a login session for that.
 The clock and the news are drawn from a TrueType font on the system
 (DejaVu Sans Mono; `WONDERWALL_FONT=FILE` to choose) by WonderWall's own
 rasterizer in `core/ui/truetype` (no FreeType, no Xft), anti-aliased and
-blended into the wall. Admin View uses the X core fonts.
+blended into the wall. The font is looked for by file name under
+`/usr/share/fonts` and `/usr/local/share/fonts`, so Ubuntu's, Fedora's and
+Arch's folders all work (DejaVu Sans Mono, Ubuntu Mono, Liberation Mono,
+Noto Sans Mono, Adwaita Mono, FreeMono, in that order).
+
+Admin View uses the X core fonts when the X server has the Unicode fixed font
+(`xfonts-base` on Ubuntu). Without it, as in Xwayland on a Fedora desktop,
+Admin View is drawn with the TrueType font as well: nothing has to be installed.
+
+## Other distributions
+
+| What | How |
+|---|---|
+| Chromium's program name | A catalog's `chromium` also starts `chromium-browser` (Fedora) when `chromium` is not there, and the other way round; likewise `google-chrome` / `google-chrome-stable`, `microsoft-edge` / `microsoft-edge-stable`, `brave-browser` / `brave`, `firefox` / `firefox-esr` |
+| Chromium in a Wayland desktop | The delivered catalog starts Chromium with `--ozone-platform=x11`: in embed mode its windows must be X11 windows to go into the cells. In WonderWall's own login session the flag changes nothing |
 
 ## The whole screen: WonderWall as the window manager
 
