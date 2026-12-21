@@ -947,11 +947,13 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
 
 DWORD WINAPI fetchThread(void *param)
 {
-    auto *result = static_cast<FeedResult *>(param);
+    std::unique_ptr<FeedResult> result(static_cast<FeedResult *>(param));
     result->error = winHttpGet(widen(result->url), &result->body);
     result->ok = result->error.empty();
-    if (!PostMessageW(controlWindow, kMsgFeed, 0, reinterpret_cast<LPARAM>(result)))
-        delete result; // WonderWall is shutting down
+    // Handed on to deliverFeed; if the post fails (WonderWall is shutting
+    // down) it stays here and is freed.
+    if (PostMessageW(controlWindow, kMsgFeed, 0, reinterpret_cast<LPARAM>(result.get())))
+        result.release();
     return 0;
 }
 
@@ -986,14 +988,14 @@ void startFetches()
                 cell.ticker->deliver(url, false, "", "not a web address", now);
                 continue;
             }
-            auto *result = new FeedResult;
+            auto result = std::make_unique<FeedResult>();
             result->source = cell.ticker;
             result->url = url;
-            if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result, 0, nullptr)) {
+            if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result.get(), 0, nullptr)) {
+                result.release(); // the thread owns it now
                 CloseHandle(thread);
             } else {
                 cell.ticker->deliver(url, false, "", "cannot start a fetch thread", now);
-                delete result;
             }
         }
     }

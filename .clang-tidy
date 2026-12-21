@@ -1,0 +1,17 @@
+# Static analysis in CI (the clang-tidy job). Every finding stops the build:
+# fix it, or, where the code is right, say why with NOLINT(check) on the line.
+# Left out: what the compiler warnings already catch (-Wconversion) and
+# checks about style rather than bugs.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  -clang-analyzer-optin.*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -cert-err58-cpp,
+  -cert-dcl21-cpp
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/src/.*'

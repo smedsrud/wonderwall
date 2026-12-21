@@ -1571,7 +1571,11 @@ SizedFont fontFor(int size)
             if (px > size)
                 continue;
             char name[160];
+            // c.pattern is one of the fixed patterns above, each with one %d.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
             std::snprintf(name, sizeof name, c.pattern, px);
+#pragma GCC diagnostic pop
             if (XFontStruct *font = XLoadQueryFont(dpy, name)) {
                 best = {font, c.unicode};
                 found = true;

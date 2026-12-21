@@ -35,10 +35,14 @@ endif()
 # Hardening for everything built here: what a memory error in a parser
 # (feeds, pictures, fonts, JSON) could otherwise be turned into. The fuzz
 # build has its own instrumentation instead.
-option(WONDERWALL_HARDEN "Compiler and linker hardening (stack protector, CFG, RELRO, PIE)" ON)
+option(WONDERWALL_HARDEN "Compiler and linker hardening (stack protector, CFG, RELRO, PIE, checked standard library)" ON)
 if(WONDERWALL_HARDEN AND NOT WONDERWALL_FUZZ)
     if(MSVC)
-        add_compile_options(/GS /guard:cf)
+        # /sdl: more security checks and warnings as errors (C4146, C4700 ...).
+        # _MSVC_STL_HARDENING: the standard library checks indexes and sizes
+        # (operator[], front(), span ...) in release too (VS 2022 17.14+).
+        add_compile_options(/GS /guard:cf /sdl)
+        add_compile_definitions(_MSVC_STL_HARDENING=1)
         add_link_options(/guard:cf /DYNAMICBASE /NXCOMPAT)
         if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM|arm")
             add_link_options(/HIGHENTROPYVA /CETCOMPAT)
@@ -47,17 +51,52 @@ if(WONDERWALL_HARDEN AND NOT WONDERWALL_FUZZ)
         include(CheckPIESupported)
         check_pie_supported(LANGUAGES CXX)
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        # Level 3 also checks buffers whose size is known only at run time;
+        # older compilers have level 2 only (glibc warns about 3 there).
+        set(ww_fortify 2)
+        if(APPLE OR (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12)
+           OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16))
+            set(ww_fortify 3)
+        endif()
         add_compile_options(-fstack-protector-strong
-                            $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE> $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
-                            $<$<CONFIG:Debug>:-D_GLIBCXX_ASSERTIONS>)
+                            $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE>
+                            $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=${ww_fortify}>)
+        # The standard library checks indexes and sizes (operator[], front(),
+        # span ...) in every build, not only Debug: an out-of-range access
+        # stops the program instead of reading or writing next to the data.
+        if(APPLE)
+            # libc++ 18 and newer have hardening modes; older ones (Xcode 15)
+            # only assertions, and the newer ones refuse the old switch.
+            include(CheckCXXSourceCompiles)
+            check_cxx_source_compiles("#include <version>
+#ifndef _LIBCPP_HARDENING_MODE_FAST
+#error no hardening modes
+#endif
+int main() { return 0; }" WW_LIBCXX_HARDENING_MODES)
+            if(WW_LIBCXX_HARDENING_MODES)
+                add_compile_definitions($<IF:$<CONFIG:Debug>,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST>)
+            else()
+                add_compile_definitions(_LIBCPP_ENABLE_ASSERTIONS=1)
+            endif()
+        else()
+            add_compile_definitions(_GLIBCXX_ASSERTIONS)
+        endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_compile_options(-fstack-clash-protection)
             if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-                add_compile_options(-fcf-protection)
+                add_compile_options(-fcf-protection=full) # CET: shadow stack and indirect branch tracking
+            elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+                add_compile_options(-mbranch-protection=standard) # the same on ARM: PAC and BTI
             endif()
             add_link_options(-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
         endif()
     endif()
+endif()
+
+# Format strings: a non-literal or unchecked one is caught at compile time,
+# and a format with no arguments that is not a literal stops the build.
+if(NOT MSVC)
+    add_compile_options(-Wformat=2 -Werror=format-security)
 endif()
 
 # The core needs nothing but a C++20 compiler.
@@ -166,6 +205,11 @@ if(BUILD_TESTING)
     add_executable(fs_tests tests/fs_tests.cpp)
     target_link_libraries(fs_tests PRIVATE wonderwall_fs)
     add_test(NAME fs_tests COMMAND fs_tests)
+endif()
+if(BUILD_TESTING AND WONDERWALL_HARDEN AND NOT WONDERWALL_FUZZ)
+    add_executable(hardening_test tests/hardening_test.cpp)
+    add_test(NAME hardening_test
+             COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:hardening_test> -P ${CMAKE_SOURCE_DIR}/tests/expect_stop.cmake)
 endif()
 
 if(WONDERWALL_FUZZ)

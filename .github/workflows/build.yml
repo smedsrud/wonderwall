@@ -93,6 +93,16 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
           cmake --build build
           ctest --test-dir build --output-on-failure
+      # Data races: the core has threads of its own (the watchdog).
+      - name: Tests with TSan
+        run: |
+          # TSan cannot map its shadow memory with Ubuntu 24.04's default
+          # address randomization (32 bits); 28 is what it supports.
+          sudo sysctl vm.mmap_rnd_bits=28
+          CXX=clang++-18 cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread"
+          cmake --build build-tsan
+          TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
       - name: Fuzz the parsers (profile, Admin View, fonts, news feeds, pictures)
         run: |
           CXX=clang++-18 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -107,6 +117,27 @@ jobs:
           mkdir -p rss-corpus png-corpus && cp package/common/*.png png-corpus/ 2>/dev/null || true
           ./build-fuzz/fuzz_rss rss-corpus -max_total_time=60 -max_len=16384
           ./build-fuzz/fuzz_png png-corpus -max_total_time=60 -max_len=65536 -rss_limit_mb=2048
+
+  # Static analysis of the core and the Ubuntu program (.clang-tidy has the
+  # rules): every finding fails the job.
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install clang-tidy
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 clang-tidy-18 libx11-dev
+      - name: Configure
+        run: |
+          CXX=clang++-18 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DWONDERWALL_PLATFORM=x11 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: clang-tidy
+        run: run-clang-tidy-18 -p build -quiet "$PWD/src/"
 
   e2e-x11:
     # WonderWall for Ubuntu depends only on libX11; it is tested end to end
