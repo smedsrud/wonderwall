@@ -2,7 +2,7 @@
 
 ## In a desktop: embed mode
 
-When a desktop window manager runs (GNOME, Xfce, KDE on Xorg), or with
+When a desktop runs (GNOME, KDE Plasma, Xfce; on Xorg or Wayland), or with
 `--embed`, WonderWall opens one ordinary window (fullscreen, closable, in
 Alt+Tab) and is the window manager *inside* it. Tested in CI with openbox
 standing in for GNOME, with xterm, Chrome and Firefox.
@@ -14,7 +14,8 @@ standing in for GNOME, with xterm, Chrome and Firefox.
 | Taking a window | ICCCM withdrawal first (unmap, wait until the desktop's manager has put it back on the root), then `XReparentWindow` into WonderWall's window; inside it WonderWall has `SubstructureRedirect` and places it like on a screen of its own |
 | WonderWall dies | The windows are in the save set: the X server gives them back to the desktop |
 | Keys | F10 / F9 while WonderWall has the keyboard |
-| Wayland desktops | Through Xwayland, for apps that run as X11 apps (Chromium: `--ozone-platform=x11`) |
+| Wayland desktops | Through Xwayland. WonderWall starts the cells' apps without `WAYLAND_DISPLAY` and with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`, `XDG_SESSION_TYPE=x11`, so Chromium, Firefox, KDE (Qt), GTK and Electron apps open X11 windows that can go into the cells, whatever the catalog says |
+| Log | The first lines name the desktop (`a desktop runs with KWin: ... embed mode`) |
 
 Without a desktop WonderWall is the window manager of the whole screen, as
 described below. `install.sh` (sudo) adds a login session for that.
@@ -32,13 +33,16 @@ Noto Sans Mono, Adwaita Mono, FreeMono, in that order).
 Admin View uses the X core fonts when the X server has the Unicode fixed font
 (`xfonts-base` on Ubuntu). Without it, as in Xwayland on a Fedora desktop,
 Admin View is drawn with the TrueType font as well: nothing has to be installed.
+Admin View is drawn again only when what it shows changes, and pointer
+moves already queued count as one, so it keeps up with the mouse also when
+each text is a round trip to the X server.
 
 ## Other distributions
 
 | What | How |
 |---|---|
 | Chromium's program name | A catalog's `chromium` also starts `chromium-browser` (Fedora) when `chromium` is not there, and the other way round; likewise `google-chrome` / `google-chrome-stable`, `microsoft-edge` / `microsoft-edge-stable`, `brave-browser` / `brave`, `firefox` / `firefox-esr` |
-| Chromium in a Wayland desktop | The delivered catalog starts Chromium with `--ozone-platform=x11`: in embed mode its windows must be X11 windows to go into the cells. In WonderWall's own login session the flag changes nothing |
+| Chromium in a Wayland desktop | The delivered catalog also starts Chromium with `--ozone-platform=x11` (WonderWall's environment, see embed mode, does the same for any catalog) |
 
 ## The whole screen: WonderWall as the window manager
 

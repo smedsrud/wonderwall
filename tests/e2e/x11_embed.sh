@@ -70,7 +70,7 @@ wait_for "cells" bash -c "xwininfo -name cell1 -tree 2>/dev/null | grep -q 'Pare
 sleep 0.5
 
 echo "--- a window in the desktop"
-grep -q "another window manager is running: WonderWall runs as a window in the desktop" "$WORK/ww.log" \
+grep -Eq "a desktop runs( with [^:]+)?: WonderWall runs as one fullscreen window in the desktop" "$WORK/ww.log" \
     && pass "with a desktop window manager running, WonderWall starts in embed mode" \
     || fail "WonderWall starts in embed mode ($(tail -3 "$WORK/ww.log"))"
 kill -0 "$WM_PID" 2>/dev/null && pass "the desktop window manager keeps running" || fail "the desktop window manager keeps running"
