@@ -1,0 +1,7 @@
+{
+  "name": "Hello applet",
+  "group": "Applets",
+  "description": "Hello world in HTML, CSS and JavaScript: a starting point for a new applet. Options: name=<who to greet>.",
+  "network": false,
+  "size": { "aspect": ["4:3", "16:9"], "minLines": 5, "text": "body" }
+}

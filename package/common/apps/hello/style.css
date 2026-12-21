@@ -1,0 +1,31 @@
+/* Hello applet: its own look, on top of the wall's stylesheet. The ww-*
+   classes in index.html give the wall's text sizes, fonts and colors; here
+   only the layout and one small animation. */
+html, body { height: 100%; margin: 0; overflow: hidden; }
+
+main {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3em;
+  text-align: center;
+}
+
+h1 { margin: 0; font-weight: inherit; }
+
+/* A dot that breathes: shows the page is alive. Its color is the wall's
+   accent, so it fits any wall. */
+.pulse {
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  background: var(--ww-accent, #38bdf8);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(0.6); opacity: 0.4; }
+  50%      { transform: scale(1);   opacity: 1;   }
+}
