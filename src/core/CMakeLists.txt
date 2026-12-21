@@ -36,6 +36,9 @@ add_library(wonderwall_core STATIC
     log/watchdog.cpp
     log/watchdog.h
     log/log_file.h
+    feed/fetcher.h
+    feed/hls.cpp
+    feed/hls.h
     feed/rss.cpp
     feed/rss.h
     ui/clock.cpp

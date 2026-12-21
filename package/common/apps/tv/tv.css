@@ -1,0 +1,14 @@
+/* The video fills the cell and keeps its shape; the wall's background shows
+   where the shapes differ. Nothing of the browser's own: no controls. */
+html, body { height: 100%; overflow: hidden; }
+video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  background: var(--ww-background, #181a1e); }
+#status { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 0.5em; text-align: center; padding: 1em; }
+#status[hidden], #sound[hidden] { display: none; }
+#state.ww-fail { color: var(--ww-fail, #f87171); }
+/* Admin View's buttons: a flat square, its text at the left margin. */
+#sound { position: absolute; left: 50%; bottom: 1em; transform: translateX(-50%);
+  font-family: var(--ww-font, sans-serif); color: var(--ww-text, #e6e8ec);
+  background: #404652; border: 0; border-radius: 0; padding: 0.35em 0.6em; cursor: pointer; }
+#sound:hover, #sound:focus-visible { background: #2563eb; outline: none; }

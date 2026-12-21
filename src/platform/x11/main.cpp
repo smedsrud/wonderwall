@@ -975,7 +975,7 @@ bool stopBuiltin(Cell &cell)
 // file:// is read directly. Results go to the cell's TickerSource if the cell
 // still shows that ticker.
 struct Fetch {
-    std::weak_ptr<ww::ui::TickerSource> source;
+    std::weak_ptr<ww::feed::Fetcher> source; // a cell's ticker, Admin View's stream test
     std::string url;
     pid_t pid = 0;
     int fd = -1;          // curl's stdout, -1 once read to the end
@@ -1008,6 +1008,8 @@ std::string curlProblem(int status)
     }
 }
 
+void drawAdmin(); // below
+
 void finishFetch(Fetch &f)
 {
     auto source = f.source.lock();
@@ -1015,66 +1017,75 @@ void finishFetch(Fetch &f)
         return;
     const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
     source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
-    log("feed %s: %s", f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+    log("fetch %s: %s", f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
     wall.dirty = true;
+    if (admin.open && admin.view) // the stream test may have its answer
+        drawAdmin();
+}
+
+// Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks for now.
+void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
+{
+    if (!fetcher)
+        return;
+    const double now = wallSeconds();
+    for (const std::string &url : fetcher->due(now)) {
+        if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+            ww::NativeFileSystem fs;
+            std::string body, error;
+            const bool ok = fs.read(path, &body, &error);
+            fetcher->deliver(url, ok, body, error, now);
+            wall.dirty = true;
+            continue;
+        }
+        if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+            fetcher->deliver(url, false, "", "not a web address", now);
+            continue;
+        }
+        int out[2];
+        if (pipe2(out, O_CLOEXEC) != 0) {
+            fetcher->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
+            continue;
+        }
+        const pid_t pid = fork();
+        if (pid == 0) {
+            dup2(out[1], STDOUT_FILENO);
+            const int null = open("/dev/null", O_WRONLY);
+            if (null >= 0)
+                dup2(null, STDERR_FILENO);
+            sigset_t none;
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            // Only http(s), also after a redirect, and never from https
+            // down to http; curl reads no ~/.curlrc (-q, first).
+            const bool secure = url.rfind("https://", 0) == 0;
+            execlp("curl", "curl", "-q", "-fsSL", "--proto", "=http,https", "--proto-redir",
+                   secure ? "=https" : "=http,https", "--max-redirs", "5", "--max-time", "20",
+                   "--max-filesize", "8388608", "--", url.c_str(), static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        close(out[1]);
+        if (pid < 0) {
+            close(out[0]);
+            fetcher->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
+            continue;
+        }
+        fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+        Fetch f;
+        f.source = fetcher;
+        f.url = url;
+        f.pid = pid;
+        f.fd = out[0];
+        fetches.push_back(std::move(f));
+    }
 }
 
 void startFetches()
 {
-    const double now = wallSeconds();
-    for (Cell &cell : cells) {
-        if (!cell.ticker)
-            continue;
-        for (const std::string &url : cell.ticker->due(now)) {
-            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
-                ww::NativeFileSystem fs;
-                std::string body, error;
-                const bool ok = fs.read(path, &body, &error);
-                cell.ticker->deliver(url, ok, body, error, now);
-                wall.dirty = true;
-                continue;
-            }
-            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
-                cell.ticker->deliver(url, false, "", "not a web address", now);
-                continue;
-            }
-            int out[2];
-            if (pipe2(out, O_CLOEXEC) != 0) {
-                cell.ticker->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
-                continue;
-            }
-            const pid_t pid = fork();
-            if (pid == 0) {
-                dup2(out[1], STDOUT_FILENO);
-                const int null = open("/dev/null", O_WRONLY);
-                if (null >= 0)
-                    dup2(null, STDERR_FILENO);
-                sigset_t none;
-                sigemptyset(&none);
-                sigprocmask(SIG_SETMASK, &none, nullptr);
-                // Only http(s), also after a redirect, and never from https
-                // down to http; curl reads no ~/.curlrc (-q, first).
-                const bool secure = url.rfind("https://", 0) == 0;
-                execlp("curl", "curl", "-q", "-fsSL", "--proto", "=http,https", "--proto-redir",
-                       secure ? "=https" : "=http,https", "--max-redirs", "5", "--max-time", "20",
-                       "--max-filesize", "8388608", "--", url.c_str(), static_cast<char *>(nullptr));
-                _exit(127);
-            }
-            close(out[1]);
-            if (pid < 0) {
-                close(out[0]);
-                cell.ticker->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
-                continue;
-            }
-            fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
-            Fetch f;
-            f.source = cell.ticker;
-            f.url = url;
-            f.pid = pid;
-            f.fd = out[0];
-            fetches.push_back(std::move(f));
-        }
-    }
+    for (Cell &cell : cells)
+        fetchFor(cell.ticker);
+    if (admin.open && admin.view) // Edit sources' stream test
+        fetchFor(admin.view->fetcher(wallSeconds()));
 }
 
 // Reads what curl wrote so far; a fetch is done when its output has ended

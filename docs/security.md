@@ -11,7 +11,7 @@ Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 |---|---|
 | Runs as | An ordinary program of the logged-in user. No service, no driver, no elevation, no setuid. It does not take over the OS: no auto-login, no changes to system settings (Ubuntu's optional login session is installed by an administrator with `sudo ./install.sh`). |
 | Listens on the network | Nothing. No port, no IPC server, no remote API. Live control is a file or a FIFO on the same machine (below). |
-| Fetches from the network | Only the news feeds configured in the catalog, and the feeds' logos and site icons. The browsers in the cells fetch their own pages. |
+| Fetches from the network | Only the news feeds configured in the catalog, and the feeds' logos and site icons. While Admin View edits a TV source: its stream's playlists (`.m3u8` only), to test it. The browsers in the cells fetch their own pages. |
 | Downloads or runs code | Never. No updater, no plug-ins, no scripts. Programs started are only those in the catalog, as argument lists, without a shell. |
 | Reports anything anywhere | Never. No telemetry, no crash upload. The log is a local file. |
 | Dependencies in the product | The C++ standard library and the OS: Win32 (WinHTTP for feeds), libX11 and `curl` (feeds) on Ubuntu, AppKit/WebKit on the Mac. No third-party libraries. |
@@ -37,6 +37,7 @@ Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 | Applets | `apps/` next to `settings.json` | Run only when approved: the catalog entry holds the SHA-256 of the folder (every file's path, size and bytes). Hashed again at every start; a changed, added or removed file stops the cell until approved again. The checked copy is what runs. Limits: 2000 files, 64 MB, 8 folder levels; links are not followed. See [applets.md](applets.md). |
 | News feeds (RSS, Atom) | Network | Fetched by `curl` (Ubuntu), WinHTTP (Windows), NSURLSession (Mac): http and https only, also after redirects; https never redirects down to http; at most 8 MiB and 20 seconds. Parsed by WonderWall's own parser into plain text (markup removed, no scripts, nothing rendered as HTML). Fuzzed. |
 | A feed's logo address | Network (inside the feed) | Fetched only from the feed's own site or domain, over https when the feed is https, never from `file://` (unless the feed itself is a local file chosen by the administrator). A feed cannot make the wall read its files or ask other machines on its network. |
+| Stream playlists (HLS, `.m3u8`) | Network, while Admin View edits a TV source | Fetched like the news feeds (http and https, at most 8 MiB and 20 seconds), parsed by WonderWall's own parser (at most 2 MB), only to report on them: nothing in them is run or shown as HTML, and the wall's own fetching never follows a playlist to its video. |
 | Pictures (`logo.png`, `scramble-v1..3.png`, feed logos) | Files next to the profile, network | WonderWall's own PNG decoder with size limits (8192 px per side, 1024 px for feed logos). Fuzzed. |
 | Fonts | TrueType files already on the system | WonderWall's own rasterizer with bounds checks. Fuzzed. |
 | Live commands | `wonderwall --send`, the `--control` FIFO | A fixed, small command set (`start`, `stop`, `restart`, `scramble`, `status`, `quit`): no paths, no programs, no configuration. See below. |
@@ -87,12 +88,22 @@ Edge), plus:
 - no network unless `app.json` says `"network": true`: every address goes to
   a closed local proxy port, names do not resolve, and WebRTC may not send
   UDP past the proxy;
+- with `"network": "options"`, only the hosts its catalog entry names (the
+  host of each http(s) address among its options, and `hosts=`): they go
+  straight, the rest as without network. No IP addresses, `localhost` or
+  addresses with a user name. The TV applet plays streams this way, so a
+  live channel no longer needs its web page (scripts, ads, trackers) in a
+  cell;
 - no pop-up windows (`--block-new-web-contents`);
 - no reading of other local files (Chromium refuses `fetch()` of `file://`);
 - their own browser profile per cell: no shared storage between cells.
 
 On the Mac, applets and web cells are shown in WonderWall's own WebKit view;
-without network every http(s) and ws(s) load is blocked there.
+without network every http(s) and ws(s) load is blocked there by content
+rules (except to the hosts, with `"network": "options"`). Until this
+change the offline rule used `a|b`, which WebKit's rules do not support:
+the rule did not compile and an applet without network did not load at all
+on the Mac (it failed closed, not open).
 
 This isolation is made from the Chromium family's command-line flags and
 WebKit's content blocking. It is not an OS sandbox around the browser, and

@@ -30,11 +30,13 @@
 
 #include "core/profile/profile.h"
 #include "core/applet/applet.h"
+#include "core/feed/hls.h"
 #include "core/settings/settings.h"
 #include "core/ui/display_list.h"
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -110,6 +112,12 @@ public:
     // the platform hands them over when Admin View opens.
     void setApplets(std::vector<AppletInfo> applets);
     const std::vector<AppletInfo> &applets() const noexcept { return applets_; }
+    // Edit sources tests a stream: for an applet with "network": "options"
+    // whose src= is an HLS playlist (.m3u8), once the address has stood still
+    // for a second. The platform fetches for it like for the news feeds: on
+    // its timer it hands what fetcher(now) returns (null: nothing to test) to
+    // the same fetching, and redraws Admin View when an answer comes.
+    std::shared_ptr<feed::Fetcher> fetcher(double now);
     // Edit sources: on, and the source in the editor ("" for a new one not yet
     // saved; nothing chosen yet: editingSource() false).
     bool editingSources() const noexcept { return src_.open; }
@@ -161,6 +169,7 @@ private:
         bool confirmDelete = false;
         Settings pending;         // handed to the platform, not yet confirmed saved
         std::string pendingId;    // the source to show once it is saved ("": none)
+        std::string pendingNote;  // said once it is saved (other sources approved with it)
     };
 
     Action press(const Button &button);
@@ -210,6 +219,9 @@ private:
     std::string message_;
     SourceEditor src_;
     std::vector<AppletInfo> applets_;
+    std::shared_ptr<hls::StreamCheck> streamCheck_; // the stream in the editor, tested
+    std::string streamKey_;                         // its src= and hosts, as last seen
+    double streamKeySince_ = 0;                     // since when (fetcher's clock)
     std::map<int, double> videoShapes_; // cell -> the shape of the video the wall fitted it to
     const AppletInfo *foundApplet(const std::string &address) const; // by the address's first word
     Rect editor_;

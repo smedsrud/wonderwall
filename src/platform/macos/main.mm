@@ -284,8 +284,8 @@ public:
             return false;
         if (const std::string url = ww::browserAppUrl(command); !url.empty())
             return startWeb(*cell, url, ww::wantsVideoFullscreen(command),
-                            // an applet without network: the Chromium flags that close it off
-                            std::find(command.begin(), command.end(), "--proxy-server=127.0.0.1:9") != command.end(),
+                            // an applet: what the Chromium flags let it reach
+                            ww::browserNetwork(command),
                             error);
         if (ww::ui::isCountdownCommand(command)) { // drawn by the wall itself, no process
             std::time_t target = 0;
@@ -425,7 +425,8 @@ public:
         return true;
     }
 
-    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, bool offline, std::string *error);
+    bool startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, const ww::BrowserNetwork &network,
+                  std::string *error);
 
     void requestStop(int cellId) override
     {
@@ -955,24 +956,30 @@ void showSoundEverywhere()
         showSound(cell);
 }
 
-// No network for a web view (an applet without "network": true): every
-// http(s) and ws(s) load is blocked. Compiled once, the first time.
-WKContentRuleList *offlineRules = nil;
+// A closed web view (an applet without "network": true): every http(s) and
+// ws(s) load is blocked, except to the hosts its options name ("network":
+// "options"). Each set of rules is compiled once, the first time.
+NSMutableDictionary<NSString *, WKContentRuleList *> *closedRules = nil;
 
-void loadOffline(WKWebView *web, void (^load)(void))
+void loadClosed(WKWebView *web, const std::vector<std::string> &hosts, void (^load)(void))
 {
-    if (offlineRules) {
-        [web.configuration.userContentController addContentRuleList:offlineRules];
+    NSString *rules = @(ww::webKitNetworkRules(hosts).c_str());
+    if (!closedRules)
+        closedRules = [NSMutableDictionary dictionary];
+    if (WKContentRuleList *known = closedRules[rules]) {
+        [web.configuration.userContentController addContentRuleList:known];
         load();
         return;
     }
-    NSString *rules = @"[{\"trigger\":{\"url-filter\":\"^(https?|wss?)://\"},\"action\":{\"type\":\"block\"}}]";
+    NSString *identifier =
+        hosts.empty() ? @"WonderWallOffline"
+                      : [@"WonderWallHosts-" stringByAppendingString:@(ww::sha256Hex(rules.UTF8String).substr(0, 16).c_str())];
     [WKContentRuleListStore.defaultStore
-        compileContentRuleListForIdentifier:@"WonderWallOffline"
+        compileContentRuleListForIdentifier:identifier
                      encodedContentRuleList:rules
                           completionHandler:^(WKContentRuleList *list, NSError *problem) {
                               if (list) {
-                                  offlineRules = list;
+                                  closedRules[rules] = list;
                                   [web.configuration.userContentController addContentRuleList:list];
                                   load();
                               } else {
@@ -982,7 +989,7 @@ void loadOffline(WKWebView *web, void (^load)(void))
                           }];
 }
 
-bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, bool offline,
+bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFullscreen, const ww::BrowserNetwork &network,
                             std::string *error)
 {
     NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
@@ -1045,8 +1052,8 @@ bool PosixBackend::startWeb(WallCell &cell, const std::string &url, bool videoFu
         else
             [web loadRequest:[NSURLRequest requestWithURL:address]];
     };
-    if (offline)
-        loadOffline(web, load);
+    if (network.closed)
+        loadClosed(web, network.hosts, load);
     else
         load();
     cell.web = web;
@@ -1125,62 +1132,72 @@ void readPins()
     }
 }
 
-// News cells: fetch every feed that is due. file:// addresses are read
-// directly (a local feed works offline); the rest go through NSURLSession and
-// are delivered on the main thread, if the cell still shows that ticker.
+// Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks
+// for now. file:// addresses are read directly (a local feed works offline);
+// the rest go through NSURLSession and are delivered on the main thread, if
+// the fetcher is still there; then `done` (redraw) runs.
+void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::string &who, void (^done)(void))
+{
+    if (!fetcher)
+        return;
+    const double now = wallSeconds();
+    const std::weak_ptr<ww::feed::Fetcher> weak = fetcher;
+    for (const std::string &url : fetcher->due(now)) {
+        if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+            ww::NativeFileSystem fs;
+            std::string body, error;
+            const bool ok = fs.read(path, &body, &error);
+            fetcher->deliver(url, ok, body, error, now);
+            log("%s: %s: %s", who.c_str(), url.c_str(), ok ? "read" : error.c_str());
+            done();
+            continue;
+        }
+        NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+        NSString *scheme = address.scheme.lowercaseString;
+        if (!address || !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
+            fetcher->deliver(url, false, "", "not a web address", now);
+            done();
+            continue;
+        }
+        NSURLRequest *request = [NSURLRequest requestWithURL:address
+                                                 cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                             timeoutInterval:20];
+        const std::string fetchUrl = url, label = who; // blocks capture references as references: copy them
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+            dataTaskWithRequest:request
+              completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
+                  const bool tooLarge = data && data.length > (8u << 20); // as curl's --max-filesize
+                  std::string body = data && !tooLarge
+                                         ? std::string(static_cast<const char *>(data.bytes), data.length)
+                                         : std::string();
+                  std::string why = failure ? std::string(failure.localizedDescription.UTF8String)
+                                    : tooLarge ? std::string("the answer is too large")
+                                               : std::string();
+                  if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
+                      const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
+                      if (status >= 400)
+                          why = "HTTP " + std::to_string(status);
+                  }
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      if (const auto source = weak.lock()) {
+                          source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
+                          log("%s: %s: %s", label.c_str(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
+                          done();
+                      }
+                  });
+              }];
+        [task resume];
+    }
+}
+
+// News cells: fetch every feed that is due.
 void fetchFeeds()
 {
-    const double now = wallSeconds();
-    for (auto &cell : cells) {
-        if (!cell.ticker)
-            continue;
-        const std::weak_ptr<ww::ui::TickerSource> weak = cell.ticker;
-        const int cellId = cell.id;
-        for (const std::string &url : cell.ticker->due(now)) {
-            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
-                ww::NativeFileSystem fs;
-                std::string body, error;
-                const bool ok = fs.read(path, &body, &error);
-                cell.ticker->deliver(url, ok, body, error, now);
-                log("cell %d: feed %s: %s", cellId, url.c_str(), ok ? "read" : error.c_str());
-                continue;
-            }
-            NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
-            NSString *scheme = address.scheme.lowercaseString;
-            if (!address || !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
-                cell.ticker->deliver(url, false, "", "not a web address", now);
-                continue;
-            }
-            NSURLRequest *request = [NSURLRequest requestWithURL:address
-                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                 timeoutInterval:20];
-            const std::string feedUrl = url; // blocks capture references as references: copy it
-            NSURLSessionDataTask *task = [[NSURLSession sharedSession]
-                dataTaskWithRequest:request
-                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
-                      const bool tooLarge = data && data.length > (8u << 20); // as curl's --max-filesize
-                      std::string body = data && !tooLarge
-                                             ? std::string(static_cast<const char *>(data.bytes), data.length)
-                                             : std::string();
-                      std::string why = failure ? std::string(failure.localizedDescription.UTF8String)
-                                        : tooLarge ? std::string("the answer is too large")
-                                                   : std::string();
-                      if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
-                          const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
-                          if (status >= 400)
-                              why = "HTTP " + std::to_string(status);
-                      }
-                      dispatch_async(dispatch_get_main_queue(), ^{
-                          if (const auto source = weak.lock()) {
-                              source->deliver(feedUrl, why.empty(), body, why, wallSeconds());
-                              log("cell %d: feed %s: %s (%zu stories in the cell)", cellId, feedUrl.c_str(),
-                                  why.empty() ? "fetched" : why.c_str(), source->items().size());
-                          }
-                      });
-                  }];
-            [task resume];
-        }
-    }
+    for (auto &cell : cells)
+        if (cell.ticker)
+            fetchFor(cell.ticker, "cell " + std::to_string(cell.id) + ": feed", ^{
+                [wallHost setNeedsDisplay:YES];
+            });
 }
 
 // Keep every window of each running app in its cell. Needs the
@@ -2456,6 +2473,10 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     (void)timer;
     reapChildren();
     fetchFeeds();
+    if (self.adminWindow.visible && adminView) // Edit sources' stream test
+        fetchFor(adminView->fetcher(wallSeconds()), "admin view: stream test", ^{
+            [self.adminWidget setNeedsDisplay:YES];
+        });
     readPins();
     supervisor->tick(Clock::now());
     placeWindows();

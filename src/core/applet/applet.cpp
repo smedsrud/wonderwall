@@ -153,9 +153,12 @@ bool readManifest(const std::string &text, AppletInfo *info, std::string *error)
                 return fail(error, "app.json: '" + key + "' must be a short text");
             (key == "name" ? info->name : key == "group" ? info->group : info->description) = value.asString();
         } else if (key == "network") {
-            if (!value.isBool())
-                return fail(error, "app.json: 'network' must be true or false");
-            info->network = value.asBool();
+            if (value.isBool())
+                info->network = value.asBool();
+            else if (value.isString() && value.asString() == "options")
+                info->networkFromOptions = true;
+            else
+                return fail(error, "app.json: 'network' must be true, false or \"options\"");
         } else if (key == "size") {
             if (!readSize(value, info, error))
                 return false;
@@ -343,6 +346,163 @@ bool parseAspect(const std::string &text, double *aspect)
     return true;
 }
 
+bool isAllowedHostName(const std::string &host)
+{
+    std::string name = host;
+    const bool wildcard = name.rfind("*.", 0) == 0;
+    if (wildcard)
+        name = name.substr(2);
+    if (name.empty() || name.size() > 253)
+        return false;
+    std::vector<std::string> labels;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t dot = name.find('.', start);
+        labels.push_back(name.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos)
+            break;
+        start = dot + 1;
+    }
+    if (labels.size() < 2)
+        return false; // localhost, a single label: not a host on the network
+    for (const auto &label : labels) {
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
+            return false;
+        for (const char c : label)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+                return false;
+    }
+    // The last label has a letter: no IP addresses (1.2.3.4).
+    if (std::none_of(labels.back().begin(), labels.back().end(), [](char c) { return c >= 'a' && c <= 'z'; }))
+        return false;
+    return labels.back() != "localhost";
+}
+
+namespace {
+std::string lowercase(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+}
+
+std::string addressHost(const std::string &value)
+{
+    const std::string lower = lowercase(value);
+    std::size_t start = 0;
+    if (lower.rfind("https://", 0) == 0)
+        start = 8;
+    else if (lower.rfind("http://", 0) == 0)
+        start = 7;
+    else
+        return {};
+    std::string authority = lower.substr(start, lower.find_first_of("/?#", start) - start);
+    if (authority.find('@') != std::string::npos)
+        return {};
+    const std::size_t colon = authority.find(':');
+    if (colon != std::string::npos) {
+        const std::string port = authority.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos)
+            return {};
+        authority = authority.substr(0, colon);
+    }
+    return authority;
+}
+
+bool hostAllowed(const std::string &host, const std::vector<std::string> &allowed)
+{
+    if (host.empty())
+        return false;
+    for (const auto &name : allowed) {
+        if (name == host)
+            return true;
+        if (name.rfind("*.", 0) == 0) {
+            const std::string under = name.substr(1); // ".example.com"
+            if (host.size() > under.size() && host.compare(host.size() - under.size(), under.size(), under) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> appletHosts(const std::vector<std::string> &command)
+{
+    std::vector<std::string> hosts;
+    for (std::size_t i = 2; i < command.size(); ++i) {
+        const std::string &word = command[i];
+        const std::size_t eq = word.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string key = word.substr(0, eq), value = word.substr(eq + 1);
+        if (key == "hosts") {
+            std::size_t start = 0;
+            while (start <= value.size()) {
+                const std::size_t comma = std::min(value.find(',', start), value.size());
+                std::string name = lowercase(value.substr(start, comma - start));
+                name.erase(0, name.find_first_not_of(' '));
+                name.erase(name.find_last_not_of(' ') + 1);
+                if (isAllowedHostName(name))
+                    hosts.push_back(name);
+                start = comma + 1;
+            }
+        } else if (const std::string host = addressHost(value); isAllowedHostName(host)) {
+            hosts.push_back(host);
+        }
+    }
+    std::sort(hosts.begin(), hosts.end());
+    hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());
+    return hosts;
+}
+
+BrowserNetwork browserNetwork(const std::vector<std::string> &command)
+{
+    BrowserNetwork network;
+    network.closed = std::find(command.begin(), command.end(), "--proxy-server=127.0.0.1:9") != command.end();
+    if (!network.closed)
+        return network;
+    const std::string flag = "--proxy-bypass-list=";
+    for (const auto &arg : command) {
+        if (arg.rfind(flag, 0) != 0)
+            continue;
+        std::size_t start = flag.size();
+        while (start <= arg.size()) {
+            const std::size_t semi = std::min(arg.find(';', start), arg.size());
+            const std::string host = arg.substr(start, semi - start);
+            if (isAllowedHostName(host))
+                network.hosts.push_back(host);
+            start = semi + 1;
+        }
+    }
+    return network;
+}
+
+std::string webKitNetworkRules(const std::vector<std::string> &hosts)
+{
+    // WebKit's content rules know no disjunction (a|b): a rule per scheme.
+    const auto rule = [](const std::string &filter, const char *action) {
+        return "{\"trigger\":{\"url-filter\":\"" + filter + "\"},\"action\":{\"type\":\"" + action + "\"}}";
+    };
+    std::string rules = "[" + rule("^https?://", "block") + "," + rule("^wss?://", "block");
+    for (const auto &host : hosts) {
+        if (!isAllowedHostName(host))
+            continue;
+        const bool wildcard = host.rfind("*.", 0) == 0;
+        std::string pattern = wildcard ? "[^/:@?#]+\\\\." : "";
+        for (const char c : wildcard ? host.substr(2) : host) {
+            if (c == '.')
+                pattern += "\\\\.";
+            else
+                pattern.push_back(c);
+        }
+        // The host and nothing after it but a port: not "host.evil.example", not "host@evil.example".
+        for (const char *scheme : {"^https?://", "^wss?://"})
+            for (const char *end : {"/", ":[0-9]+/"})
+                rules += "," + rule(scheme + pattern + end, "ignore-previous-rules");
+    }
+    return rules + "]";
+}
+
 std::string withWallCss(const std::string &html, const std::string &href)
 {
     const std::string link = "<link rel=\"stylesheet\" href=\"" + href + "\">";
@@ -434,10 +594,19 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
     for (auto &arg : command)
         if (arg.rfind("--app=", 0) == 0)
             arg = "--app=" + url;
-    if (!applet.network) { // nowhere to go: every address goes to a closed port
+    if (!applet.network) {
+        // Every address goes to a closed port and no name resolves, except
+        // the hosts its options name ("network": "options"): they go straight.
+        const std::vector<std::string> hosts =
+            applet.networkFromOptions ? appletHosts(entry.command) : std::vector<std::string>();
+        std::string bypass = "<-loopback>", resolve = "MAP * ~NOTFOUND";
+        for (const auto &host : hosts) {
+            bypass += ";" + host;
+            resolve += ", EXCLUDE " + host;
+        }
         command.push_back("--proxy-server=127.0.0.1:9");
-        command.push_back("--proxy-bypass-list=<-loopback>");
-        command.push_back("--host-resolver-rules=MAP * ~NOTFOUND");
+        command.push_back("--proxy-bypass-list=" + bypass);
+        command.push_back("--host-resolver-rules=" + resolve);
         // WebRTC can send UDP past the proxy, straight to an IP address.
         command.push_back("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
