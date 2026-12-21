@@ -159,6 +159,27 @@ std::string controlPath;
 std::vector<Cell> cells;
 std::map<Window, Client> clients;
 
+// A browser's program has different names on different distributions:
+// Ubuntu's snap and Debian call Chromium "chromium", Fedora "chromium-browser".
+// A catalog names one; when it is not there, the other names are tried, so one
+// catalog works on both. Only the program's name changes, never its arguments.
+// Used in the child between fork and exec: a fixed table, nothing allocated.
+const char *const *sameProgramNames(const char *program)
+{
+    static const char *const names[][3] = {
+        {"chromium", "chromium-browser", nullptr},
+        {"google-chrome", "google-chrome-stable", nullptr},
+        {"microsoft-edge", "microsoft-edge-stable", nullptr},
+        {"brave-browser", "brave", nullptr},
+        {"firefox", "firefox-esr", nullptr},
+    };
+    for (const auto &row : names)
+        for (const char *const *n = row; *n; ++n)
+            if (std::strcmp(*n, program) == 0)
+                return row;
+    return nullptr;
+}
+
 struct AdminUi {
     Window window = None;
     Pixmap buffer = None;
@@ -881,6 +902,13 @@ public:
             argv.push_back(nullptr);
             execvp(argv[0], argv.data());
             const int code = errno;
+            if (code == ENOENT) // the same program under the name another distribution gives it
+                if (const char *const *names = sameProgramNames(argv[0]))
+                    for (const char *wanted = argv[0]; *names; ++names)
+                        if (std::strcmp(*names, wanted) != 0) {
+                            argv[0] = const_cast<char *>(*names);
+                            execvp(argv[0], argv.data());
+                        }
             [[maybe_unused]] ssize_t n = write(report[1], &code, sizeof code);
             _exit(127);
         }
@@ -1614,20 +1642,62 @@ SizedFont fontFor(int size)
 ww::ui::TrueTypeFont textFont;
 std::map<std::pair<char32_t, int>, ww::ui::GlyphBitmap> glyphCache;
 
+// Where a font file is depends on the distribution: Debian and Ubuntu use
+// /usr/share/fonts/truetype/<family>/, Fedora /usr/share/fonts/<package>/
+// (dejavu-sans-mono-fonts, liberation-mono-fonts, adwaita-mono-fonts), Arch
+// /usr/share/fonts/TTF/. So the font folders are searched for the file names,
+// in this order of preference, a few levels deep.
+std::string findSystemFont()
+{
+    static const char *const names[] = {
+        "DejaVuSansMono.ttf",     "UbuntuMono-R.ttf",      "LiberationMono-Regular.ttf",
+        "NotoSansMono-Regular.ttf", "AdwaitaMono-Regular.ttf", "FreeMono.ttf",
+    };
+    constexpr std::size_t count = std::size(names);
+    std::vector<std::string> found(count);
+    std::size_t best = count;
+    std::vector<std::pair<std::string, int>> folders{{"/usr/share/fonts", 0}, {"/usr/local/share/fonts", 0}};
+    while (!folders.empty() && best > 0) {
+        const auto [folder, depth] = folders.back();
+        folders.pop_back();
+        DIR *dir = opendir(folder.c_str());
+        if (!dir)
+            continue;
+        while (const dirent *entry = readdir(dir)) {
+            const std::string name = entry->d_name;
+            if (name.empty() || name[0] == '.')
+                continue;
+            const std::string path = folder + "/" + name;
+            struct stat info{};
+            if (stat(path.c_str(), &info) != 0)
+                continue;
+            if (S_ISDIR(info.st_mode)) {
+                if (depth < 3)
+                    folders.emplace_back(path, depth + 1);
+                continue;
+            }
+            for (std::size_t i = 0; i < best; ++i) {
+                if (name == names[i] && found[i].empty()) {
+                    found[i] = path;
+                    best = i;
+                    break;
+                }
+            }
+        }
+        closedir(dir);
+    }
+    return best < count ? found[best] : std::string();
+}
+
 void loadTextFont()
 {
     std::vector<std::string> candidates;
     if (const char *own = std::getenv("WONDERWALL_FONT"); own && *own)
         candidates.emplace_back(own);
-    for (const char *path : {"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-                             "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
-                             "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-                             "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-                             "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-                             "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
-                             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-                             "/usr/share/fonts/dejavu/DejaVuSansMono.ttf"})
-        candidates.emplace_back(path);
+    // The usual place on Ubuntu first: no folder search when it is there.
+    candidates.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+    if (std::string found = findSystemFont(); !found.empty())
+        candidates.push_back(std::move(found));
     for (const auto &path : candidates) {
         if (textFont.loadFile(path)) {
             log("text font: %s", path.c_str());
@@ -1635,6 +1705,23 @@ void loadTextFont()
         }
     }
     log("no TrueType font found: big text uses the X core fonts");
+}
+
+// Admin View's text is drawn with the X server's core fonts when it has the
+// Unicode fixed font (xfonts-base on Ubuntu). An X server without it, such as
+// Xwayland on a Fedora desktop, has only its built-in Latin-1 "fixed": then
+// Admin View is drawn with the TrueType font too, at the same size, so
+// nothing has to be installed.
+int adminTextSize = 0; // pixels; 0: the core font
+
+void chooseAdminText()
+{
+    if (admin.unicodeFont || !textFont.valid() || DefaultVisual(dpy, DefaultScreen(dpy))->c_class != TrueColor)
+        return;
+    adminTextSize = 15;
+    admin.metrics.charWidth = textFont.advance(U'0', adminTextSize);
+    admin.metrics.lineHeight = adminTextSize + 2;
+    log("Admin View text: the TrueType font (the X server has no Unicode fixed font)");
 }
 
 const ww::ui::GlyphBitmap &glyphFor(char32_t cp, int lineHeight)
@@ -1791,14 +1878,16 @@ void paintList(const ww::ui::DisplayList &list, Drawable target, GC gc)
             break;
         case ww::ui::DrawCommand::Kind::Text: {
             const auto codePoints = decodeUtf8(cmd.text);
-            if (cmd.size > 0 && textFont.valid() && DefaultVisual(dpy, DefaultScreen(dpy))->c_class == TrueColor) {
+            const int smoothSize = cmd.size > 0 ? cmd.size : adminTextSize;
+            if (smoothSize > 0 && textFont.valid() && DefaultVisual(dpy, DefaultScreen(dpy))->c_class == TrueColor) {
                 const ww::Rect box{r.x, r.y,
-                                   textFont.advance(U'0', cmd.size) * static_cast<int>(codePoints.size()) + cmd.size / 2,
-                                   cmd.size + cmd.size / 4};
+                                   textFont.advance(U'0', smoothSize) * static_cast<int>(codePoints.size()) + smoothSize / 2,
+                                   smoothSize + smoothSize / 4};
                 const ww::ui::Color *under = knownBackground(box);
                 const ww::ui::Color background = under ? *under : ww::ui::Color{};
-                drawSmoothText(target, gc, r.x, r.y, cmd.color, codePoints, cmd.size, clipped ? &clipRect : nullptr,
-                               under ? &background : nullptr);
+                // Admin View's line has 2 pixels more than the text: 1 above, as with the core font.
+                drawSmoothText(target, gc, r.x, r.y + (cmd.size > 0 ? 0 : 1), cmd.color, codePoints, smoothSize,
+                               clipped ? &clipRect : nullptr, under ? &background : nullptr);
                 painted.push_back({box, cmd.color, false});
                 break;
             }
@@ -3219,6 +3308,7 @@ int main(int argc, char **argv)
 
     initAdmin();
     loadTextFont();
+    chooseAdminText();
     initWall(profilePath);
     { // applets: now that the screen's height gives the wall's text size
         ww::NativeFileSystem fs;
