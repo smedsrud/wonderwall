@@ -14,6 +14,7 @@ else()
     set(WW_VERSION_TEXT "${PROJECT_VERSION}${WW_EDITION} (local build)")
 endif()
 configure_file(version.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/version.cpp @ONLY)
+set(WW_VERSION_TEXT "${WW_VERSION_TEXT}" PARENT_SCOPE) # also written into the delivered README.txt
 
 find_package(Threads REQUIRED) # the watchdog's thread
 add_library(wonderwall_core STATIC
