@@ -141,13 +141,21 @@ not untrusted code.
 - No third-party code in the product; CMake is only the build tool.
 - CI (GitHub Actions): every action pinned to a commit SHA, `contents: read`
   as the only permission, Dependabot for the actions.
-- Every push: tests on Windows, Ubuntu and macOS; tests with AddressSanitizer
-  and UndefinedBehaviorSanitizer; fuzzing of the JSON/profile parser, Admin
-  View input, the TrueType rasterizer, the feed parser and the PNG decoder;
+- Every push: tests on Windows, Ubuntu and macOS; tests with AddressSanitizer,
+  UndefinedBehaviorSanitizer and ThreadSanitizer; clang-tidy (bugprone, CERT,
+  the Clang static analyzer; `.clang-tidy`), where every finding fails;
+  fuzzing of the JSON/profile parser, Admin View input, the TrueType
+  rasterizer, the feed parser and the PNG decoder;
   end-to-end tests with real browsers on Windows and Ubuntu.
-- Hardened builds: stack protector, `_FORTIFY_SOURCE`, PIE, full RELRO and
-  non-executable stack on Ubuntu; Control Flow Guard, ASLR, DEP and CET on
-  Windows.
+- Hardened builds: stack protector, `_FORTIFY_SOURCE=3`, PIE, full RELRO,
+  non-executable stack, stack-clash protection and CET (x86-64) or PAC/BTI
+  (ARM64) on Ubuntu; Control Flow Guard, ASLR, DEP, CET and `/sdl` on Windows;
+  stack protector, `_FORTIFY_SOURCE` and PIE on macOS.
+- A checked standard library in every build, release too: indexes and sizes
+  (`operator[]`, `front()`, `span` ...) are checked, and an out-of-range
+  access stops the program (`_GLIBCXX_ASSERTIONS`, libc++ hardening,
+  `_MSVC_STL_HARDENING`). `hardening_test` proves it on each platform.
+- Format strings: `-Wformat=2`, and `-Werror=format-security` stops the build.
 - Builds are CI artifacts named by run, branch and commit (`--version`).
 
 ## Limits of the design
