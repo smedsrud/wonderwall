@@ -589,7 +589,7 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
             query += "=" + percentEncode(word.substr(eq + 1), false);
     }
     query += (query.empty() ? "?" : "&") + std::string("cell=") + std::to_string(cell) +
-             "&textSize=" + std::to_string(typography.body);
+             "&textSize=" + std::to_string(typography.body) + "&source=" + percentEncode(entry.name, false);
     const std::string url = fileUrl(join(copy, "index.html")) + query;
     for (auto &arg : command)
         if (arg.rfind("--app=", 0) == 0)

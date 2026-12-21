@@ -78,7 +78,10 @@ public:
     // The platform reports how a Save went.
     void onSaved(bool ok, const std::string &error);
     // The platform reports how a SaveSettings went (settings.json written).
-    void onSettingsSaved(bool ok, const std::string &error);
+    // What it returns, the platform does next: a Save that restarts the
+    // cells using a source just approved or changed (when nothing else is
+    // unsaved, so the approval works at once), or Nothing.
+    Action onSettingsSaved(bool ok, const std::string &error);
     // Opened while the whole screen is scrambled: Admin View first asks
     // whether to open (it shows the layout and the apps); Esc or "Keep
     // scrambled" closes it again. The platform turns the scramble back on
@@ -124,6 +127,13 @@ public:
     bool editingSource() const noexcept { return src_.open && src_.chosen; }
     const std::string &sourceId() const noexcept { return src_.originalId; }
     bool sourceDirty() const;
+    // The source in the editor is an applet that is not approved, or changed
+    // since: its save button says Approve.
+    bool draftNeedsApproval() const;
+    // A source's kind in a word for the app list ("web", "stream", "applet";
+    // "" for the built-in ones): shown where a tab mixes kinds.
+    std::string sourceTag(const CatalogApp &app) const;
+    Rect sourceStrip() const; // Edit sources with no source chosen: the strip that says what to do
     // The source editor's text fields, for drawing, tests and the status file.
     enum class Field { Name, Address, Group };
     Rect fieldRect(Field field) const;
@@ -226,6 +236,7 @@ private:
     const AppletInfo *foundApplet(const std::string &address) const; // by the address's first word
     Rect editor_;
     bool restartPending_ = false; // saved sources change what running cells run: Save restarts them
+    std::string afterSave_;       // said when the Save that onSettingsSaved started is done
 };
 
 } // namespace ww

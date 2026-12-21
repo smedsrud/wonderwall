@@ -12,7 +12,8 @@
 // command when a cell starts: the browser of the catalog's first web page,
 // its own browser profile per cell, file:// to index.html, and no network
 // unless app.json asks for it. Extra words after the folder are passed to the
-// page as its query: ["wonderwall:applet", "globe", "zoom=2"] -> ?zoom=2&cell=3.
+// page as its query: ["wonderwall:applet", "globe", "zoom=2"] -> ?zoom=2&cell=3,
+// with the text size and the source's name (source=, from the catalog).
 //
 // app.json (all optional; anything else is refused, so a typo is noticed):
 //   { "name": "Globus", "group": "Verktøy", "description": "...", "network": false,

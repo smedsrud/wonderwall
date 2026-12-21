@@ -1728,7 +1728,7 @@ void testApplets()
     require(appletCommand(settings, fs, apps, settings.apps[1], 3, type, &command, &error), "an approved applet runs");
     const std::string copy = "/tmp/wonderwall-applet-globe-cell3/WonderWall-applet/" + approved.substr(0, 16) + "-t27";
     require(command.size() == 8 && command[0] == "chromium" && command[1] == "--user-data-dir=/tmp/wonderwall-applet-globe-cell3" &&
-                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27" &&
+                command[2] == "--app=file://" + copy + "/index.html?zoom=2&focus=59.9%2010.7&cell=3&textSize=27&source=Globus" &&
                 command[3] == "--proxy-server=127.0.0.1:9" && command[6] == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" && command.back() == "--block-new-web-contents",
             "the browser's command: its copy, with the options, the cell and the text size; no network, no pop-ups");
     require(fs.files[copy + "/index.html"] == "<link rel=\"stylesheet\" href=\"__wonderwall__/wall.css\"><script src=globe.js></script>" &&
@@ -1890,6 +1890,54 @@ void testApplets()
             "approving the player approves it for every channel, and nothing else");
     tv.onSettingsSaved(true, "");
     require(tv.message().find("1 other source") != std::string::npos, "Admin View says the other channel was approved too");
+
+    // Approving is a step of its own, it works at once, and Done ends it.
+    fs.files[apps + "/tv/index.html"] = "<video autoplay muted></video>";
+    Settings shown = channels;
+    shown.apps.push_back({"web", "A page", {"chromium", "--user-data-dir=/tmp/w", "--app=https://example.com"}, "TV"});
+    Profile onWall;
+    onWall.layout = LayoutModel::standardThreeCell();
+    require(edit::setApp(&onWall, shown, onWall.layout.cells().front().id, "dw", &error), "a channel in a cell");
+    AdminView wall(onWall, shown, {0, 0, 1920, 1080});
+    wall.setApplets(findApplets(fs, apps));
+    clickButton(wall, "sources");
+    clickButton(wall, "app:dw");
+    const auto labelOf = [](const AdminView &view, const std::string &id) {
+        for (const auto &b : view.buttons())
+            if (b.id == id)
+                return b.label + (b.enabled ? "" : " (off)");
+        return std::string("(none)");
+    };
+    require(labelOf(wall, "src-save") == "Approve" && labelOf(wall, "src-close") == "Done",
+            "a changed player: the next step is Approve; the editor ends with Done");
+    ui::DisplayList drawn;
+    wall.render(&drawn);
+    int streamTags = 0, webTags = 0;
+    for (const auto &command : drawn.commands())
+        if (command.kind == ui::DrawCommand::Kind::Text)
+            streamTags += command.text == "stream", webTags += command.text == "web";
+    require(streamTags == 2 && webTags == 1, "a tab that mixes kinds tags each source: web, stream");
+    saving = clickButton(wall, "src-save");
+    require(saving.kind == AdminView::Action::Kind::SaveSettings, "Approve saves the catalog");
+    const AdminView::Action next = wall.onSettingsSaved(true, "");
+    require(next.kind == AdminView::Action::Kind::Save, "an approval starts the cells that use it at once (a Save)");
+    wall.onSaved(true, "");
+    require(wall.message().find("Approved: 'DW' starts now") == 0, "and says so when it is done");
+    clickButton(wall, "src-close");
+    require(!wall.editingSources(), "Done leaves Edit sources");
+    clickCell(wall, onWall.layout.cells().back().id); // an empty cell: no source to open
+    clickButton(wall, "sources");
+    require(labelOf(wall, "src-done") == "Done", "with no source chosen, the strip has Done too");
+    clickButton(wall, "src-done");
+    require(!wall.editingSources(), "and it leaves Edit sources");
+
+    // An option's value can hold a space.
+    V spaced;
+    require(sourceCommand(settings, SourceKind::Applet, "x", "tv src=https://a.example/x.m3u8 name=France 24", nullptr, "",
+                          &spaced, &error) &&
+                spaced == V{"wonderwall:applet", "tv", "src=https://a.example/x.m3u8", "name=France 24"} &&
+                sourceAddress(spaced) == "tv src=https://a.example/x.m3u8 name=France 24",
+            "a word without = goes on the value before it, and back");
 }
 
 void testTvStreams()

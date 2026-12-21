@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <set>
 #include <utility>
 
 namespace ww {
@@ -211,6 +212,39 @@ std::optional<AdminView::Wish> AdminView::wishFor(int cellId) const
     const Adaptation level = working_.layout.adaptation();
     wish.active = level == Adaptation::ShapeShifter || (level == Adaptation::Adaptive && wish.aspectMin == wish.aspectMax);
     return wish;
+}
+
+std::string AdminView::sourceTag(const CatalogApp &app) const
+{
+    switch (sourceKind(app.command)) {
+    case SourceKind::Web: return "web";
+    case SourceKind::Applet: {
+        const AppletInfo *applet = foundApplet(app.command.size() > 1 ? app.command[1] : std::string());
+        const bool stream = applet && applet->networkFromOptions && app.command.size() > 2 &&
+                            std::any_of(app.command.begin() + 2, app.command.end(),
+                                        [](const std::string &w) { return w.rfind("src=", 0) == 0; });
+        return stream ? "stream" : "applet";
+    }
+    default: return {};
+    }
+}
+
+Rect AdminView::sourceStrip() const
+{
+    // Two lines of text and the Done button, in the editor's middle.
+    const int sh = 2 * kMargin + 2 * metrics_.lineHeight + 4 + kGap + metrics_.lineHeight + 12;
+    return {editor_.x, editor_.y + std::max(0, (editor_.height - sh) / 2), editor_.width, sh};
+}
+
+bool AdminView::draftNeedsApproval() const
+{
+    if (!src_.open || !src_.chosen || src_.draft.kind != SourceKind::Applet)
+        return false;
+    const AppletInfo *applet = foundApplet(src_.draft.address);
+    if (!applet || !applet->problem.empty())
+        return false;
+    const CatalogApp *entry = src_.originalId.empty() ? nullptr : settings_.find(src_.originalId);
+    return !entry || entry->sha256 != applet->sha256;
 }
 
 bool AdminView::sourceDirty() const
@@ -534,11 +568,19 @@ std::vector<AdminView::Button> AdminView::buttons() const
                                             (isNew ? "  (click to change)" : ""),
                             {row.x, row.y, std::min(row.width, 34 * metrics_.charWidth + 16), row.height}, isNew});
         }
-        add("src-save", isNew ? "Save new source" : "Save source", changed, changed);
+        // An applet that is not approved (or changed since): the next step is to approve it.
+        const bool approve = draftNeedsApproval();
+        add("src-save", approve ? (isNew ? "Approve new source" : "Approve") : isNew ? "Save new source" : "Save source",
+            changed || approve, changed || approve);
         add("src-copy", "Copy as new", !isNew && settings_.apps.size() < 256);
         add("src-delete", src_.confirmDelete ? "Really delete?" : isNew ? "Drop new" : "Delete", true, src_.confirmDelete);
         add("src-discard", "Undo changes", changed && !isNew);
-        add("src-close", "Close", true);
+        add("src-close", "Done", true);
+    } else if (editing) { // nothing chosen: the strip, with Done
+        const Rect strip = sourceStrip();
+        list.push_back({"src-done", "Done", {strip.x + kMargin, strip.y + strip.height - kMargin - h,
+                                              std::min(strip.width - 2 * kMargin, 12 * metrics_.charWidth + 16), h},
+                        true, true});
     }
     return list;
 }
@@ -1006,11 +1048,10 @@ AdminView::Action AdminView::pressSource(const Button &button)
         src_.draft = src_.original;
         src_.caret = focusedText() ? std::min(src_.caret, focusedText()->size()) : 0;
         message_ = "Changes undone.";
-    } else if (id == "src-close") {
-        if (!leaveDraft(id))
-            return action;
-        chooseNothing();
-        message_ = "Choose a source in the list to edit it, or + New source.";
+    } else if (id == "src-close" || id == "src-done") { // Done: leave Edit sources, as the link does
+        Button done;
+        done.id = "sources";
+        return press(done);
     } else if (id == "src-delete") {
         if (src_.originalId.empty()) { // a new one that was never saved
             chooseNothing();
@@ -1253,18 +1294,19 @@ void AdminView::onSaved(bool ok, const std::string &error)
     if (ok) {
         savedJson_ = working_.toJson();
         restartPending_ = false;
-        message_ = "Saved. Cells restart with the new layout.";
+        message_ = afterSave_.empty() ? std::string("Saved. Cells restart with the new layout.") : afterSave_;
     } else {
         message_ = "Save failed: " + error;
     }
+    afterSave_.clear();
     confirmClose_ = false;
 }
 
-void AdminView::onSettingsSaved(bool ok, const std::string &error)
+AdminView::Action AdminView::onSettingsSaved(bool ok, const std::string &error)
 {
     if (!ok) {
         message_ = "Saving settings.json failed: " + error;
-        return;
+        return {};
     }
     const Settings old = settings_;
     settings_ = src_.pending;
@@ -1275,15 +1317,22 @@ void AdminView::onSettingsSaved(bool ok, const std::string &error)
         if (before && after && app.name == before->name)
             app.name = after->name;
     }
-    // Cells already running a source whose command changed: Save restarts them.
+    // Cells already running a source whose command changed, or that was
+    // approved (a new hash): Save restarts them.
     bool restart = false;
     Profile saved;
     if (Profile::fromJson(savedJson_, &saved))
         for (const auto &app : saved.apps) {
             const CatalogApp *before = app.appId.empty() ? nullptr : old.find(app.appId);
             const CatalogApp *after = app.appId.empty() ? nullptr : settings_.find(app.appId);
-            restart = restart || (before && after && before->command != after->command);
+            restart = restart ||
+                      (before && after && (before->command != after->command || before->sha256 != after->sha256));
         }
+    // An applet approved just now: its hash is new.
+    const CatalogApp *savedSource = src_.pendingId.empty() ? nullptr : settings_.find(src_.pendingId);
+    const CatalogApp *oldSource = src_.pendingId.empty() ? nullptr : old.find(src_.pendingId);
+    const bool approved = savedSource && !savedSource->sha256.empty() &&
+                          (!oldSource || oldSource->sha256 != savedSource->sha256);
     restartPending_ = restartPending_ || restart;
     if (src_.open) {
         const CatalogApp *shown = src_.pendingId.empty() ? nullptr : settings_.find(src_.pendingId);
@@ -1317,8 +1366,26 @@ void AdminView::onSettingsSaved(bool ok, const std::string &error)
                 appScroll_ = std::max(0, found - list_.visible + 1);
             }
     }
-    message_ = std::string(src_.pendingId.empty() ? "Source deleted from settings.json." : "Source saved to settings.json.") +
-               src_.pendingNote + (restart ? " Press Save to restart the cells that use it." : "");
+    const std::string name = savedSource ? (savedSource->name.empty() ? savedSource->id : savedSource->name) : std::string();
+    if (restart && !dirty()) { // nothing else unsaved: the cells that use it start again now
+        Button save;
+        save.id = "save";
+        Action action = press(save);
+        if (action.kind == Action::Kind::Save) {
+            afterSave_ = message_ = (approved ? "Approved: '" + name + "' starts now in the cells that use it."
+                                 : std::string("Source saved; the cells that use it start again now.")) +
+                       src_.pendingNote;
+            return action;
+        }
+    }
+    if (approved && !restart)
+        message_ = "Approved: '" + name + "' can run. To show it: Done, click a cell, choose it, Save." + src_.pendingNote;
+    else if (approved)
+        message_ = "Approved: '" + name + "'. Press Save to start the cells that use it." + src_.pendingNote;
+    else
+        message_ = std::string(src_.pendingId.empty() ? "Source deleted from settings.json." : "Source saved to settings.json.") +
+                   src_.pendingNote + (restart ? " Press Save to restart the cells that use it." : "");
+    return {};
 }
 
 void AdminView::renderSource(ui::DisplayList *out) const
@@ -1328,8 +1395,7 @@ void AdminView::renderSource(ui::DisplayList *out) const
     const int tw = editor_.width - 2 * kMargin;
     const int tx = editor_.x + kMargin;
     if (!src_.chosen) { // only a strip that says what to do, in the editor's middle
-        const int sh = 2 * kMargin + 2 * m.lineHeight + 4;
-        const Rect strip{editor_.x, editor_.y + std::max(0, (editor_.height - sh) / 2), editor_.width, sh};
+        const Rect strip = sourceStrip();
         out->fill(strip, c::panel);
         out->frame(strip, c::edit, kEditFrame);
         out->text(tx, strip.y + kMargin, c::edit, fit("Edit sources (settings.json)", tw, m));
@@ -1391,9 +1457,9 @@ void AdminView::renderSource(ui::DisplayList *out) const
         else if (!applet->problem.empty())
             bad = true, state = applet->problem;
         else if (!entry || entry->sha256.empty())
-            state = "Not approved yet: Save approves apps/" + applet->folder + " as it is now.";
+            state = "Not approved yet: Approve lets apps/" + applet->folder + " run as it is now.";
         else if (entry->sha256 != applet->sha256)
-            bad = true, state = "apps/" + applet->folder + " has changed since it was approved: Save source approves this version.";
+            bad = true, state = "apps/" + applet->folder + " has changed since it was approved: Approve lets this version run.";
         else
             state = "Approved: apps/" + applet->folder + " is as it was approved.";
         if (applet && applet->problem.empty() && applet->networkFromOptions) {
@@ -1552,6 +1618,18 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
     // Which build this is, just above Save / Discard / Close.
     out->text(px, panel_.y + panel_.height - kMargin - (m.lineHeight + 12) - m.lineHeight - 6, c::textDim,
               fit("Version " + version(), pw, m));
+    // Each source's kind (web, stream, applet), where the list shows more than one.
+    std::map<std::string, std::string> tags;
+    std::set<std::string> kinds;
+    for (const auto &button : buttons())
+        if (button.id.rfind("app:", 0) == 0 && button.id.size() > 4)
+            if (const CatalogApp *app = settings_.find(button.id.substr(4))) {
+                tags[button.id] = sourceTag(*app);
+                if (!tags[button.id].empty())
+                    kinds.insert(tags[button.id]);
+            }
+    if (kinds.size() < 2)
+        tags.clear();
     bool headingDone = false;
     for (const auto &button : buttons()) {
         if (!headingDone && (button.id.rfind("app", 0) == 0 || button.id.rfind("tab:", 0) == 0 || button.id == "src-new")) {
@@ -1578,8 +1656,12 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
             dashedFrame(out, button.rect, c::edit, 2);
         const int textX = button.rect.x + 8;
         const int textY = button.rect.y + (button.rect.height - m.lineHeight) / 2;
+        const auto tag = tags.find(button.id);
+        const int tagW = tag == tags.end() || tag->second.empty() ? 0 : ui::textLength(tag->second) * m.charWidth + 8;
+        if (tagW > 0) // the kind, small and quiet at the right: a hint, not a choice
+            out->text(button.rect.x + button.rect.width - 8 - tagW + 8, textY, c::textDim, tag->second);
         out->text(textX, textY, button.enabled ? c::text : c::textDim,
-                  fit(button.label, button.rect.width - 16, m));
+                  fit(button.label, button.rect.width - 16 - tagW, m));
     }
 
     // The app list's scroll bar, when it does not all fit.

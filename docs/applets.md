@@ -121,9 +121,10 @@ like 12.”); lines never move for it.
 
 - **Its cell**: the browser window fills the cell; the page should fill the
   window (`html, body { height: 100% }`) and follow `resize`.
-- **Its options and its cell number**, as the page's query: the catalog entry
-  `["wonderwall:applet", "globe", "zoom=2", "focus=59.9,10.7"]` in cell 3 opens
-  `index.html?zoom=2&focus=59.9,10.7&cell=3&textSize=27`. Options are set in Admin View
+- **Its options, its cell number and its source's name**, as the page's query:
+  the catalog entry `{"name": "Globus", "command": ["wonderwall:applet", "globe",
+  "zoom=2", "focus=59.9,10.7"]}` in cell 3 opens
+  `index.html?zoom=2&focus=59.9,10.7&cell=3&textSize=27&source=Globus`. Options are set in Admin View
   (Edit sources: the folder, then `key=value` words).
 - **Its own browser profile per cell**: `localStorage` and IndexedDB survive a
   restart of the cell, and two cells running the same applet do not share them.
@@ -160,8 +161,15 @@ once it is approved:
 1. Put the folder in `apps/`.
 2. Admin View → **Edit sources** (beside the Application heading) says which applets in `apps/` are new.
    **+ New source**, **Type: Applet**, write the folder's name (and any
-   options), **Save new source**.
-3. Put it in a cell as any other app, and **Save**.
+   options), **Approve new source**. For a source that is in the catalog but
+   not approved yet (as the delivered channels are), choose it: its button
+   says **Approve**.
+3. Put it in a cell as any other app, and **Save**. **Done** (in the editor,
+   or beside the Application heading) ends Edit sources.
+
+An approval works at once: cells that already use the source start again
+with it (when nothing else in Admin View is unsaved; otherwise the next
+**Save** does it).
 
 Approving stores the folder's SHA-256 (every file's path, size and bytes) in
 the catalog entry:
@@ -174,8 +182,8 @@ the catalog entry:
 
 When a cell starts, WonderWall hashes the folder again. If anything was
 changed, added or removed since the approval, the cell does not start and
-says why; Admin View shows "changed since it was approved", and **Save
-source** approves the new version. So a file put into `apps/` cannot change
+says why; Admin View shows "changed since it was approved", and **Approve**
+lets the new version run. So a file put into `apps/` cannot change
 what an approved applet does without someone approving it again.
 
 What is approved is the folder's code. When several sources use the same
@@ -242,28 +250,47 @@ own in the catalog, with the stream in its options:
 ```json
 { "id": "tv-dw", "name": "DW News", "group": "TV",
   "command": ["wonderwall:applet", "tv",
-              "src=https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
-              "name=DW News"],
+              "src=https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8"],
   "sha256": "…" }
 ```
 
 | Option | |
 |---|---|
 | `src=` | The stream or video (required) |
-| `name=` | Shown in the cell while it connects or when it fails |
+| `name=` | Shown in the cell and its bar (default: the source's name in the catalog) |
 | `hosts=` | Other hosts the stream sends the player to, comma-separated (`*.cdn.example` for every name under it) |
 
 Add a channel in Admin View: Edit sources, + New source, Type: Applet,
-`tv src=https://... name=...`, Save new source. The delivered catalogs have
-DW News and France 24, not approved yet.
+`tv src=https://...` (and `hosts=...` if the test asks for it), Approve
+new source. A value can hold a space (`name=France 24`): a word without `=`
+goes on the option before it.
+
+The delivered catalogs have 19 news channels under **TV**, not approved
+yet: DW News, France 24 (English and French), Al Jazeera English,
+TRT World, BFM TV, TV5Monde Info, Tagesschau, Bloomberg TV, Newsmax, Cheddar
+News, NTD News (and UK), Arirang TV, Россия 24 (SD and HD), RBC TV, MIR 24
+and TASS. Each played from Norway when it was added (December 2026); stream
+addresses change, and Admin View's test says when one has. Approve one, and
+each of the others once: later versions of the player are then approved for
+all of them at once. The Mac catalog also has channels as web pages under
+TV. Where a tab mixes kinds, the app list tags each source quietly at its
+right: **web** (a web page), **stream** (the TV applet), **applet**. It is a
+hint, not a choice: people choose the channel.
 
 In the cell: the video fills it and keeps its shape (the applet wishes for
 16:9); the browser's own controls are not shown, so the cell looks the same
 on every wall. While the stream is not playing, the channel's name and why
 are shown in the wall's text and colors. A stream that fails, ends or stands
-still for 15 seconds is loaded again after 2, 4, 8 ... 60 seconds. When the
-browser does not let a page start with sound, it starts muted with a button
-(in Admin View's style) to hear it.
+still for 15 seconds is loaded again after 2, 4, 8 ... 60 seconds.
+
+While the mouse moves over the cell, a bar along its bottom shows the
+channel, its kind (**stream**) and the controls, in Admin View's look:
+**Reload**, and **Sound on/off** where WonderWall has no sound button of its
+own for the cell (on the Mac the one in the cell's corner decides what is
+heard, so the bar leaves it out). Three seconds after the mouse stops, the
+bar and the pointer go. When the browser does not let a page start with
+sound, it starts muted and the bar stays up with **Sound off** until it is
+clicked.
 
 **Admin View tests the stream** in the source editor, a second after its
 address stops changing: it fetches the playlist (and, for a master playlist,

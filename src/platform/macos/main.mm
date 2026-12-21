@@ -2702,7 +2702,9 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         } else {
             log("saving sources failed: %s", error.c_str());
         }
-        adminView->onSettingsSaved(ok, error);
+        const ww::AdminView::Action next = adminView->onSettingsSaved(ok, error); // a Save that starts the approved cells
+        if (next.kind != Kind::Nothing)
+            [self apply:next];
         break;
     }
     case Kind::RestartCell: supervisor->restart(action.cell, Clock::now()); break;

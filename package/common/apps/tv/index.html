@@ -5,7 +5,8 @@
      One approved applet serves every channel: each channel is a source in
      the catalog with its own options:
        src=https://.../index.m3u8   the stream (required)
-       name=DW News                 shown while it connects
+       name=...                     shown while it connects (default: the
+                                    source's name in the catalog)
        hosts=a.example,*.cdn.example  hosts the stream sends the player on to
      The applet reaches only the host of src and those in hosts= (app.json
      "network": "options"). Open index.html?src=... in a browser to try it. -->
@@ -21,7 +22,12 @@
   <div id="name" class="ww-display"></div>
   <div id="state" class="ww-small ww-dim"></div>
 </div>
-<button id="sound" class="ww-small" hidden>Sound off. Click to hear it.</button>
+<div id="bar" class="ww-small" hidden>
+  <span id="title"></span><span id="tag" class="ww-dim">stream</span>
+  <span class="space"></span>
+  <button id="reload" type="button">Reload</button>
+  <button id="sound" type="button" hidden>Sound off</button>
+</div>
 <script src="tv.js"></script>
 </body>
 </html>
