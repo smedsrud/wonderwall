@@ -17,6 +17,9 @@
 // app.json (all optional; anything else is refused, so a typo is noticed):
 //   { "name": "Globus", "group": "Verktøy", "description": "...", "network": false,
 //     "size": { "aspect": "16:9" or ["1:1", "2:1"], "minLines": 12, "text": "body" } }
+// "network": true reaches every address; "options" reaches only the hosts
+// the catalog entry names in its options (appletHosts), so one approved
+// applet (a video player) can serve many sources, each with only its own host.
 // "size" is a wish, not an order: the wall fits the cell to it the way it
 // fits a video, together with every other wish, as far as the grid allows.
 //
@@ -42,7 +45,8 @@ struct AppletInfo
     std::string name;        // app.json, or the folder's name
     std::string group;       // app.json; may be empty
     std::string description; // app.json; may be empty
-    bool network = false;    // app.json: may reach the network
+    bool network = false;    // app.json "network": true: may reach the whole network
+    bool networkFromOptions = false; // app.json "network": "options": only the hosts in the entry's options
     double aspectMin = 0, aspectMax = 0;           // app.json size.aspect (equal: one shape); 0: none
     int minLines = 0;                              // app.json size.minLines
     ui::TextLevel textLevel = ui::TextLevel::Body; // app.json size.text
@@ -77,6 +81,34 @@ bool parseAspect(const std::string &text, double *aspect);
 bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &appsFolder,
                    const CatalogApp &entry, int cell, const ui::Typography &typography,
                    std::vector<std::string> *out, std::string *error = nullptr, AppletInfo *info = nullptr);
+
+// The hosts an applet with "network": "options" may reach, from the catalog
+// entry's options: the host of every http(s) address given as a value
+// (src=https://cdn.example/live.m3u8), and the names in hosts=a.example,*.cdn.example
+// (for the hosts a stream sends the player on to). Lowercase, sorted, once
+// each. Only plain names with a dot are taken: no IP addresses, no localhost,
+// no address with a user name, and *. only before two or more labels.
+std::vector<std::string> appletHosts(const std::vector<std::string> &command);
+// A host name appletHosts takes (lowercase; "*.example.com" allowed).
+bool isAllowedHostName(const std::string &host);
+// "https://Cdn.Example:8443/live.m3u8" -> "cdn.example"; empty if it is not
+// an http(s) address, or carries a user name.
+std::string addressHost(const std::string &address);
+// Is `host` one of `allowed` (where "*.example.com" stands for every name under it)?
+bool hostAllowed(const std::string &host, const std::vector<std::string> &allowed);
+
+// What a browser command made by appletCommand lets the page reach:
+// everything (no closing flags), or, closed, only `hosts` (none: nothing).
+struct BrowserNetwork
+{
+    bool closed = false;
+    std::vector<std::string> hosts;
+};
+BrowserNetwork browserNetwork(const std::vector<std::string> &command);
+
+// WebKit content rules (macOS) for a closed page: every http(s) and ws(s)
+// load is blocked, except to `hosts`.
+std::string webKitNetworkRules(const std::vector<std::string> &hosts);
 
 // index.html with the wall's stylesheet linked first in its <head> (made if
 // it has none). `href` is where the stylesheet is, relative to index.html.

@@ -14,6 +14,7 @@
 // body (or small), source and time small.
 // Drawn by WonderWall itself; the platform fetches the feeds.
 
+#include "core/feed/fetcher.h"
 #include "core/feed/rss.h"
 #include "core/ui/display_list.h"
 
@@ -48,7 +49,7 @@ bool tickerAnimating(const Rect &area, std::size_t items, double seconds);
 // platform downloads (asynchronously) whatever due() returns and hands the
 // result to deliver(). Feeds refresh every 10 minutes; a failed fetch is
 // tried again after a minute and the stories already shown stay up.
-class TickerSource
+class TickerSource final : public feed::Fetcher
 {
 public:
     static constexpr double kRefreshSeconds = 600;
@@ -58,8 +59,10 @@ public:
 
     // Addresses to fetch now (the feeds, and their logos once a feed names
     // one); each is returned once until it is delivered.
-    std::vector<std::string> due(double now);
-    void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error, double now);
+    std::vector<std::string> due(double now) override;
+    void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
+                 double now) override;
+    const char *what() const noexcept override { return "feed"; }
 
     const std::vector<feed::Item> &items() const noexcept { return items_; }
     // What to show while there are no stories.

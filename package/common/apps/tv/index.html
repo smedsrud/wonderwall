@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- TV applet: a live stream (HLS, .m3u8) or a video file in a cell, played
+     by the cell's own browser (Safari's engine on the Mac, Chrome or Edge
+     elsewhere: both play HLS themselves, so there is no player library).
+     One approved applet serves every channel: each channel is a source in
+     the catalog with its own options:
+       src=https://.../index.m3u8   the stream (required)
+       name=DW News                 shown while it connects
+       hosts=a.example,*.cdn.example  hosts the stream sends the player on to
+     The applet reaches only the host of src and those in hosts= (app.json
+     "network": "options"). Open index.html?src=... in a browser to try it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TV</title>
+<link rel="stylesheet" href="tv.css">
+</head>
+<body class="ww-wall">
+<video id="video" autoplay playsinline></video>
+<div id="status" hidden>
+  <div id="name" class="ww-display"></div>
+  <div id="state" class="ww-small ww-dim"></div>
+</div>
+<button id="sound" class="ww-small" hidden>Sound off. Click to hear it.</button>
+<script src="tv.js"></script>
+</body>
+</html>

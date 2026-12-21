@@ -1,0 +1,7 @@
+{
+  "name": "TV",
+  "group": "TV",
+  "description": "A live stream (HLS, .m3u8) or a video file, played by the cell's own browser: no web page around it. Options: src=<the stream's address>, name=<shown while it connects>, hosts=<other hosts the stream sends the player to, comma-separated>. It reaches only those hosts.",
+  "network": "options",
+  "size": { "aspect": "16:9" }
+}

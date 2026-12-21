@@ -859,10 +859,10 @@ bool stopBuiltin(Cell &cell)
 
 // News feeds. http(s) is fetched with WinHTTP (part of Windows) on a short-
 // lived thread, which posts the result back to the control window; file:// is
-// read directly. Results go to the cell's TickerSource if the cell still
-// shows that ticker.
+// read directly. Results go to the fetcher (a cell's ticker, Admin View's
+// stream test) if it is still there.
 struct FeedResult {
-    std::weak_ptr<ww::ui::TickerSource> source;
+    std::weak_ptr<ww::feed::Fetcher> source;
     std::string url;
     bool ok = false;
     std::string body;
@@ -957,48 +957,63 @@ DWORD WINAPI fetchThread(void *param)
     return 0;
 }
 
+// What was fetched changes the wall (news) or Admin View (the stream test).
+void redrawAfterFetch()
+{
+    if (wall.window)
+        InvalidateRect(wall.window, nullptr, FALSE);
+    if (admin.open && admin.window)
+        InvalidateRect(admin.window, nullptr, FALSE);
+}
+
 void deliverFeed(FeedResult *result)
 {
     std::unique_ptr<FeedResult> owned(result);
     if (auto source = result->source.lock()) {
         source->deliver(result->url, result->ok, result->body, result->error, wallSeconds());
-        log(L"feed %ls: %ls", widen(result->url).c_str(), result->ok ? L"fetched" : widen(result->error).c_str());
-        if (wall.window)
-            InvalidateRect(wall.window, nullptr, FALSE);
+        log(L"%ls %ls: %ls", widen(source->what()).c_str(), widen(result->url).c_str(), result->ok ? L"fetched" : widen(result->error).c_str());
+        redrawAfterFetch();
+    }
+}
+
+// Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks for now.
+void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
+{
+    if (!fetcher)
+        return;
+    const double now = wallSeconds();
+    for (const std::string &url : fetcher->due(now)) {
+        if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
+            ww::NativeFileSystem fs;
+            std::string body, error;
+            const bool ok = fs.read(path, &body, &error);
+            fetcher->deliver(url, ok, body, error, now);
+            redrawAfterFetch();
+            continue;
+        }
+        if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+            fetcher->deliver(url, false, "", "not a web address", now);
+            redrawAfterFetch();
+            continue;
+        }
+        auto result = std::make_unique<FeedResult>();
+        result->source = fetcher;
+        result->url = url;
+        if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result.get(), 0, nullptr)) {
+            result.release(); // the thread owns it now
+            CloseHandle(thread);
+        } else {
+            fetcher->deliver(url, false, "", "cannot start a fetch thread", now);
+        }
     }
 }
 
 void startFetches()
 {
-    const double now = wallSeconds();
-    for (Cell &cell : cells) {
-        if (!cell.ticker)
-            continue;
-        for (const std::string &url : cell.ticker->due(now)) {
-            if (const std::string path = ww::feed::filePathOf(url); !path.empty()) {
-                ww::NativeFileSystem fs;
-                std::string body, error;
-                const bool ok = fs.read(path, &body, &error);
-                cell.ticker->deliver(url, ok, body, error, now);
-                if (wall.window)
-                    InvalidateRect(wall.window, nullptr, FALSE);
-                continue;
-            }
-            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
-                cell.ticker->deliver(url, false, "", "not a web address", now);
-                continue;
-            }
-            auto result = std::make_unique<FeedResult>();
-            result->source = cell.ticker;
-            result->url = url;
-            if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result.get(), 0, nullptr)) {
-                result.release(); // the thread owns it now
-                CloseHandle(thread);
-            } else {
-                cell.ticker->deliver(url, false, "", "cannot start a fetch thread", now);
-            }
-        }
-    }
+    for (Cell &cell : cells)
+        fetchFor(cell.ticker);
+    if (admin.open && admin.view) // Edit sources' stream test
+        fetchFor(admin.view->fetcher(wallSeconds()));
 }
 
 

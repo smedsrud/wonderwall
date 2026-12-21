@@ -14,6 +14,7 @@
 #include "core/settings/settings.h"
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/hls.h"
 #include "core/feed/rss.h"
 #include "core/ui/audio_focus.h"
 #include "core/ui/clock.h"
@@ -1843,6 +1844,163 @@ void testApplets()
     require(action.kind == AdminView::Action::Kind::SaveSettings &&
                 action.settings.find("notat-til-neste-skift")->sha256 == readApplet(fs, apps, "notes").sha256,
             "Save source approves the new version");
+
+    // One player, many channels: approving its new version approves it for
+    // every source that uses it, and Admin View tests the stream in src=.
+    fs.files[apps + "/tv/index.html"] = "<video></video>";
+    fs.files[apps + "/tv/app.json"] = R"({"network": "options"})";
+    const std::string tvOld = readApplet(fs, apps, "tv").sha256;
+    Settings channels = settings;
+    channels.apps.push_back({"dw", "DW", {"wonderwall:applet", "tv", "src=https://dw.example/live/index.m3u8"}, "TV", tvOld});
+    channels.apps.push_back({"f24", "France 24", {"wonderwall:applet", "tv", "src=https://f24.example/live.m3u8"}, "TV", tvOld});
+    channels.apps.push_back({"other", "Other", {"wonderwall:applet", "notes"}, "", readApplet(fs, apps, "notes").sha256});
+    require(channels.validate(&error), "two channels of one player are valid sources");
+    fs.files[apps + "/tv/index.html"] = "<video autoplay></video>";
+    const std::string tvNew = readApplet(fs, apps, "tv").sha256;
+    AdminView tv(profile, channels, {0, 0, 1920, 1080});
+    tv.setApplets(findApplets(fs, apps));
+    clickButton(tv, "sources");
+    clickButton(tv, "app:dw");
+    require(tv.editingSource() && tv.sourceId() == "dw" && tv.sourceDirty(), "a changed player can be approved again");
+    require(tv.fetcher(10) == nullptr && tv.fetcher(10.5) == nullptr, "the stream is tested once its address stands still");
+    const auto check = tv.fetcher(11.2);
+    require(check && check->due(11.2) == V{"https://dw.example/live/index.m3u8"} && check->due(11.3).empty(),
+            "then its playlist is fetched, once");
+    check->deliver("https://dw.example/live/index.m3u8", true,
+                   "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS=\"avc1.4D401F,mp4a.40.2\"\n"
+                   "low/index.m3u8\n"
+                   "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"hvc1.1.6.L120.90,mp4a.40.2\"\n"
+                   "hevc/index.m3u8\n"
+                   "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS=\"avc1.64001F,mp4a.40.2\"\n"
+                   "https://cdn.example/hd/index.m3u8\n",
+                   "", 11.5);
+    require(check->due(11.6) == V{"https://cdn.example/hd/index.m3u8"},
+            "a master playlist: the best variant every wall plays is tested (H.264 720p, not H.265 1080p)");
+    check->deliver("https://cdn.example/hd/index.m3u8", true,
+                   "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nseg2.ts\n", "", 12);
+    const auto &lines = std::static_pointer_cast<hls::StreamCheck>(check)->lines();
+    require(lines.size() == 3 && lines[0].text == "Stream: 1280x720, H.264 High 3.1 + AAC-LC, live." &&
+                lines[1].text == "Plays on every wall." && lines[2].problem &&
+                lines[2].text.find("add hosts=cdn.example") != std::string::npos,
+            "the test says what the stream is, and which host the source must let it reach");
+    auto saving = clickButton(tv, "src-save");
+    require(saving.kind == AdminView::Action::Kind::SaveSettings && saving.settings.find("dw")->sha256 == tvNew &&
+                saving.settings.find("f24")->sha256 == tvNew &&
+                saving.settings.find("other")->sha256 == readApplet(fs, apps, "notes").sha256,
+            "approving the player approves it for every channel, and nothing else");
+    tv.onSettingsSaved(true, "");
+    require(tv.message().find("1 other source") != std::string::npos, "Admin View says the other channel was approved too");
+}
+
+void testTvStreams()
+{
+    using V = std::vector<std::string>;
+    // The hosts an applet with "network": "options" may reach.
+    require(appletHosts({"wonderwall:applet", "tv", "src=https://Live.Example.com:8443/a.m3u8", "name=DW News",
+                         "hosts=cdn.example, *.akamaized.net,localhost,1.2.3.4,*.net,x@y.com"}) ==
+                V{"*.akamaized.net", "cdn.example", "live.example.com"},
+            "appletHosts: the host of src and the names in hosts=; no IP, localhost or too wide a wildcard");
+    require(appletHosts({"wonderwall:applet", "tv", "src=https://user@evil.example/a.m3u8", "src2=ftp://x.example/"}).empty(),
+            "appletHosts: no address with a user name, only http(s)");
+    require(hostAllowed("a.b.akamaized.net", {"*.akamaized.net"}) && !hostAllowed("akamaized.net", {"*.akamaized.net"}) &&
+                !hostAllowed("evilakamaized.net", {"*.akamaized.net"}) && hostAllowed("cdn.example", {"cdn.example"}),
+            "hostAllowed: a wildcard stands for the names under it");
+
+    MemoryFs fs;
+    const std::string apps = "/ww/apps";
+    fs.files[apps + "/tv/index.html"] = "<video></video>";
+    fs.files[apps + "/tv/app.json"] = R"({"network": "options", "size": {"aspect": "16:9"}})";
+    fs.files[apps + "/bad/index.html"] = "x";
+    fs.files[apps + "/bad/app.json"] = R"({"network": "some"})";
+    const AppletInfo tv = readApplet(fs, apps, "tv");
+    require(tv.problem.empty() && tv.networkFromOptions && !tv.network, "app.json: \"network\": \"options\"");
+    require(!readApplet(fs, apps, "bad").problem.empty(), "app.json: another word for network is refused");
+    Settings settings;
+    settings.apps = {{"web-1", "NRK", {"chromium", "--user-data-dir=/tmp/web-1", "--app=https://www.nrk.no"}, ""},
+                     {"dw", "DW", {"wonderwall:applet", "tv", "src=https://dw.example/live.m3u8", "hosts=*.cdn.example"}, "", tv.sha256},
+                     {"none", "None", {"wonderwall:applet", "tv"}, "", tv.sha256}};
+    V command;
+    std::string error;
+    const ui::Typography type = ui::typographyFor(0, 1080);
+    require(appletCommand(settings, fs, apps, settings.apps[1], 2, type, &command, &error), "a channel runs");
+    const auto has = [&](const std::string &arg) { return std::find(command.begin(), command.end(), arg) != command.end(); };
+    require(has("--proxy-server=127.0.0.1:9") && has("--proxy-bypass-list=<-loopback>;*.cdn.example;dw.example") &&
+                has("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.cdn.example, EXCLUDE dw.example") &&
+                has("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"),
+            "a channel's browser reaches only its hosts: they go straight, everything else to a closed port");
+    const BrowserNetwork network = browserNetwork(command);
+    require(network.closed && network.hosts == V{"*.cdn.example", "dw.example"}, "browserNetwork reads them back (macOS)");
+    require(appletCommand(settings, fs, apps, settings.apps[2], 2, type, &command, &error) &&
+                browserNetwork(command).closed && browserNetwork(command).hosts.empty(),
+            "options that name no host: no network at all");
+    require(!browserNetwork({"chromium", "--app=https://www.nrk.no"}).closed, "a web page is not closed");
+    const std::string rules = webKitNetworkRules({"dw.example", "*.cdn.example"});
+    json::Value parsed;
+    require(json::parse(rules, &parsed, &error) && parsed.isArray() && parsed.asArray().size() == 10, "WebKit rules are JSON");
+    require(webKitNetworkRules({}) == "[{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}},"
+                                      "{\"trigger\":{\"url-filter\":\"^wss?://\"},\"action\":{\"type\":\"block\"}}]",
+            "WebKit rules without hosts: http(s) and ws(s) blocked, a rule each (WebKit knows no a|b)");
+    require(rules.find("|") == std::string::npos && rules.find(")?") == std::string::npos &&
+                rules.find("\"^https?://dw\\\\.example/\"") != std::string::npos &&
+                rules.find("\"^wss?://dw\\\\.example:[0-9]+/\"") != std::string::npos &&
+                rules.find("\"^https?://[^/:@?#]+\\\\.cdn\\\\.example/\"") != std::string::npos &&
+                rules.find("ignore-previous-rules") != std::string::npos,
+            "WebKit rules: block everything, then let the hosts through (a port, nothing else after the name)");
+
+    // Playlists.
+    hls::Playlist playlist;
+    require(hls::parse("\xEF\xBB\xBF#EXTM3U\r\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en, main\",URI=\"audio/en.m3u8\"\r\n"
+                       "#EXT-X-STREAM-INF:BANDWIDTH=2141313,CODECS=\"avc1.4D4020,mp4a.40.2\",RESOLUTION=960x540,FRAME-RATE=50.000\r\n"
+                       "stream03/streamPlaylist.m3u8\r\n",
+                       &playlist, &error) &&
+                playlist.master && playlist.variants.size() == 1 && playlist.variants[0].width == 960 &&
+                playlist.variants[0].height == 540 && playlist.variants[0].bandwidth == 2141313 &&
+                playlist.variants[0].codecs == "avc1.4D4020,mp4a.40.2" && playlist.variants[0].frameRate == 50 &&
+                playlist.variants[0].uri == "stream03/streamPlaylist.m3u8" && playlist.others == V{"audio/en.m3u8"},
+            "hls: a master playlist (BOM, CRLF, quoted commas)");
+    require(hls::parse("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k\"\n"
+                       "#EXTINF:10.0,\na.ts\n#EXTINF:5.5,\nb.ts\n#EXT-X-ENDLIST\n",
+                       &playlist, &error) &&
+                !playlist.master && playlist.segments == V{"a.ts", "b.ts"} && playlist.ended &&
+                std::fabs(playlist.duration - 15.5) < 1e-9 && playlist.keyMethod == "AES-128" &&
+                playlist.extras == V{"https://keys.example/k"},
+            "hls: a media playlist with a key and an end");
+    require(!hls::parse("<html>", &playlist, &error) && error.find("#EXTM3U") != std::string::npos,
+            "hls: a web page is not a playlist");
+    require(!hls::parse("#EXTM3U\n#EXT-X-VERSION:3\n", &playlist, &error), "hls: a playlist of nothing");
+    require(hls::resolve("https://a.example/live/x/index.m3u8?t=1", "02/p.m3u8") == "https://a.example/live/x/02/p.m3u8" &&
+                hls::resolve("https://a.example/live/index.m3u8", "/root.m3u8") == "https://a.example/root.m3u8" &&
+                hls::resolve("https://a.example/live/index.m3u8", "//b.example/c.m3u8") == "https://b.example/c.m3u8" &&
+                hls::resolve("https://a.example/live/index.m3u8", "http://f.example/x.m3u8") == "http://f.example/x.m3u8" &&
+                hls::resolve("https://a.example", "p.m3u8") == "https://a.example/p.m3u8",
+            "hls: addresses relative to the playlist");
+    require(hls::describeCodecs("avc1.64001f,mp4a.40.2") == "H.264 High 3.1 + AAC-LC" &&
+                hls::describeCodecs("avc1.4D401E, mp4a.40.5") == "H.264 Main 3.0 + HE-AAC" &&
+                hls::describeCodecs("hvc1.1.6.L120.90,ec-3") == "H.265 (HEVC) + E-AC-3",
+            "hls: formats in words");
+    require(hls::playsEverywhere("avc1.64001f,mp4a.40.2") && hls::playsEverywhere("avc1.42E01E,mp4a.40.34") &&
+                !hls::playsEverywhere("hvc1.1.6.L120.90,mp4a.40.2") && !hls::playsEverywhere("avc1.6E0028") &&
+                !hls::playsEverywhere("avc1.64001f,ac-3") && !hls::playsEverywhere(""),
+            "hls: every wall plays H.264 (to High) with AAC or MP3, nothing else for sure");
+
+    hls::StreamCheck down("https://dw.example/live.m3u8", {"dw.example"});
+    require(down.due(0) == V{"https://dw.example/live.m3u8"}, "a stream test fetches the playlist");
+    down.deliver("https://dw.example/live.m3u8", false, "", "HTTP 404", 1);
+    require(down.state() == hls::StreamCheck::State::Problem && down.lines()[0].text == "Cannot reach the stream: HTTP 404.",
+            "a stream that is not there");
+    hls::StreamCheck drm("https://dw.example/live.m3u8", {"dw.example"});
+    drm.due(0);
+    drm.deliver("https://dw.example/live.m3u8", true,
+                "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:6,\na.ts\n", "", 1);
+    require(drm.state() == hls::StreamCheck::State::Problem && drm.lines().back().text.find("encrypted") != std::string::npos,
+            "an encrypted (DRM) stream does not play");
+    hls::StreamCheck vod("https://dw.example/film.m3u8", {"dw.example"});
+    vod.due(0);
+    vod.deliver("https://dw.example/film.m3u8", true, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:600,\na.ts\n#EXTINF:600,\nb.ts\n#EXT-X-ENDLIST\n",
+                "", 1);
+    require(vod.state() == hls::StreamCheck::State::Fine && vod.lines()[0].text == "Stream: a video of 20 min." &&
+                vod.lines()[1].text.find("does not say its formats") != std::string::npos,
+            "a playlist of parts: its length, and that it does not say its formats");
 }
 
 void testFitting()
@@ -3514,6 +3672,7 @@ int main()
     testAppletFit();
     testFeedBranding();
     testTestApplets();
+    testTvStreams();
     testFitting();
     testConfigCli();
     testPngDecoder();

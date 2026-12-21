@@ -230,6 +230,47 @@ void AdminView::setApplets(std::vector<AppletInfo> applets)
     applets_ = std::move(applets);
 }
 
+std::shared_ptr<feed::Fetcher> AdminView::fetcher(double now)
+{
+    std::string src;
+    std::vector<std::string> hosts;
+    if (editingSource() && src_.draft.kind == SourceKind::Applet) {
+        const AppletInfo *applet = foundApplet(src_.draft.address);
+        std::vector<std::string> command;
+        std::string unused;
+        if (applet && applet->problem.empty() && applet->networkFromOptions &&
+            sourceCommand(settings_, src_.draft.kind, "stream-test", src_.draft.address, nullptr, "", &command, &unused)) {
+            for (std::size_t i = 2; i < command.size(); ++i)
+                if (command[i].rfind("src=", 0) == 0)
+                    src = command[i].substr(4);
+            hosts = appletHosts(command);
+        }
+    }
+    std::string lowered = src;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lowered.find(".m3u8") == std::string::npos) { // only playlists: a video file is not fetched whole
+        streamCheck_.reset();
+        streamKey_.clear();
+        return nullptr;
+    }
+    if (streamCheck_ && streamCheck_->src() == src && streamCheck_->allowed() == hosts)
+        return streamCheck_;
+    std::string key = src;
+    for (const auto &host : hosts)
+        key += "\n" + host;
+    if (key != streamKey_) { // changed: wait until it stands still (no fetch per key press)
+        streamKey_ = key;
+        streamKeySince_ = now;
+        streamCheck_.reset();
+        return nullptr;
+    }
+    if (now - streamKeySince_ < 1.0)
+        return nullptr;
+    streamCheck_ = std::make_shared<hls::StreamCheck>(src, hosts);
+    return streamCheck_;
+}
+
 const AppletInfo *AdminView::foundApplet(const std::string &address) const
 {
     const std::string folder = trim(address).substr(0, trim(address).find_first_of(" \t"));
@@ -908,6 +949,7 @@ AdminView::Action AdminView::saveCatalog(Settings next, std::string showAfter, c
             }
     src_.pending = next;
     src_.pendingId = std::move(showAfter);
+    src_.pendingNote.clear();
     action.kind = Action::Kind::SaveSettings;
     action.settings = std::move(next);
     message_ = "Saving settings.json...";
@@ -1033,6 +1075,28 @@ AdminView::Action AdminView::pressSource(const Button &button)
                 if (it->group == app.group)
                     last = it + 1;
             next.apps.insert(last, std::move(app));
+        }
+        // What is approved is the folder's code, not the source: every other
+        // approved source with the same folder (one video player, many
+        // channels) gets the new version too.
+        if (src_.draft.kind == SourceKind::Applet) {
+            const CatalogApp *saved = next.find(newId);
+            int others = 0;
+            for (auto &other : next.apps)
+                if (saved && other.id != newId && !other.sha256.empty() && other.sha256 != saved->sha256 &&
+                    other.command.size() >= 2 && other.command[0] == kAppletCommand &&
+                    other.command[1] == saved->command[1]) {
+                    other.sha256 = saved->sha256;
+                    ++others;
+                }
+            if (others > 0) {
+                const std::string note = " This version of apps/" + saved->command[1] + " is approved for " +
+                                         std::to_string(others) + " other source" + (others == 1 ? "" : "s") + " too.";
+                Action saving = saveCatalog(std::move(next), newId, "save the source");
+                if (saving.kind == Action::Kind::SaveSettings)
+                    src_.pendingNote = note;
+                return saving;
+            }
         }
         return saveCatalog(std::move(next), newId, "save the source");
     }
@@ -1254,7 +1318,7 @@ void AdminView::onSettingsSaved(bool ok, const std::string &error)
             }
     }
     message_ = std::string(src_.pendingId.empty() ? "Source deleted from settings.json." : "Source saved to settings.json.") +
-               (restart ? " Press Save to restart the cells that use it." : "");
+               src_.pendingNote + (restart ? " Press Save to restart the cells that use it." : "");
 }
 
 void AdminView::renderSource(ui::DisplayList *out) const
@@ -1332,14 +1396,35 @@ void AdminView::renderSource(ui::DisplayList *out) const
             bad = true, state = "apps/" + applet->folder + " has changed since it was approved: Save source approves this version.";
         else
             state = "Approved: apps/" + applet->folder + " is as it was approved.";
-        if (applet && applet->problem.empty())
+        if (applet && applet->problem.empty() && applet->networkFromOptions) {
+            std::vector<std::string> words;
+            std::string unused;
+            sourceCommand(settings_, d.kind, id, d.address, nullptr, "", &words, &unused);
+            std::string hosts;
+            for (const auto &host : appletHosts(words))
+                hosts += (hosts.empty() ? "" : ", ") + host;
+            state += hosts.empty() ? "  It reaches only hosts its options name, and they name none: no network."
+                                   : "  It reaches only " + hosts + ".";
+        } else if (applet && applet->problem.empty()) {
             state += applet->network ? "  It asks for network access." : "  No network.";
+        }
         out->text(tx, hy, bad ? c::problem : c::textDim, fit(state, tw, m));
         hy += m.lineHeight;
         std::string found;
         for (const auto &a : applets_)
             found += (found.empty() ? "" : ", ") + a.folder;
         out->text(tx, hy, c::textDim, fit("In apps/: " + (found.empty() ? std::string("(nothing)") : found), tw, m));
+        if (streamCheck_) { // the stream its src= names, tested
+            hy += m.lineHeight;
+            if (streamCheck_->state() == hls::StreamCheck::State::Checking)
+                out->text(tx, hy, c::textDim, fit("Testing the stream...", tw, m));
+            for (const auto &line : streamCheck_->lines()) {
+                out->text(tx, hy, line.problem ? c::problem : c::running, fit(line.text, tw, m));
+                hy += m.lineHeight;
+            }
+            if (!streamCheck_->lines().empty())
+                hy -= m.lineHeight;
+        }
     } else if (sourceCommand(settings_, d.kind, id, d.address, base ? &base->command : nullptr, src_.baseId, &command,
                              &problem))
         out->text(tx, hy, c::textDim, fit("Runs: " + formatCommand(command), tw, m));

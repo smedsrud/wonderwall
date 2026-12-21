@@ -52,7 +52,7 @@ shows as broken in Admin View), so a typo is noticed rather than ignored.
 | `name` | text, ≤ 200 | The name in Admin View when it is approved (default: the folder's name) |
 | `group` | text, ≤ 200 | Its tab in the app list, when Admin View's group field is left empty |
 | `description` | text, ≤ 1000 | What it does |
-| `network` | true/false | May reach the network (default false: no network at all) |
+| `network` | true, false or `"options"` | `true`: may reach the whole network. `"options"`: only the hosts its catalog entry names in its options (below). Default false: no network at all |
 | `size` | object | What the applet would like for its cell (below) |
 
 ### size: a wish, not an order
@@ -133,6 +133,14 @@ like 12.”); lines never move for it.
 - **No network**, unless `app.json` has `"network": true`: the browser is
   started with every address going to a closed port. Admin View says when an
   applet asks for the network.
+- **Only its own hosts** with `"network": "options"`: the host of every
+  http(s) address among the catalog entry's options (`src=https://cdn.example/live.m3u8`)
+  and the names in `hosts=a.example,*.cdn.example` go straight; everything
+  else goes to the closed port, as without network. One approved applet can
+  so serve many sources, each with only its own hosts (the TV applet below).
+  Only plain names with a dot count: no IP addresses, no `localhost`, no
+  address with a user name, and `*.` only before two or more labels. Admin
+  View says which hosts a source reaches.
 - **No other local files**: the page loads its own files with `<script src>`,
   `<link>` and `<img>`, but the browser refuses `fetch()` and XMLHttpRequest of
   `file://` addresses. Put data in a `.js` file (`const pins = [...]`).
@@ -170,6 +178,11 @@ says why; Admin View shows "changed since it was approved", and **Save
 source** approves the new version. So a file put into `apps/` cannot change
 what an approved applet does without someone approving it again.
 
+What is approved is the folder's code. When several sources use the same
+folder (one player, many channels), approving a new version for one of them
+approves it for every other source that had approved the folder before, and
+Admin View says so. A source that was never approved stays unapproved.
+
 `"allowCatalogEdit": false` in `settings.json` removes Edit sources: applets
 can then only be approved by writing the entry (and its hash) into the file.
 `apps/` lies next to `settings.json` and should be as locked down as it:
@@ -199,15 +212,77 @@ for browser profiles, as the delivered catalogs do). The command: the browser an
 `--proxy-server=127.0.0.1:9 --proxy-bypass-list=<-loopback>
 --host-resolver-rules="MAP * ~NOTFOUND"
 --force-webrtc-ip-handling-policy=disable_non_proxied_udp` (WebRTC may not
-send UDP past the proxy). It is supervised, placed and
+send UDP past the proxy). With `"network": "options"` the same flags,
+with the hosts added: `--proxy-bypass-list=<-loopback>;HOST;...` and
+`--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE HOST, ..."`. It is supervised, placed and
 restarted like any other app.
 
 On macOS the page runs in WonderWall's own web view instead; without
-network, every http(s) and ws(s) load is blocked there.
+network, every http(s) and ws(s) load is blocked there by WebKit content
+rules, and with `"network": "options"` every load but to the hosts (a rule
+per scheme: WebKit's rules know no `a|b`). The rules cover the video
+player's own loads too: a stream that sends the player to a host it was not
+given does not play.
 
 Limits: at most 2000 files, 64 MB and 8 folder levels per applet; files
 named `.DS_Store`, `Thumbs.db` and `desktop.ini` are not part of it, and a
 folder `__wonderwall__` is WonderWall's (an applet with one is refused).
+
+## TV: live streams without the web page around them
+
+`apps/tv/` (in the package) plays a live stream (HLS, `.m3u8`) or a video file
+in a `<video>`, nothing else: no channel web page with its scripts, ads and
+trackers, and a network that reaches only the stream's own hosts
+(`"network": "options"`). The cell's browser plays HLS itself (Safari's
+engine on the Mac, Chrome and Edge elsewhere), so there is no player library.
+
+One approved applet serves every channel. Each channel is a source of its
+own in the catalog, with the stream in its options:
+
+```json
+{ "id": "tv-dw", "name": "DW News", "group": "TV",
+  "command": ["wonderwall:applet", "tv",
+              "src=https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
+              "name=DW News"],
+  "sha256": "…" }
+```
+
+| Option | |
+|---|---|
+| `src=` | The stream or video (required) |
+| `name=` | Shown in the cell while it connects or when it fails |
+| `hosts=` | Other hosts the stream sends the player to, comma-separated (`*.cdn.example` for every name under it) |
+
+Add a channel in Admin View: Edit sources, + New source, Type: Applet,
+`tv src=https://... name=...`, Save new source. The delivered catalogs have
+DW News and France 24, not approved yet.
+
+In the cell: the video fills it and keeps its shape (the applet wishes for
+16:9); the browser's own controls are not shown, so the cell looks the same
+on every wall. While the stream is not playing, the channel's name and why
+are shown in the wall's text and colors. A stream that fails, ends or stands
+still for 15 seconds is loaded again after 2, 4, 8 ... 60 seconds. When the
+browser does not let a page start with sound, it starts muted with a button
+(in Admin View's style) to hear it.
+
+**Admin View tests the stream** in the source editor, a second after its
+address stops changing: it fetches the playlist (and, for a master playlist,
+the variant a wall will play: the best one in H.264) and says
+
+- what it is: `Stream: 1280x720, H.264 High 3.1 + AAC-LC, live.`;
+- whether every wall plays it: H.264 (up to High) with AAC or MP3 does.
+  H.265, AV1, AC-3 and the like depend on the browser and the machine, so
+  they are reported as a problem;
+- if it is encrypted with DRM (SAMPLE-AES), which a wall cannot play;
+- which hosts the playlists send the player to that the source does not let
+  it reach, with the `hosts=` to add;
+- why it cannot be reached (`HTTP 400` and the like). Stream addresses
+  change; the test shows it before the wall does.
+
+The test reads only playlists (`.m3u8`), never a video file, through the same
+fetching as the news feeds. Redirects are followed there but are not checked
+against `hosts=`: a stream whose address redirects to another host needs that
+host in `hosts=` too.
 
 ## A browser per cell
 
