@@ -71,6 +71,25 @@ jobs:
           path: WonderWall-macos-arm64.tar.gz
           if-no-files-found: error
           retention-days: 30
+      # The lite build: TV static as the only scramble, no pictures (about a third the size).
+      - name: Lite build (macOS arm64)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S . -B build-lite -DCMAKE_BUILD_TYPE=Release -DWONDERWALL_LITE=ON
+          cmake --build build-lite --config Release --parallel
+          ctest --test-dir build-lite -C Release --output-on-failure
+          cmake --install build-lite --config Release --prefix dist-lite/WonderWall --strip
+          test -x dist-lite/WonderWall/wonderwall
+          test ! -e dist-lite/WonderWall/scramble-v1.png
+          tar -C dist-lite -czf WonderWall-macos-arm64-lite.tar.gz WonderWall
+      - name: Keep the macOS lite build (arm64)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wonderwall-macos-arm64-lite
+          path: WonderWall-macos-arm64-lite.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   core-sanitizers:
     runs-on: ubuntu-24.04
