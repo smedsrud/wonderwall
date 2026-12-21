@@ -1080,6 +1080,19 @@ void testSourceEditor()
         require(!buttonShown(view, "sources"), "no Edit sources button when settings forbid it");
     }
 
+    { // no source chosen: the strip in the editor's middle has its own Close, as Done
+        AdminView v(profile, settings, screen);
+        clickButton(v, "sources");
+        clickButton(v, "src-close");
+        require(v.editingSources() && !v.editingSource() && buttonShown(v, "src-done") && !buttonShown(v, "src-save"),
+                "with no source chosen, the strip shows Close");
+        const Rect d = rectOfButton(v, "src-done"), e = v.editorRect();
+        require(d.x >= e.x && d.x + d.width <= e.x + e.width && d.y >= e.y && d.y + d.height <= e.y + e.height,
+                "the strip's Close lies in the editor");
+        clickButton(v, "src-done");
+        require(!v.editingSources() && buttonShown(v, "sources"), "the strip's Close leaves edit mode, like Done");
+    }
+
     AdminView view(profile, settings, screen);
     require(buttonShown(view, "app:") && !buttonShown(view, "src-new"), "normally the list starts with (none)");
     clickButton(view, "sources");

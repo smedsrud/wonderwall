@@ -39,6 +39,14 @@ void dashedFrame(ui::DisplayList *out, const Rect &r, ui::Color color, int t)
     }
 }
 
+// Edit sources with no source chosen: only a strip in the editor's middle
+// that says what to do, with its own Close.
+Rect sourceStrip(const Rect &editor, int lineHeight)
+{
+    const int sh = 2 * kMargin + 2 * lineHeight + 4;
+    return {editor.x, editor.y + std::max(0, (editor.height - sh) / 2), editor.width, sh};
+}
+
 bool contains(const Rect &r, int x, int y)
 {
     return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
@@ -477,6 +485,11 @@ std::vector<AdminView::Button> AdminView::buttons() const
     list.push_back({"discard", "Discard", {x + thirdW + kGap, bottom, thirdW, h}, dirty()});
     list.push_back({"close", "Close", {x + 2 * (thirdW + kGap), bottom, thirdW, h}, true});
 
+    if (editing && !src_.chosen) { // the strip's Close: leaves edit mode, like Done
+        const Rect strip = sourceStrip(editor_, metrics_.lineHeight);
+        const int w = ui::textLength("Close") * metrics_.charWidth + 32;
+        list.push_back({"src-done", "Close", {strip.x + strip.width - kMargin - w, strip.y + (strip.height - h) / 2, w, h}, true});
+    }
     if (editing && src_.chosen) { // the editor's own buttons, at its bottom
         const int bw = (editor_.width - 2 * kMargin - 4 * kGap) / 5;
         const int by = editor_.y + editor_.height - kMargin - h;
@@ -722,7 +735,7 @@ AdminView::Action AdminView::press(const Button &button)
         return action;
     }
     confirmQuit_ = false; // any other button: no longer about to quit
-    if (button.id == "sources") {
+    if (button.id == "sources" || button.id == "src-done") {
         if (src_.open) {
             if (!leaveDraft(button.id))
                 return action;
@@ -1264,13 +1277,14 @@ void AdminView::renderSource(ui::DisplayList *out) const
     const int tw = editor_.width - 2 * kMargin;
     const int tx = editor_.x + kMargin;
     if (!src_.chosen) { // only a strip that says what to do, in the editor's middle
-        const int sh = 2 * kMargin + 2 * m.lineHeight + 4;
-        const Rect strip{editor_.x, editor_.y + std::max(0, (editor_.height - sh) / 2), editor_.width, sh};
+        const Rect strip = sourceStrip(editor_, m.lineHeight);
+        const int closeW = ui::textLength("Close") * m.charWidth + 32; // the strip's Close (buttons())
+        const int sw = std::max(0, tw - closeW - kGap);
         out->fill(strip, c::panel);
         out->frame(strip, c::edit, kEditFrame);
-        out->text(tx, strip.y + kMargin, c::edit, fit("Edit sources (settings.json)", tw, m));
+        out->text(tx, strip.y + kMargin, c::edit, fit("Edit sources (settings.json)", sw, m));
         out->text(tx, strip.y + kMargin + m.lineHeight + 4, c::textDim,
-                  fit("Choose a source in the app list at the right (tabs: groups), or + New source.", tw, m));
+                  fit("Choose a source in the app list at the right (tabs: groups), or + New source.", sw, m));
         return;
     }
     out->fill(editor_, c::panel);
