@@ -145,10 +145,17 @@ if(TARGET wonderwall)
     endif()
     install(TARGETS wonderwall RUNTIME DESTINATION .)
     if(WONDERWALL_LITE) # only TV static: the pictures and the crawl text stay out
-        install(DIRECTORY package/common/ DESTINATION . PATTERN "scramble-*" EXCLUDE)
+        install(DIRECTORY package/common/ DESTINATION . PATTERN "scramble-*" EXCLUDE PATTERN "README.txt" EXCLUDE)
     else()
-        install(DIRECTORY package/common/ DESTINATION .)
+        install(DIRECTORY package/common/ DESTINATION . PATTERN "README.txt" EXCLUDE)
     endif()
+    # README.txt names the build under its title, so a folder on a disk can be
+    # matched to its download without starting the program.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS package/common/README.txt)
+    file(READ package/common/README.txt _readme)
+    string(REGEX REPLACE "^(WonderWall\r?\n=+\r?\n)" "\\1\nBuild: ${WW_VERSION_TEXT}\n" _readme "${_readme}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/README.txt "${_readme}")
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/README.txt DESTINATION .)
     install(DIRECTORY package/${_package_dir}/ DESTINATION . USE_SOURCE_PERMISSIONS)
 endif()
 
