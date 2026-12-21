@@ -1305,8 +1305,12 @@ void writeStatus()
             std::fprintf(file, "ticker %d items=%d status=\"%s\"\n", cell.id, static_cast<int>(cell.ticker->items().size()),
                          quoteFree(cell.ticker->status()).c_str());
     }
-    std::fclose(file);
-    MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING); // atomic
+    // Put in place only when written whole: a failed write (a full disk)
+    // leaves the last status.
+    const bool written = !std::ferror(file);
+    if (std::fclose(file) != 0 || !written ||
+        !MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING)) // atomic
+        DeleteFileW(tmp.c_str());
 }
 
 // Commands from another Windows session (an SSH login cannot reach this

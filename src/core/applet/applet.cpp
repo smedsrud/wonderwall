@@ -238,7 +238,7 @@ std::string sha256Hex(const std::string &bytes)
     std::string out;
     char piece[9];
     for (const std::uint32_t v : h) {
-        std::snprintf(piece, sizeof piece, "%08x", static_cast<unsigned>(v));
+        (void)std::snprintf(piece, sizeof piece, "%08x", static_cast<unsigned>(v));
         out += piece;
     }
     return out;
@@ -407,7 +407,6 @@ bool appletCommand(const Settings &settings, FileSystem &fs, const std::string &
     // older version's files.
     const std::string copy = join(join(profileDir, "WonderWall-applet"),
                                   applet.sha256.substr(0, 16) + "-t" + std::to_string(typography.body));
-    std::string html;
     for (const auto &[path, bytes] : files) {
         std::string content = bytes;
         if (path == "index.html")

@@ -73,7 +73,7 @@ int construct(Huffman *h, const short *length, int n)
     }
     std::array<short, kMaxBits + 1> offs{};
     for (int len = 1; len < kMaxBits; ++len)
-        offs[static_cast<std::size_t>(len + 1)] =
+        offs[static_cast<std::size_t>(len) + 1] =
             static_cast<short>(offs[static_cast<std::size_t>(len)] + h->count[static_cast<std::size_t>(len)]);
     for (int s = 0; s < n; ++s) {
         if (length[s] != 0)
@@ -91,7 +91,7 @@ int decode(Bits *s, const Huffman &h)
             return -1;
         const int count = h.count[static_cast<std::size_t>(len)];
         if (code - count < first)
-            return h.symbol[static_cast<std::size_t>(index + (code - first))];
+            return h.symbol[static_cast<std::size_t>(index) + static_cast<std::size_t>(code - first)];
         index += count;
         first += count;
         first <<= 1;
@@ -127,7 +127,7 @@ bool codes(Bits *s, std::vector<std::uint8_t> *out, std::size_t limit, const Huf
             symbol = decode(s, distcode);
             if (symbol < 0 || symbol >= 30)
                 return false;
-            const std::size_t dist = static_cast<std::size_t>(kDistBase[symbol] + s->bit(kDistExtra[symbol]));
+            const std::size_t dist = static_cast<std::size_t>(kDistBase[symbol]) + static_cast<std::size_t>(s->bit(kDistExtra[symbol]));
             if (s->overrun || dist > out->size() || out->size() + static_cast<std::size_t>(len) > limit)
                 return false;
             const std::size_t from = out->size() - dist;
@@ -350,7 +350,7 @@ bool decodePng(std::string_view data, Rgba *out, std::string *error, int maxSide
         return fail(error, "palette PNG without a palette");
 
     const int channels = colorType == 0 ? 1 : colorType == 2 ? 3 : colorType == 3 ? 1 : colorType == 4 ? 2 : 4;
-    const std::size_t bitsPerPixel = static_cast<std::size_t>(channels * depth);
+    const std::size_t bitsPerPixel = static_cast<std::size_t>(channels) * static_cast<std::size_t>(depth);
     const std::size_t rowBytes = (static_cast<std::size_t>(width) * bitsPerPixel + 7) / 8;
     const std::size_t bpp = std::max<std::size_t>(1, bitsPerPixel / 8);
     const std::size_t expected = static_cast<std::size_t>(height) * (rowBytes + 1);
@@ -737,7 +737,7 @@ std::vector<std::uint8_t> brokenLcd(int w, int h, std::uint32_t seed)
         const double y = cy + c.between(-radius, radius) * 0.8, length = c.w * c.between(0.15, 0.7);
         for (int k = 0; k < static_cast<int>(length); ++k) {
             const double x = right ? cx - k : cx + k;
-            c.blend(static_cast<int>(x), static_cast<int>(y), 0, 0, 0, 0.9 * (1 - k / length));
+            c.blend(static_cast<int>(x), static_cast<int>(y), 0.0, 0.0, 0.0, 0.9 * (1 - k / length));
         }
     }
     inkBlot(c, cx, cy, radius, 0.6);

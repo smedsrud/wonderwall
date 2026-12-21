@@ -10,7 +10,7 @@ namespace {
 std::string hex(Color c)
 {
     char out[8];
-    std::snprintf(out, sizeof out, "#%02x%02x%02x", c.r, c.g, c.b);
+    (void)std::snprintf(out, sizeof out, "#%02x%02x%02x", c.r, c.g, c.b);
     return out;
 }
 

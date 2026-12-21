@@ -59,6 +59,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <cerrno>
+#include <charconv>
+#include <string_view>
 #include <ctime>
 #include <cstdarg>
 #include <chrono>
@@ -68,6 +70,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <memory>
 #include <sstream>
@@ -203,15 +206,17 @@ Atom aNetClientList, aWmProtocols, aWmDeleteWindow, aWmTakeFocus, aNetWmStateFoc
     aNetWmFrameDrawn, aNetWmStateMaxVert, aNetWmStateMaxHorz;
 Atom aNetWmPid, aNetWmState, aNetWmStateFullscreen, aNetSupported, aNetSupportingWmCheck, aNetWmName, aUtf8String;
 
+// printf-style on purpose: the format attribute has the compiler check every
+// call against its arguments.
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void log(const char *fmt, ...)
+void log(const char *fmt, ...) // NOLINT(cert-dcl50-cpp)
 {
     char text[2048];
     va_list args;
     va_start(args, fmt);
-    std::vsnprintf(text, sizeof text, fmt, args);
+    (void)std::vsnprintf(text, sizeof text, fmt, args);
     va_end(args);
-    std::fprintf(stderr, "[wonderwall] %s\n", text);
+    (void)std::fprintf(stderr, "[wonderwall] %s\n", text);
     logFile.write(text);
 }
 
@@ -480,6 +485,14 @@ void crawlFrameFor(Mask &m)
 }
 
 // Makes the mask's look (files are read now, so a replaced one shows).
+// Where the static starts and how a picture is broken: only looks, but not
+// the same from one start to the next.
+std::uint32_t randomNumber()
+{
+    static std::mt19937 generator{std::random_device{}()};
+    return static_cast<std::uint32_t>(generator());
+}
+
 void planMask(Mask &m)
 {
     if (m.picture != None)
@@ -502,7 +515,7 @@ void planMask(Mask &m)
             file.c_str(), error.c_str());
     const int w = std::max(1, m.rect.width), h = std::max(1, m.rect.height);
     GC gc = XCreateGC(dpy, m.window, 0, nullptr); // plain fills: stoyGc tiles
-    m.picture = pixmapFromBgra(ww::image::stoyPicture(m.look, w, h, static_cast<std::uint32_t>(std::rand()), png), w, h, gc);
+    m.picture = pixmapFromBgra(ww::image::stoyPicture(m.look, w, h, randomNumber(), png), w, h, gc);
     XFreeGC(dpy, gc);
 }
 
@@ -523,7 +536,7 @@ void drawStoy(bool next = false)
 {
     if (next && !stoyTiles.empty() && stoyGc) {
         XSetTile(dpy, stoyGc, stoyTiles[stoyFrame++ % stoyTiles.size()]);
-        XSetTSOrigin(dpy, stoyGc, std::rand() % 256, std::rand() % 256);
+        XSetTSOrigin(dpy, stoyGc, static_cast<int>(randomNumber() % 256), static_cast<int>(randomNumber() % 256));
     }
     for (const Mask &m : cellMasks)
         drawMask(m);
@@ -1130,7 +1143,7 @@ void readInbox()
         log("control: ignored %s: %s", inbox.c_str(), error.c_str());
         text.clear();
     }
-    std::remove(taken.c_str());
+    (void)std::remove(taken.c_str());
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
@@ -1238,50 +1251,54 @@ void writeStatus()
         return;
     const std::string path = controlPath + ".status";
     const std::string tmp = path + ".tmp";
-    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
-    if (!file)
-        return;
+    const auto number = [](long v) { return std::to_string(v); };
+    const auto rect = [&](const ww::Rect &r) {
+        return number(r.x) + " " + number(r.y) + " " + number(r.width) + " " + number(r.height);
+    };
     const std::string problem = quoteFree(profileProblem);
-    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
-                 problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
-    std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
+    std::string text = std::string("profile ") + ww::sourceName(profileSource) +
+                       (problem.empty() ? "" : " error=\"" + problem + "\"") + "\n";
+    text += settingsLine + "\n";
+    text += std::string("scramble ") + (stoyOn ? std::string("on ") + ww::image::stoyStyleName(stoyStyle) : "off") + "\n";
     std::string scrambled;
     for (const auto &cell : profile.layout.cells())
         if (!cell.scramble.empty())
             scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
-    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
-    std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
+    text += "scrambled cells" + (scrambled.empty() ? std::string(" none") : scrambled) + "\n";
+    text += std::string("admin ") + (admin.open ? "open" : "closed") + "\n";
     if (admin.open && admin.view) {
         // Geometry of the Admin View controls, for automated tests and support.
         for (const auto &b : admin.view->buttons())
-            std::fprintf(file, "button %s %d %d %d %d enabled=%d\n", b.id.c_str(), b.rect.x, b.rect.y,
-                         b.rect.width, b.rect.height, b.enabled ? 1 : 0);
-        for (const auto &c : admin.view->profile().layout.cells()) {
-            const ww::Rect r = admin.view->previewCellRect(c.id);
-            std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x, r.y, r.width, r.height);
-        }
+            text += "button " + b.id + " " + rect(b.rect) + " enabled=" + (b.enabled ? "1" : "0") + "\n";
+        for (const auto &c : admin.view->profile().layout.cells())
+            text += "cellrect " + number(c.id) + " " + rect(admin.view->previewCellRect(c.id)) + "\n";
         if (admin.view->editingSource()) {
             static const char *const names[] = {"name", "address", "group"};
-            for (int f = 0; f < 3; ++f) {
-                const ww::Rect r = admin.view->fieldRect(static_cast<ww::AdminView::Field>(f));
-                std::fprintf(file, "field %s %d %d %d %d\n", names[f], r.x, r.y, r.width, r.height);
-            }
+            for (int f = 0; f < 3; ++f)
+                text += std::string("field ") + names[f] + " " +
+                        rect(admin.view->fieldRect(static_cast<ww::AdminView::Field>(f))) + "\n";
         }
-        std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
+        text += "message " + quoteFree(admin.view->message()) + "\n";
     }
     for (const auto &cell : cells) {
-        char extra[64];
-        std::snprintf(extra, sizeof extra, " pid=%d window=0x%lx", cell.pid, cell.tiled);
-        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+        char window[32];
+        const auto hex = std::to_chars(window, window + sizeof window, cell.tiled, 16);
+        const std::string extra = " pid=" + number(cell.pid) + " window=0x" + std::string(window, hex.ptr);
+        text += supervisor->statusLine(cell.id, extra) + "\n";
     }
     for (const auto &cell : cells) {
         if (cell.ticker)
-            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
-                         quoteFree(cell.ticker->status()).c_str());
+            text += "ticker " + number(cell.id) + " items=" + std::to_string(cell.ticker->items().size()) +
+                    " status=\"" + quoteFree(cell.ticker->status()) + "\"\n";
     }
-    std::fclose(file);
-    std::rename(tmp.c_str(), path.c_str()); // atomic replace
+    // Written whole, then put in place in one step: a reader never sees half
+    // a status, and a failed write (a full disk) leaves the last one.
+    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
+    if (!file)
+        return;
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    if (std::fclose(file) != 0 || !written || std::rename(tmp.c_str(), path.c_str()) != 0)
+        (void)std::remove(tmp.c_str());
 }
 
 bool handleCommand(const std::string &line)
@@ -1504,7 +1521,8 @@ void initAdmin()
         {"fixed", false},
     };
     for (const auto &candidate : fonts) {
-        if ((admin.font = XLoadQueryFont(dpy, candidate.name))) {
+        admin.font = XLoadQueryFont(dpy, candidate.name);
+        if (admin.font) {
             admin.unicodeFont = candidate.unicode;
             log("Admin View font: %s", candidate.name);
             break;
@@ -1574,7 +1592,7 @@ SizedFont fontFor(int size)
             // c.pattern is one of the fixed patterns above, each with one %d.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
-            std::snprintf(name, sizeof name, c.pattern, px);
+            (void)std::snprintf(name, sizeof name, c.pattern, px);
 #pragma GCC diagnostic pop
             if (XFontStruct *font = XLoadQueryFont(dpy, name)) {
                 best = {font, c.unicode};
@@ -2970,7 +2988,7 @@ std::string helpText()
 
 void usage()
 {
-    std::fputs(helpText().c_str(), stderr);
+    (void)std::fputs(helpText().c_str(), stderr);
 }
 
 std::string defaultSettingsPath(const std::string &profilePath)
@@ -3042,18 +3060,21 @@ int main(int argc, char **argv)
         } else if (arg == "--log" && i + 1 < argc) {
             std::string error;
             if (!logFile.open(argv[++i], 1u << 20, &error))
-                std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
+                (void)std::fprintf(stderr, "[wonderwall] %s\n", error.c_str());
         } else if (arg == "--scrambled" && i + 1 < argc) {
             startScrambled = true;
-            const int look = std::atoi(argv[++i]);
-            if (look >= 0 && look <= ww::image::kMaxStoyLook)
+            const std::string_view value = argv[++i];
+            int look = -1;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), look);
+            if (parsed.ec == std::errc() && parsed.ptr == value.data() + value.size() && look >= 0 &&
+                look <= ww::image::kMaxStoyLook)
                 stoyStyle = static_cast<ww::image::StoyStyle>(look);
         } else if (arg == "--embed") {
             forceEmbed = true;
         } else if (arg == "--send" && i + 1 < argc) {
             sendLine = argv[++i];
         } else if (arg == "--help" || arg == "-h" || (arg == "help" && i == 1)) {
-            std::fputs(helpText().c_str(), stdout);
+            (void)std::fputs(helpText().c_str(), stdout);
             return 0;
         } else if (arg == "--version") {
             std::printf("WonderWall %s\n", ww::version().c_str());
@@ -3072,30 +3093,34 @@ int main(int argc, char **argv)
         }
         const ww::Command command = ww::parseCommand(sendLine);
         if (command.kind == ww::Command::Kind::Invalid) {
-            std::fprintf(stderr, "%s\n", command.error.c_str());
+            (void)std::fprintf(stderr, "%s\n", command.error.c_str());
             return 2;
         }
         const std::string inbox = profilePath + ".commands";
         FILE *file = ww::openPrivateFile(inbox, true); // this user's own, through no link
-        if (!file || std::fprintf(file, "%s\n", sendLine.c_str()) < 0) {
-            std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
+        // Queued only if the line reached the file: a failed close (a full
+        // disk) can lose it.
+        const bool written = file && std::fprintf(file, "%s\n", sendLine.c_str()) >= 0;
+        if (!written || std::fclose(file) != 0) {
+            if (!written && file)
+                (void)std::fclose(file);
+            (void)std::fprintf(stderr, "cannot write %s: %s\n", inbox.c_str(), std::strerror(errno));
             return 1;
         }
-        std::fclose(file);
         std::printf("queued in %s; a running WonderWall picks it up within a second\n", inbox.c_str());
         return 0;
     }
     if (configCommand) {
         if (profilePath.empty()) {
             const bool help = !configArgs.empty() && configArgs[0] == "help";
-            std::fputs(ww::cli::usage().c_str(), help ? stdout : stderr);
+            (void)std::fputs(ww::cli::usage().c_str(), help ? stdout : stderr);
             return help ? 0 : 2;
         }
         ww::NativeFileSystem fs;
         const ww::cli::Result result = ww::cli::config(
             configArgs, fs, profilePath, settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
-        std::fputs(result.out.c_str(), stdout);
-        std::fputs(result.err.c_str(), stderr);
+        (void)std::fputs(result.out.c_str(), stdout);
+        (void)std::fputs(result.err.c_str(), stderr);
         return result.exitCode;
     }
     if (profilePath.empty()) {
@@ -3119,13 +3144,13 @@ int main(int argc, char **argv)
                                      "/wonderwall-" + std::to_string(getuid()) + display + ".lock";
         const int lockFd = ww::openLockFile(lockPath); // ours, not a link or another user's file
         if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
-            std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
+            (void)std::fprintf(stderr, "[wonderwall] WonderWall is already running; F10 opens its Admin View, "
                                  "--send and config control it\n");
             return 3;
         }
         // lockFd stays open until the process ends
     }
-    std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
+    (void)std::remove((profilePath + ".commands").c_str()); // stale commands from before this start
     applySettings(settingsPath.empty() ? defaultSettingsPath(profilePath) : settingsPath);
     {
         ww::NativeFileSystem fs;
@@ -3336,7 +3361,7 @@ int main(int argc, char **argv)
         }
         args.push_back(nullptr);
         execv("/proc/self/exe", args.data());
-        std::fprintf(stderr, "[wonderwall] restart failed: %s\n", std::strerror(errno));
+        (void)std::fprintf(stderr, "[wonderwall] restart failed: %s\n", std::strerror(errno));
         return 1;
     }
     return 0;

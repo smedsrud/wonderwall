@@ -189,7 +189,8 @@ bool removeCell(Profile *profile, int cell, int *grown, std::string *error)
     }
     int other = 0;
     for (const auto &[dx, dy] : {std::pair{-1, 0}, {0, -1}, {1, 0}, {0, 1}}) {
-        if ((other = neighbour(*profile, cell, dx, dy)) != 0)
+        other = neighbour(*profile, cell, dx, dy);
+        if (other != 0)
             break;
     }
     if (!other) {

@@ -489,7 +489,7 @@ std::vector<AdminView::Button> AdminView::buttons() const
         const bool changed = sourceDirty();
         { // the type: chosen for a new source, shown for one that exists
             const Rect row = rowRect(1);
-            list.push_back({"src-kind", std::string(isNew ? "Type: " : "Type: ") + sourceKindName(src_.draft.kind) +
+            list.push_back({"src-kind", std::string("Type: ") + sourceKindName(src_.draft.kind) +
                                             (isNew ? "  (click to change)" : ""),
                             {row.x, row.y, std::min(row.width, 34 * metrics_.charWidth + 16), row.height}, isNew});
         }
@@ -1049,7 +1049,7 @@ AdminView::Action AdminView::handleSourceKey(const ui::InputEvent &event)
         for (const char c : event.text)
             if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f)
                 typed.push_back(c);
-        if (static_cast<std::size_t>(ui::textLength(*text) + ui::textLength(typed)) > maxChars(src_.field)) {
+        if (static_cast<std::size_t>(ui::textLength(*text)) + static_cast<std::size_t>(ui::textLength(typed)) > maxChars(src_.field)) {
             message_ = "That field is full.";
             return {};
         }

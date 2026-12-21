@@ -551,8 +551,14 @@ std::string utf8FromWide(const wchar_t *wide)
 std::string userDataFolder()
 {
 #ifdef _WIN32
-    const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
-    return local && *local ? utf8FromWide(local) + "\\WonderWall" : std::string();
+    // _wdupenv_s: a copy of its own, not a pointer into the environment.
+    wchar_t *local = nullptr;
+    std::size_t length = 0;
+    std::string folder;
+    if (_wdupenv_s(&local, &length, L"LOCALAPPDATA") == 0 && local && *local)
+        folder = utf8FromWide(local) + "\\WonderWall";
+    std::free(local);
+    return folder;
 #else
     const char *home = std::getenv("HOME");
 #ifdef __APPLE__

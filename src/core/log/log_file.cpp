@@ -50,7 +50,8 @@ std::string LogFile::timestamp(std::time_t when)
     gmtime_r(&when, &utc);
 #endif
     char text[32];
-    std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    if (std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc) == 0)
+        return "0000-00-00T00:00:00Z"; // the buffer is undefined then
     return text;
 }
 
@@ -64,14 +65,15 @@ void LogFile::write(const std::string &line)
     if (!file_)
         return;
     const std::string text = timestamp(std::time(nullptr)) + " " + line + "\n";
-    std::fwrite(text.data(), 1, text.size(), file_);
-    std::fflush(file_); // a crash or power cut keeps everything up to here
+    // A log that cannot be written cannot report it either: nothing to do.
+    (void)std::fwrite(text.data(), 1, text.size(), file_);
+    (void)std::fflush(file_); // a crash or power cut keeps everything up to here
     size_ += text.size();
 }
 
 void LogFile::rotate()
 {
-    std::fclose(file_);
+    (void)std::fclose(file_);
     file_ = nullptr;
     std::error_code ec;
     std::filesystem::path old = path_;
@@ -89,7 +91,7 @@ void LogFile::rotate()
         file_ = std::fopen(path_.c_str(), "wb");
 #endif
         if (file_) {
-            std::fclose(file_);
+            (void)std::fclose(file_);
             file_ = nullptr;
         }
     }
@@ -100,7 +102,7 @@ void LogFile::rotate()
 void LogFile::close()
 {
     if (file_)
-        std::fclose(file_);
+        (void)std::fclose(file_);
     file_ = nullptr;
 }
 
