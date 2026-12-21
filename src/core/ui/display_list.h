@@ -64,6 +64,9 @@ struct DrawCommand
     int size = 0;       // Text: 0 = the UI font; else a bigger font about this many pixels high
     std::vector<Point> points; // Lines, Shape
     std::shared_ptr<const std::vector<std::uint8_t>> picture; // Picture
+
+    // Pictures are the same when they are the same object.
+    bool operator==(const DrawCommand &) const = default;
 };
 
 struct FontMetrics
@@ -111,6 +114,8 @@ public:
     void endClip() { clip({0, 0, 0, 0}); }
     const std::vector<DrawCommand> &commands() const noexcept { return commands_; }
     void clear() { commands_.clear(); }
+    // Nothing to draw again when the list is the same as last time.
+    bool operator==(const DisplayList &) const = default;
 
 private:
     static Rect bounds(const std::vector<Point> &points)

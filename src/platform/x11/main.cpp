@@ -190,6 +190,10 @@ struct AdminUi {
     int ascent = 12;
     std::unique_ptr<ww::AdminView> view;
     bool open = false;
+    // What admin.buffer shows: a pointer move that changes nothing on
+    // screen is not drawn again (TrueType text costs a round trip each).
+    ww::ui::DisplayList shown;
+    bool painted = false;
 };
 AdminUi admin;
 
@@ -1971,7 +1975,11 @@ void drawAdmin()
             text += ": " + status->lastError;
         return text;
     });
-    paintList(list, admin.buffer, admin.gc);
+    if (!admin.painted || !(list == admin.shown)) {
+        paintList(list, admin.buffer, admin.gc);
+        admin.shown = std::move(list);
+        admin.painted = true;
+    }
     XCopyArea(dpy, admin.buffer, admin.window, admin.gc, 0, 0, static_cast<unsigned>(screenW),
               static_cast<unsigned>(screenH), 0, 0);
 }
@@ -2398,6 +2406,7 @@ void openAdmin(const char *why)
     XMapRaised(dpy, admin.window);
     XGrabKeyboard(dpy, admin.window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
     log("Admin View opened (%s)", why);
+    admin.painted = false;
     drawAdmin();
 }
 
@@ -2515,13 +2524,25 @@ bool handleAdminEvent(const XEvent &event)
         input.y = event.xbutton.y;
         input.shift = (event.xbutton.state & ShiftMask) != 0; // a dragged line does not snap
         break;
-    case MotionNotify:
+    case MotionNotify: {
         if (event.xmotion.window != admin.window)
             return false;
+        // Moves already queued behind this one: only where the pointer is
+        // now counts. Taken only while the next event is such a move, so a
+        // click is never handled out of order.
+        XMotionEvent motion = event.xmotion;
+        while (XPending(dpy) > 0) {
+            XEvent next{};
+            XPeekEvent(dpy, &next);
+            if (next.type != MotionNotify || next.xmotion.window != admin.window)
+                break;
+            XNextEvent(dpy, &next);
+            motion = next.xmotion;
+        }
         {   // grid lines that can be dragged show a resize pointer
             static ::Cursor shapes[3] = {None, None, None};
             static int shown = -1;
-            const int want = static_cast<int>(admin.view->cursorAt(event.xmotion.x, event.xmotion.y));
+            const int want = static_cast<int>(admin.view->cursorAt(motion.x, motion.y));
             if (want != shown) {
                 static const unsigned glyphs[3] = {XC_left_ptr, XC_sb_h_double_arrow, XC_sb_v_double_arrow};
                 if (shapes[want] == None)
@@ -2531,10 +2552,11 @@ bool handleAdminEvent(const XEvent &event)
             }
         }
         input.kind = ww::ui::InputEvent::Kind::MouseMove;
-        input.x = event.xmotion.x;
-        input.y = event.xmotion.y;
-        input.shift = (event.xmotion.state & ShiftMask) != 0;
+        input.x = motion.x;
+        input.y = motion.y;
+        input.shift = (motion.state & ShiftMask) != 0;
         break;
+    }
     case KeyPress: {
         input.kind = ww::ui::InputEvent::Kind::KeyDown;
         input.key = adminKey(XLookupKeysym(const_cast<XKeyEvent *>(&event.xkey), 0));
@@ -2833,6 +2855,30 @@ void adoptFromDesktop()
     }
 }
 
+// The desktop's window manager by its own name (_NET_SUPPORTING_WM_CHECK), for
+// the log: "KWin", "GNOME Shell" ...; empty if it gives none.
+std::string desktopWmName()
+{
+    std::string name;
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, desktopRoot, aNetSupportingWmCheck, 0, 1, False, XA_WINDOW, &type, &format, &count,
+                           &after, &data) != Success || !data)
+        return name;
+    const Window check = format == 32 && count == 1 ? static_cast<Window>(*reinterpret_cast<unsigned long *>(data)) : None;
+    XFree(data);
+    data = nullptr;
+    if (check != None && XGetWindowProperty(dpy, check, aNetWmName, 0, 64, False, aUtf8String, &type, &format, &count,
+                                            &after, &data) == Success && data) {
+        if (format == 8)
+            name.assign(reinterpret_cast<const char *>(data), count);
+        XFree(data);
+    }
+    return name;
+}
+
 void createStage()
 {
     XSetWindowAttributes attrs{};
@@ -2895,6 +2941,7 @@ void followStageSize(int w, int h)
     XResizeWindow(dpy, admin.window, static_cast<unsigned>(w), static_cast<unsigned>(h));
     XFreePixmap(dpy, admin.buffer);
     admin.buffer = XCreatePixmap(dpy, admin.window, static_cast<unsigned>(w), static_cast<unsigned>(h), depth);
+    admin.painted = false;
     if (admin.view)
         admin.view->setScreen({0, 0, w, h});
     XResizeWindow(dpy, stoyMask, static_cast<unsigned>(w), static_cast<unsigned>(h));
@@ -3296,9 +3343,26 @@ int main(int argc, char **argv)
     }
     embedMode = forceEmbed || otherWmRunning;
     XSetErrorHandler(runtimeErrorHandler);
+    // In a Wayland desktop (KDE Plasma, GNOME) WonderWall is an X11 window
+    // through Xwayland, and only X11 windows can go into its cells. The
+    // apps it starts would otherwise pick Wayland themselves (Chromium,
+    // Firefox, Qt/KDE and GTK apps, Electron) and open beside it. Set here,
+    // before any app starts, not between fork and exec.
+    if (const char *wayland = std::getenv("WAYLAND_DISPLAY"); wayland && *wayland) {
+        unsetenv("WAYLAND_DISPLAY");
+        setenv("XDG_SESSION_TYPE", "x11", 1);
+        setenv("GDK_BACKEND", "x11", 1);
+        setenv("QT_QPA_PLATFORM", "xcb", 1);
+        setenv("SDL_VIDEODRIVER", "x11", 1);
+        setenv("ELECTRON_OZONE_PLATFORM_HINT", "x11", 1);
+        unsetenv("MOZ_ENABLE_WAYLAND");
+        log("Wayland desktop: the cells' apps are started as X11 apps (through Xwayland)");
+    }
     if (embedMode) {
-        log("%s: WonderWall runs as a window in the desktop (embed mode)",
-            forceEmbed ? "--embed" : "another window manager is running");
+        const std::string wm = forceEmbed ? std::string() : desktopWmName();
+        log("%s%s%s: WonderWall runs as one fullscreen window in the desktop and takes the cells' apps into it "
+            "(embed mode). Its own login session (install.sh) has the screen to itself.",
+            forceEmbed ? "--embed" : "a desktop runs", wm.empty() ? "" : " with ", wm.c_str());
         createStage();
     } else {
         announceEwmh();
