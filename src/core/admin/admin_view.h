@@ -20,7 +20,8 @@
 //
 // Edit sources (if settings allow it) turns the app list into the way into
 // the catalog: with the same tabs and scrolling, a click on a source opens
-// it, alone, in an editor over the top of the layout preview: its name, its
+// it, alone, in an editor in the middle of the layout preview (orange edge;
+// the sources in the list have a dashed orange edge): its name, its
 // address (page, feed or program) and its group can be edited; its type is
 // chosen for a new one. WonderWall makes the ID and the command (see
 // sourceCommand). "+ New source" takes the place of "(none)". "Save source" hands the new catalog to the platform, which

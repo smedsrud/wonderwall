@@ -37,6 +37,7 @@ inline constexpr Color divider{120, 128, 140};
 inline constexpr Color guide{56, 189, 248}; // where a dragged grid line snapped
 inline constexpr Color fitted{96, 165, 250}; // Admin View: a cell sized by the wall to its wish
 inline constexpr Color fittedIdle{191, 219, 254}; // Admin View: a wish a Brick Wall leaves alone
+inline constexpr Color edit{234, 88, 12}; // Admin View: Edit sources (the editor, its sources, + New source)
 } // namespace colors
 
 struct Point
