@@ -4,7 +4,7 @@
   "apps": [
     {
       "id": "nrk1",
-      "name": "NRK1 direkte",
+      "name": "NRK1 live",
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
@@ -17,7 +17,7 @@
     },
     {
       "id": "nrk2",
-      "name": "NRK2 direkte",
+      "name": "NRK2 live",
       "group": "TV",
       "command": [
         "/Applications/Google Chrome.app",
@@ -169,7 +169,7 @@
     },
     {
       "id": "news",
-      "name": "Nyheter (NRK)",
+      "name": "News (NRK)",
       "group": "RSS",
       "command": [
         "wonderwall:rss",
@@ -187,7 +187,7 @@
     },
     {
       "id": "clock",
-      "name": "Klokke",
+      "name": "Clock",
       "group": "Tools",
       "command": [
         "wonderwall:clock"
@@ -195,7 +195,7 @@
     },
     {
       "id": "clock-tenths",
-      "name": "Klokke med tideler",
+      "name": "Clock with tenths",
       "group": "Tools",
       "command": [
         "wonderwall:clock",
@@ -204,7 +204,7 @@
     },
     {
       "id": "countdown-christmas",
-      "name": "Nedtelling til jul",
+      "name": "Countdown to Christmas",
       "group": "Tools",
       "command": [
         "wonderwall:countdown",
@@ -221,7 +221,7 @@
     },
     {
       "id": "globe",
-      "name": "Jordklode",
+      "name": "Globe",
       "group": "Tools",
       "command": [
         "wonderwall:globe"
@@ -229,7 +229,7 @@
     },
     {
       "id": "calendar",
-      "name": "Kalender",
+      "name": "Calendar",
       "group": "Tools",
       "command": [
         "/System/Applications/Calendar.app"
