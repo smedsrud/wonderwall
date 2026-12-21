@@ -3135,7 +3135,8 @@ int main(int argc, char **argv)
     // first over the same windows. The lock goes with the process, also
     // after a crash.
     {
-        std::string display = std::getenv("DISPLAY") ? std::getenv("DISPLAY") : "";
+        const char *displayEnv = std::getenv("DISPLAY");
+        std::string display = displayEnv ? displayEnv : "";
         for (char &ch : display)
             if (ch == '/' || ch == ':')
                 ch = '_';
