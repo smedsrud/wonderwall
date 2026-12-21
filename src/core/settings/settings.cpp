@@ -465,11 +465,19 @@ bool sourceCommand(const Settings &settings, SourceKind kind, const std::string 
             return fail(error, "Give the applet's folder in apps/.");
         if (!isValidAppletFolder(parts.front()))
             return fail(error, "'" + parts.front() + "' is not an applet folder name (letters, digits, - _ .).");
-        for (std::size_t i = 1; i < parts.size(); ++i)
-            if (parts[i].find('=') == std::string::npos || parts[i].front() == '=')
+        // key=value words; a word without '=' goes on the value before it,
+        // so a value can hold a space (name=France 24).
+        *out = {kAppletCommand, parts.front()};
+        for (std::size_t i = 1; i < parts.size(); ++i) {
+            if (parts[i].front() == '=')
                 return fail(error, "After the folder: options as key=value, not '" + parts[i] + "'.");
-        *out = {kAppletCommand};
-        out->insert(out->end(), parts.begin(), parts.end());
+            if (parts[i].find('=') != std::string::npos)
+                out->push_back(parts[i]);
+            else if (out->size() > 2)
+                out->back() += " " + parts[i];
+            else
+                return fail(error, "After the folder: options as key=value, not '" + parts[i] + "'.");
+        }
         return true;
     }
     case SourceKind::Globe: {

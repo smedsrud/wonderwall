@@ -2469,7 +2469,9 @@ void applyAdminAction(const ww::AdminView::Action &action)
         } else {
             log("saving sources failed: %s", error.c_str());
         }
-        admin.view->onSettingsSaved(ok, error);
+        const ww::AdminView::Action next = admin.view->onSettingsSaved(ok, error); // a Save that starts the approved cells
+        if (next.kind != Kind::Nothing)
+            applyAdminAction(next);
         break;
     }
     case Kind::RestartCell: supervisor->restart(action.cell, Clock::now()); break;

@@ -257,7 +257,7 @@
     {
       "id": "tv-dw",
       "name": "DW News",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -267,7 +267,7 @@
     {
       "id": "tv-france24",
       "name": "France 24 English",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -277,7 +277,7 @@
     {
       "id": "tv-france24-fr",
       "name": "France 24 French",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -287,7 +287,7 @@
     {
       "id": "tv-aljazeera",
       "name": "Al Jazeera English",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -297,7 +297,7 @@
     {
       "id": "tv-trt-world",
       "name": "TRT World",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -307,7 +307,7 @@
     {
       "id": "tv-bfm",
       "name": "BFM TV",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -318,7 +318,7 @@
     {
       "id": "tv-tv5monde-info",
       "name": "TV5Monde Info",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -328,7 +328,7 @@
     {
       "id": "tv-tagesschau",
       "name": "Tagesschau",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -338,7 +338,7 @@
     {
       "id": "tv-bloomberg",
       "name": "Bloomberg TV",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -349,7 +349,7 @@
     {
       "id": "tv-newsmax",
       "name": "Newsmax",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -359,7 +359,7 @@
     {
       "id": "tv-cheddar",
       "name": "Cheddar News",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -369,7 +369,7 @@
     {
       "id": "tv-ntd",
       "name": "NTD News",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -379,7 +379,7 @@
     {
       "id": "tv-ntd-uk",
       "name": "NTD News UK",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -389,7 +389,7 @@
     {
       "id": "tv-arirang",
       "name": "Arirang TV",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -399,7 +399,7 @@
     {
       "id": "tv-russia24-sd",
       "name": "Россия 24 SD",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -409,7 +409,7 @@
     {
       "id": "tv-russia24-hd",
       "name": "Россия 24 HD",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -420,7 +420,7 @@
     {
       "id": "tv-rbc",
       "name": "RBC TV",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -431,7 +431,7 @@
     {
       "id": "tv-mir24",
       "name": "MIR 24",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
@@ -441,7 +441,7 @@
     {
       "id": "tv-tass",
       "name": "TASS",
-      "group": "TV streams",
+      "group": "TV",
       "command": [
         "wonderwall:applet",
         "tv",
