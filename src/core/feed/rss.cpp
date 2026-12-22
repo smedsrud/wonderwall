@@ -1,7 +1,9 @@
 #include "core/feed/rss.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
+#include <utility>
 
 namespace ww::feed {
 
@@ -37,12 +39,15 @@ std::string decodeEntities(std::string_view s)
             out.push_back(s[i]);
             continue;
         }
-        const std::size_t end = s.find(';', i);
-        if (end == std::string_view::npos || end - i > 10) {
+        // Looked for close by only: a feed of nothing but '&' must not make
+        // every one of them search the rest of the text.
+        const std::size_t length = s.substr(i, 11).find(';');
+        if (length == std::string_view::npos) {
             out.push_back('&');
             continue;
         }
-        const std::string_view name = s.substr(i + 1, end - i - 1);
+        const std::size_t end = i + length;
+        const std::string_view name = s.substr(i + 1, length - 1);
         std::uint32_t cp = 0;
         bool ok = true;
         if (name == "amp") cp = '&';
@@ -149,9 +154,13 @@ bool sameName(std::string_view full, std::string_view name)
     return false;
 }
 
+// Where the name at `k` ends. No name looked for is this long, so a long run
+// without an end is not read again and again.
 std::size_t nameEnd(std::string_view xml, std::size_t k)
 {
-    while (k < xml.size() && xml[k] != '>' && xml[k] != ' ' && xml[k] != '/' && xml[k] != '\t' && xml[k] != '\n' &&
+    constexpr std::size_t kLongestName = 64;
+    const std::size_t stop = std::min(xml.size(), k + kLongestName);
+    while (k < stop && xml[k] != '<' && xml[k] != '>' && xml[k] != ' ' && xml[k] != '/' && xml[k] != '\t' && xml[k] != '\n' &&
            xml[k] != '\r')
         ++k;
     return k;
@@ -162,12 +171,13 @@ std::size_t nameEnd(std::string_view xml, std::size_t k)
 std::size_t findStart(std::string_view xml, std::string_view name, std::size_t from, std::size_t limit,
                       bool *selfClosing)
 {
-    for (std::size_t i = xml.find('<', from); i != std::string_view::npos && i < limit; i = xml.find('<', i + 1)) {
+    xml = xml.substr(0, limit); // never read past it: the time stays in step with the size
+    for (std::size_t i = xml.find('<', from); i != std::string_view::npos; i = xml.find('<', i + 1)) {
         const std::size_t k = nameEnd(xml, i + 1);
         if (!sameName(xml.substr(i + 1, k - i - 1), name))
             continue;
         const std::size_t close = xml.find('>', k);
-        if (close == std::string_view::npos || close >= limit)
+        if (close == std::string_view::npos)
             return std::string_view::npos;
         if (selfClosing)
             *selfClosing = xml[close - 1] == '/';
@@ -176,15 +186,32 @@ std::size_t findStart(std::string_view xml, std::string_view name, std::size_t f
     return std::string_view::npos;
 }
 
-// Position of the end tag of `name` at or after `from`; npos if none.
-std::size_t findEnd(std::string_view xml, std::string_view name, std::size_t from)
+// Position of the end tag of `name` in [from, limit); npos if none.
+std::size_t findEnd(std::string_view xml, std::string_view name, std::size_t from, std::size_t limit)
 {
+    xml = xml.substr(0, limit);
     for (std::size_t i = xml.find("</", from); i != std::string_view::npos; i = xml.find("</", i + 2)) {
         const std::size_t k = nameEnd(xml, i + 2);
         if (sameName(xml.substr(i + 2, k - i - 2), name))
             return i;
     }
     return std::string_view::npos;
+}
+
+// A wall shows a headline and a few lines: more is cut off (between two
+// characters), so a feed cannot fill the memory with one endless title.
+constexpr std::size_t kMaxText = 4096;
+
+std::string shortened(std::string text)
+{
+    if (text.size() <= kMaxText)
+        return text;
+    std::size_t end = kMaxText;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+        --end;
+    text.resize(end);
+    text.shrink_to_fit();
+    return text;
 }
 
 // Text of the first of `names` (in that order of preference) inside [from, to).
@@ -195,12 +222,12 @@ std::string field(std::string_view xml, std::size_t from, std::size_t to, std::i
         const std::size_t start = findStart(xml, name, from, to, &empty);
         if (start == std::string_view::npos || empty)
             continue;
-        const std::size_t end = findEnd(xml, name, start);
-        if (end == std::string_view::npos || end > to)
+        const std::size_t end = findEnd(xml, name, start, to);
+        if (end == std::string_view::npos)
             continue;
         std::string text = textOf(xml.substr(start, end - start));
         if (!text.empty())
-            return text;
+            return shortened(std::move(text));
     }
     return {};
 }
@@ -233,7 +260,7 @@ bool parse(std::string_view xml, Feed *feed, std::string *error, std::size_t max
     } else {
         bool unused = false;
         const std::size_t imageStart = findStart(xml, "image", 0, headEnd, &unused);
-        const std::size_t imageEnd = imageStart == std::string_view::npos ? imageStart : findEnd(xml, "image", imageStart);
+        const std::size_t imageEnd = imageStart == std::string_view::npos ? imageStart : findEnd(xml, "image", imageStart, xml.size());
         if (imageEnd != std::string_view::npos)
             feed->logo = field(xml, imageStart, imageEnd, {"url"});
     }
@@ -250,7 +277,7 @@ bool parse(std::string_view xml, Feed *feed, std::string *error, std::size_t max
             pos = bodyStart;
             continue;
         }
-        const std::size_t bodyEnd = findEnd(xml, itemName, bodyStart);
+        const std::size_t bodyEnd = findEnd(xml, itemName, bodyStart, xml.size());
         if (bodyEnd == std::string_view::npos)
             break;
         Item item;
@@ -316,9 +343,28 @@ std::string hostOf(const std::string &url)
     return authority;
 }
 
+// An address by number, in any of the ways a browser or curl reads one:
+// 10.0.0.5, 167772165, 0x0a.0.0.5, [fd00::1]. No top domain begins with a digit.
 bool isIpLiteral(const std::string &host)
 {
-    return !host.empty() && (host.front() == '[' || host.find_first_not_of("0123456789.") == std::string::npos);
+    if (host.empty())
+        return false;
+    const std::size_t dot = host.rfind('.');
+    const char first = host[dot == std::string::npos ? 0 : dot + 1 < host.size() ? dot + 1 : 0];
+    return host.front() == '[' || (first >= '0' && first <= '9');
+}
+
+// A name that only means something on the wall's own network.
+bool isLocalName(const std::string &host)
+{
+    const std::size_t dot = host.rfind('.');
+    if (dot == std::string::npos)
+        return true; // localhost, intranet
+    const std::string top = host.substr(dot + 1);
+    for (const char *local : {"localhost", "local", "internal", "intranet", "lan", "home", "corp", "private", "arpa"})
+        if (top == local)
+            return true;
+    return false;
 }
 
 // The domain a site belongs to: "nrk.no" for "www.nrk.no", "bbc.co.uk" for
@@ -358,7 +404,7 @@ bool logoAllowed(const std::string &feedUrl, const std::string &logo)
     if (logo.empty() || logo.size() > 2048)
         return false;
     for (const char ch : logo)
-        if (static_cast<unsigned char>(ch) <= 0x20 || ch == 0x7f)
+        if (static_cast<unsigned char>(ch) <= 0x20 || ch == 0x7f || ch == '\\') // a '\\' ends the host for some, not for others
             return false;
     const std::string feedScheme = schemeOf(feedUrl);
     const std::string logoScheme = schemeOf(logo);
@@ -381,6 +427,22 @@ bool logoAllowed(const std::string &feedUrl, const std::string &logo)
            (logoHost.size() > domain.size() &&
             logoHost.compare(logoHost.size() - domain.size(), domain.size(), domain) == 0 &&
             logoHost[logoHost.size() - domain.size() - 1] == '.');
+}
+
+bool redirectAllowed(const std::string &keepTo, const std::string &from, const std::string &to)
+{
+    const std::string scheme = schemeOf(to), before = schemeOf(from);
+    if (to.size() > 4096 || (scheme != "https" && !(scheme == "http" && before == "http")))
+        return false;
+    for (const char ch : to)
+        if (static_cast<unsigned char>(ch) <= 0x20 || ch == 0x7f || ch == '\\')
+            return false;
+    if (!keepTo.empty())
+        return logoAllowed(keepTo, to);
+    const std::string host = hostOf(to);
+    if (host.empty())
+        return false;
+    return host == hostOf(from) || (!isIpLiteral(host) && !isLocalName(host));
 }
 
 } // namespace ww::feed

@@ -1,4 +1,5 @@
 // Core tests: standard library only, run on every platform.
+#include "core/admin/admin_pin.h"
 #include "core/admin/admin_view.h"
 #include "core/applet/applet.h"
 #include "core/ui/typography.h"
@@ -41,6 +42,7 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -802,14 +804,24 @@ void testSettingsAndCatalog()
                 broken.settings.apps.empty(),
             "broken settings fail closed");
     require(!broken.settings.allowCatalogEdit, "broken settings: Admin View may not overwrite them");
-    require(missing.settings.allowCatalogEdit, "catalog editing is allowed by default");
+    require(missing.settings.allowCatalogEdit, "catalog editing is allowed without a settings file (development)");
 
     // allowCatalogEdit: default true (not written), false round-trips.
     Settings locked;
     require(Settings::fromJson(R"({"version":1,"allowCatalogEdit":false,"apps":[]})", &locked, &error) &&
                 !locked.allowCatalogEdit && locked.toJson().find("allowCatalogEdit") != std::string::npos,
             "allowCatalogEdit false parses and is written");
-    require(settings.toJson().find("allowCatalogEdit") == std::string::npos, "the default is not written");
+    Settings plain;
+    require(Settings::fromJson(R"({"version":1,"apps":[]})", &plain, &error) && !plain.allowCatalogEdit && plain.adminPin,
+            "a settings file that does not say: no catalog editing, and a PIN");
+    plain.allowCatalogEdit = true;
+    require(Settings::fromJson(plain.toJson(), &plain, &error) && plain.allowCatalogEdit, "catalog editing is written when allowed");
+    require(!missing.settings.adminPin && broken.settings.adminPin, "no PIN without settings, one with broken ones");
+    Settings open;
+    require(Settings::fromJson(R"({"version":1,"adminPin":false,"apps":[]})", &open, &error) && !open.adminPin &&
+                Settings::fromJson(open.toJson(), &open, &error) && !open.adminPin,
+            "adminPin false parses and is written");
+    rejectSettings(R"({"version":1,"adminPin":1234})", "adminPin must be a boolean: never the PIN itself");
     rejectSettings(R"({"version":1,"allowCatalogEdit":"yes"})", "allowCatalogEdit must be a boolean");
 
     // saveSettings validates and writes what loadSettings reads back.
@@ -1178,7 +1190,6 @@ void testSourceEditor()
     // A clock has nothing to set but its name.
     scrollListToTop(view);
     clickButton(view, "src-new");
-    clickButton(view, "src-kind");
     clickButton(view, "src-kind");
     clickButton(view, "src-kind");
     typeText(view, "Klokke 2");
@@ -1876,15 +1887,28 @@ void testApplets()
                    "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS=\"avc1.64001F,mp4a.40.2\"\n"
                    "https://cdn.example/hd/index.m3u8\n",
                    "", 11.5);
-    require(check->due(11.6) == V{"https://cdn.example/hd/index.m3u8"},
-            "a master playlist: the best variant every wall plays is tested (H.264 720p, not H.265 1080p)");
-    check->deliver("https://cdn.example/hd/index.m3u8", true,
-                   "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nseg2.ts\n", "", 12);
-    const auto &lines = std::static_pointer_cast<hls::StreamCheck>(check)->lines();
+    const auto &refused = std::static_pointer_cast<hls::StreamCheck>(check)->lines();
+    require(check->due(11.6).empty() && refused.size() == 1 && refused[0].problem &&
+                refused[0].text.find("add hosts=cdn.example") != std::string::npos,
+            "the best variant every wall plays (H.264 720p) is on another host: named, not fetched");
+    hls::StreamCheck let("https://dw.example/live/index.m3u8", {"dw.example", "cdn.example"});
+    let.due(0);
+    let.deliver("https://dw.example/live/index.m3u8", true,
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS=\"avc1.64001F,mp4a.40.2\"\n"
+                "https://cdn.example/hd/index.m3u8\n", "", 1);
+    require(let.due(2) == V{"https://cdn.example/hd/index.m3u8"}, "a host the source lets it reach is tested");
+    let.deliver("https://cdn.example/hd/index.m3u8", true,
+                "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nhttps://seg.example/2.ts\n", "", 3);
+    const auto &lines = let.lines();
     require(lines.size() == 3 && lines[0].text == "Stream: 1280x720, H.264 High 3.1 + AAC-LC, live." &&
                 lines[1].text == "Plays on every wall." && lines[2].problem &&
-                lines[2].text.find("add hosts=cdn.example") != std::string::npos,
+                lines[2].text.find("add hosts=seg.example") != std::string::npos,
             "the test says what the stream is, and which host the source must let it reach");
+    hls::StreamCheck inside("https://dw.example/x.m3u8", {"dw.example"});
+    inside.due(0);
+    inside.deliver("https://dw.example/x.m3u8", true, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://192.168.1.1/admin\n", "", 1);
+    require(inside.due(2).empty() && inside.state() == hls::StreamCheck::State::Problem,
+            "a playlist cannot make the wall ask another machine");
     auto saving = clickButton(tv, "src-save");
     require(saving.kind == AdminView::Action::Kind::SaveSettings && saving.settings.find("dw")->sha256 == tvNew &&
                 saving.settings.find("f24")->sha256 == tvNew &&
@@ -2930,6 +2954,16 @@ void testLogFile()
     rotated += ".1";
     require(std::filesystem::exists(rotated), "log: a full file is rotated to .1");
     require(std::filesystem::file_size(path) <= 100 + 64, "log: the current file stays small");
+#ifndef _WIN32
+    using std::filesystem::perms;
+    require((std::filesystem::status(path).permissions() & (perms::group_all | perms::others_all)) == perms::none,
+            "log: only for its own user");
+    std::ofstream(dir / "victim.txt") << "keep";
+    std::filesystem::create_symlink(dir / "victim.txt", dir / "link.log");
+    LogFile linked;
+    require(!linked.open(dir / "link.log", 100) && std::filesystem::file_size(dir / "victim.txt") == 4,
+            "log: never through a link");
+#endif
     LogFile bad;
     std::string error;
     require(!bad.open(dir / "missing" / "x.log", 100, &error) && !error.empty(), "log: an unwritable path is reported");
@@ -3530,6 +3564,218 @@ void testTrueType()
     }
 }
 
+void testAdminPin()
+{
+    using Kind = AdminView::Action::Kind;
+    using namespace std::chrono_literals;
+    MemoryFs fs;
+    std::string error;
+    AdminPin pin(fs);
+    pin.useProfile("/w/profile.json");
+    const auto t0 = AdminPin::Clock::time_point{} + 1h;
+    require(pin.state() == AdminPin::State::NotChosen, "pin: none chosen yet");
+    for (const char *bad : {"", "123", "12345", "12a4", " 123"})
+        require(!pin.choose(bad, &error), "pin: four digits, nothing else");
+    require(pin.choose("0420", &error) && pin.state() == AdminPin::State::Set, "pin: chosen");
+    require(fs.files.count("/w/admin.pin") && fs.files["/w/admin.pin"].find("0420") == std::string::npos,
+            "pin: next to the profile, not in clear");
+    require(pin.check("0420", t0) && !pin.check("0421", t0), "pin: the right one and no other");
+    require(pin.check("0420", t0), "pin: the right one starts the count again");
+    for (int i = 0; i < AdminPin::kFreeTries; ++i)
+        require(pin.wait(t0) == 0 && !pin.check("9999", t0), "pin: a few tries are free");
+    require(pin.wait(t0) > 0 && !pin.check("0420", t0) && !pin.check("0420", t0 + 29s), "pin: then even the right one waits");
+    require(!pin.check("9999", t0 + 31s) && pin.wait(t0 + 80s) > 0, "pin: the next wait is longer");
+    require(pin.check("0420", t0 + 31s + 61s) && pin.wait(t0 + 92s) == 0, "pin: after the wait the right one opens");
+
+    Settings settings;
+    settings.apps = {{"a", "A", {"a"}}};
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    const auto shows = [](const AdminView &view, const std::string &text) {
+        ui::DisplayList list;
+        view.render(&list);
+        for (const auto &cmd : list.commands())
+            if (cmd.text.find(text) != std::string::npos)
+                return true;
+        return false;
+    };
+    const auto type = [](AdminView &view, const std::string &digits) {
+        for (const char c : digits) // a key at a time
+            typeText(view, std::string(1, c));
+    };
+    {
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        view.requirePin(&pin, false);
+        require(view.awaitingConfirmation() && view.buttons().size() == 1 && !shows(view, "Cell "),
+                "pin: nothing of Admin View shows before it");
+        pressKey(view, ui::Key::Enter);
+        ui::InputEvent paste;
+        paste.kind = ui::InputEvent::Kind::Text;
+        paste.text = "0420";
+        view.handle(paste);
+        require(view.awaitingConfirmation(), "pin: Enter or a paste does not open it");
+        type(view, "0421");
+        require(view.awaitingConfirmation() && shows(view, "Wrong PIN"), "pin: a wrong one says so");
+        type(view, "049");
+        pressKey(view, ui::Key::Backspace);
+        require(!shows(view, "04"), "pin: the digits are not shown");
+        type(view, "20");
+        require(!view.awaitingConfirmation() && shows(view, "Cell "), "pin: the right one opens Admin View");
+    }
+    {
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        view.requirePin(&pin, true);
+        ui::InputEvent esc;
+        esc.kind = ui::InputEvent::Kind::KeyDown;
+        esc.key = ui::Key::Escape;
+        require(view.handle(esc).kind == Kind::Close, "pin: Esc closes");
+        for (int i = 0; i < AdminPin::kFreeTries; ++i)
+            type(view, "1111");
+        AdminView again(profile, settings, {0, 0, 1280, 800});
+        again.requirePin(&pin, true);
+        type(again, "0420");
+        require(again.awaitingConfirmation() && shows(again, "Wait "), "pin: closing and opening does not end the wait");
+    }
+    fs.files["/w/admin.pin"] = "garbage";
+    {
+        AdminPin fresh(fs);
+        fresh.useProfile("/w/profile.json");
+        AdminView view(profile, settings, {0, 0, 1280, 800});
+        view.requirePin(&fresh, false);
+        type(view, "0420");
+        type(view, "0420");
+        require(fresh.state() == AdminPin::State::Broken && view.awaitingConfirmation() && fs.files["/w/admin.pin"] == "garbage",
+                "pin: a broken file keeps it closed, and no new PIN is taken");
+        const auto run = [&](std::vector<std::string> args, const std::string &typed) {
+            std::istringstream in(typed);
+            return cli::config(args, fs, "/w/profile.json", "/w/settings.json", &in);
+        };
+        require(run({"pin", "1234"}, "").exitCode == 2, "pin: not taken from the command line");
+        require(run({"pin", "reset"}, "").exitCode == 0 && fresh.state() == AdminPin::State::NotChosen, "pin: reset");
+        type(view, "2468");
+        type(view, "2469");
+        require(view.awaitingConfirmation() && shows(view, "not the same"), "pin: a new one is typed twice");
+        type(view, "2468");
+        type(view, "2468");
+        require(!view.awaitingConfirmation() && fresh.check("2468", t0), "pin: chosen at the wall");
+        require(run({"pin"}, "12\n").exitCode == 1 && fresh.check("2468", t0), "pin: a bad one changes nothing");
+        require(run({"pin"}, "1357\r\n").exitCode == 0 && fresh.check("1357", t0) && !fresh.check("2468", t0),
+                "pin: set from a terminal, and it counts at once");
+    }
+}
+
+// Which programs may run is settings.json's to say, also with Edit sources on.
+void testProgramsOnlyFromFile()
+{
+    using Kind = AdminView::Action::Kind;
+    Settings settings;
+    settings.allowCustomCommands = false;
+    settings.apps = {{"calc", "Calc", {"calc.exe"}, ""}};
+    Profile profile;
+    profile.layout = LayoutModel::standardThreeCell();
+    AdminView view(profile, settings, {0, 0, 1920, 1080});
+    clickButton(view, "sources");
+    clickButton(view, "src-new");
+    for (int i = 0; i < 10; ++i) {
+        for (const auto &b : view.buttons())
+            require(b.id != "src-kind" || b.label.find("rogram") == std::string::npos, "a new source cannot be a program");
+        clickButton(view, "src-kind");
+    }
+    clickButton(view, "src-delete");
+    clickButton(view, "app:calc");
+    clickField(view, AdminView::Field::Address);
+    pressKey(view, ui::Key::End);
+    pressKey(view, ui::Key::Backspace, 8);
+    typeText(view, "cmd.exe");
+    require(clickButton(view, "src-save").kind == Kind::Nothing && view.message().find("settings.json") != std::string::npos,
+            "nor can an approved program become another one");
+    clickButton(view, "src-discard");
+    clickField(view, AdminView::Field::Name);
+    typeText(view, "!");
+    const auto renamed = clickButton(view, "src-save");
+    require(renamed.kind == Kind::SaveSettings && renamed.settings.find("calc")->command == std::vector<std::string>{"calc.exe"},
+            "its name can be changed");
+}
+
+// The delivered catalogs: locked, and their applets are the delivered ones.
+void testDeliveredCatalogs()
+{
+#ifdef WW_SOURCE_DIR
+    const auto slurp = [](const std::filesystem::path &path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::filesystem::path package = std::filesystem::path(WW_SOURCE_DIR) / "package", apps = package / "common" / "apps";
+    MemoryFs fs;
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(apps))
+        if (entry.is_regular_file())
+            fs.files["/apps/" + entry.path().lexically_relative(apps).generic_string()] = slurp(entry.path());
+    for (const char *name : {"linux/settings.json", "macos/settings.json", "windows/settings.json", "windows/settings-edge.json"}) {
+        Settings settings;
+        std::string error;
+        require(Settings::fromJson(slurp(package / name), &settings, &error), "a delivered catalog is valid");
+        require(!settings.allowCustomCommands && !settings.allowCatalogEdit && settings.adminPin, "and locked, with a PIN");
+        for (const auto &app : settings.apps)
+            if (app.command.front() == kAppletCommand) {
+                const std::string hash = readApplet(fs, "/apps", app.command[1]).sha256;
+                if (app.sha256 != hash)
+                    std::fprintf(stderr, "%s: '%s' needs \"sha256\": \"%s\"\n", name, app.id.c_str(), hash.c_str());
+                require(app.sha256 == hash, "a delivered applet is approved as delivered: write its new hash in package/*/settings*.json");
+            }
+    }
+#endif
+}
+
+// What a hostile feed can do to the wall's time and memory, and where a
+// server can send its fetching.
+void testHostileFeeds()
+{
+    feed::Feed parsed;
+    std::string error;
+    const auto seconds = [&](const std::string &xml) {
+        const auto start = std::chrono::steady_clock::now();
+        feed::parse(xml, &parsed, &error);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
+    const auto repeat = [](const std::string &piece, std::size_t bytes) {
+        std::string out;
+        while (out.size() < bytes)
+            out += piece;
+        return out;
+    };
+    constexpr std::size_t kBig = 2u << 20;
+    // Minutes before; a tenth of a second now. The limit leaves room for sanitizers and slow machines.
+    for (const char *piece : {"&", "<", "</", "<item><title></item>", "<item><title", "<title>", "<![CDATA[", "<item/>"})
+        require(seconds("<rss><channel>" + repeat(piece, kBig)) < 20, "feed: time in step with its size");
+    require(seconds("<rss><channel><item><title>" + repeat("&", kBig) + "</title></item></channel></rss>") < 20,
+            "feed: a title of nothing but &");
+    seconds("<rss><channel><title>" + repeat("\xC3\xA6", 10001) + "</title><item><title>a</title></item></channel></rss>");
+    require(parsed.items.size() == 1 && parsed.title.size() == 4096 && parsed.items[0].source.size() == 4096,
+            "feed: endless text is cut off, between two characters");
+    seconds("<rss><channel><item><title>A &amp; B &#x41; &unknown; & C</title></item></channel></rss>");
+    require(parsed.items[0].title == "A & B A &unknown; & C", "feed: entities as before");
+
+    using feed::redirectAllowed;
+    require(redirectAllowed("", "https://a.example/f", "https://b.example/f") &&
+                redirectAllowed("", "http://a.example/f", "https://a.example/f") &&
+                redirectAllowed("", "http://10.0.0.5/f", "http://10.0.0.5/g"),
+            "redirect: to a public host, up to https, on the same machine");
+    for (const char *to : {"http://b.example/", "https://127.0.0.1/", "https://192.168.1.1/", "https://[::1]/", "https://2130706433/",
+                           "https://0x7f.0.0.1/", "https://0x7f000001/", "https://localhost/", "https://router.lan/",
+                           "https://nas.local./", "https://intranet/", "file:///etc/passwd", "ftp://b.example/", "/relative",
+                           "https://b.example\\@10.0.0.1/", "https://x@10.0.0.1/", ""})
+        require(!redirectAllowed("", "https://a.example/f", to), "redirect: not down to http, to another scheme or into the network");
+    require(redirectAllowed("https://www.nrk.no/rss", "https://nrk.no/l.png", "https://gfx.nrk.no/l.png") &&
+                !redirectAllowed("https://www.nrk.no/rss", "https://nrk.no/l.png", "https://b.example/l.png"),
+            "redirect: a logo stays on its feed's site");
+    ui::TickerSource source({"https://nrk.no/rss"});
+    source.due(0);
+    require(source.keepTo("https://nrk.no/rss").empty(), "a feed itself may move");
+    source.deliver("https://nrk.no/rss", true, "<rss><channel><item><title>a</title></item></channel></rss>", "", 1);
+    source.due(2);
+    require(source.keepTo("https://nrk.no/apple-touch-icon.png") == "https://nrk.no/rss", "its logo may not");
+}
+
 // Admin View opened while scrambled first only asks; Esc keeps it scrambled
 // (closes), Enter opens. Quit needs a second press.
 void testAdminScrambleGateAndQuit()
@@ -3770,6 +4016,10 @@ int main()
     testConfigCli();
     testPngDecoder();
     testImageScaleAndNoise();
+    testAdminPin();
+    testProgramsOnlyFromFile();
+    testDeliveredCatalogs();
+    testHostileFeeds();
     testLogFile();
     testClock();
     testBuiltinCell();

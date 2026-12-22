@@ -3,18 +3,38 @@
 #include <ctime>
 #ifdef _WIN32
 #include <share.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 #include <system_error>
 
 namespace ww {
 
 namespace {
-std::FILE *openAppend(const std::filesystem::path &path)
+// The log names programs and addresses: only for the user WonderWall runs as
+// (Windows: the folder's permissions decide), and never through a link, which
+// could make WonderWall write in another file.
+std::FILE *openAppend(const std::filesystem::path &path, [[maybe_unused]] bool empty = false)
 {
 #ifdef _WIN32
     return _wfsopen(path.c_str(), L"ab", _SH_DENYNO); // others may read it while we write
 #else
-    return std::fopen(path.c_str(), "ab");
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return nullptr;
+    struct stat info{};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() ||
+        fchmod(fd, 0600) != 0 || // one from an earlier version could be read by everyone
+        (empty && ftruncate(fd, 0) != 0)) {
+        ::close(fd);
+        return nullptr;
+    }
+    std::FILE *file = fdopen(fd, "ab");
+    if (!file)
+        ::close(fd);
+    return file;
 #endif
 }
 }
@@ -32,7 +52,7 @@ bool LogFile::open(const std::filesystem::path &path, std::size_t maxBytes, std:
     file_ = openAppend(path);
     if (!file_) {
         if (error)
-            *error = "cannot open log file " + path.string();
+            *error = "cannot open log file " + path.string() + " (it must be an ordinary file of this user, not a link)";
         return false;
     }
     std::error_code ec;
@@ -88,7 +108,7 @@ void LogFile::rotate()
 #ifdef _WIN32
         file_ = _wfsopen(path_.c_str(), L"wb", _SH_DENYNO);
 #else
-        file_ = std::fopen(path_.c_str(), "wb");
+        file_ = openAppend(path_, true);
 #endif
         if (file_) {
             (void)std::fclose(file_);

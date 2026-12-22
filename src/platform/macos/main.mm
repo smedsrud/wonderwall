@@ -88,6 +88,8 @@ std::string profileProblem;
 std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;
 std::string profilePath;
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
 std::string settingsPath;
 
 // apps/ next to settings.json, the allowlist: the HTML applets (core/applet/applet.h).
@@ -481,6 +483,68 @@ bool playsSound(const WallCell &cell)
     return false;
 }
 } // namespace
+
+// One fetch of a feed, a logo or a playlist: gathers the answer, stops one
+// that is too large while it comes, and follows only allowed redirects.
+@interface FeedFetch : NSObject <NSURLSessionDataDelegate>
+{
+@public
+    std::string keepTo; // see feed::redirectAllowed
+    void (^answer)(const std::string &body, const std::string &why);
+@private
+    std::string body;
+    std::string problem;
+    int redirects;
+}
+@end
+
+@implementation FeedFetch
+
+- (void)URLSession:(NSURLSession *)session
+                          task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+                    newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest *))follow
+{
+    (void)session;
+    const char *from = response.URL.absoluteString.UTF8String, *to = request.URL.absoluteString.UTF8String;
+    if (++redirects > ww::feed::kMaxRedirects)
+        problem = "too many redirects";
+    else if (!from || !to || !ww::feed::redirectAllowed(keepTo, from, to))
+        problem = "it was redirected to an address that is not allowed";
+    follow(problem.empty() ? request : nil);
+    if (!problem.empty())
+        [task cancel];
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data
+{
+    (void)session;
+    if (!problem.empty())
+        return;
+    if (body.size() + data.length > (8u << 20)) { // as curl's --max-filesize
+        problem = "the answer is too large";
+        body.clear();
+        [task cancel];
+        return;
+    }
+    body.append(static_cast<const char *>(data.bytes), data.length);
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)failure
+{
+    (void)session;
+    if (problem.empty() && failure)
+        problem = failure.localizedDescription.UTF8String;
+    if (problem.empty() && [task.response isKindOfClass:NSHTTPURLResponse.class]) {
+        const NSInteger status = static_cast<NSHTTPURLResponse *>(task.response).statusCode;
+        if (status >= 400)
+            problem = "HTTP " + std::to_string(status);
+    }
+    answer(problem.empty() ? body : std::string(), problem);
+}
+
+@end
 
 // Follows one web cell: links that open a new window load in the cell,
 // and a crashed page process counts as an exit (the supervisor restarts it).
@@ -1149,30 +1213,25 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::stri
                                                  cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                              timeoutInterval:20];
         const std::string fetchUrl = url, label = who; // blocks capture references as references: copy them
-        NSURLSessionDataTask *task = [[NSURLSession sharedSession]
-            dataTaskWithRequest:request
-              completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
-                  const bool tooLarge = data && data.length > (8u << 20); // as curl's --max-filesize
-                  std::string body = data && !tooLarge
-                                         ? std::string(static_cast<const char *>(data.bytes), data.length)
-                                         : std::string();
-                  std::string why = failure ? std::string(failure.localizedDescription.UTF8String)
-                                    : tooLarge ? std::string("the answer is too large")
-                                               : std::string();
-                  if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
-                      const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
-                      if (status >= 400)
-                          why = "HTTP " + std::to_string(status);
-                  }
-                  dispatch_async(dispatch_get_main_queue(), ^{
-                      if (const auto source = weak.lock()) {
-                          source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
-                          log("%s%s %s: %s", label.c_str(), source->what(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
-                          done();
-                      }
-                  });
-              }];
+        FeedFetch *fetch = [[FeedFetch alloc] init];
+        fetch->keepTo = fetcher->keepTo(url);
+        fetch->answer = ^(const std::string &body, const std::string &why) {
+            if (const auto source = weak.lock()) {
+                source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
+                log("%s%s %s: %s", label.c_str(), source->what(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
+                done();
+            }
+        };
+        // Its own session: no cookies or cache, one time limit for all of it,
+        // and the delegate decides on redirects and size, on the main thread.
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForResource = ww::feed::kFetchSeconds;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:config
+                                                              delegate:fetch
+                                                         delegateQueue:[NSOperationQueue mainQueue]];
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
         [task resume];
+        [session finishTasksAndInvalidate]; // it lets go of the delegate when the task is done
     }
 }
 
@@ -2567,7 +2626,10 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     }
     if (layoutBeforeFit)
         adminView->offerLayout(profile.layout, "The wall fitted cells to their video. Save keeps it, Discard goes back.");
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(profilePath);
+    if (loadedSettings.adminPin)
+        adminView->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         adminView->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     self.adminWidget.admin = adminView.get();
     [self.adminWindow makeKeyAndOrderFront:nil];
@@ -2819,7 +2881,10 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     if (adminView && self.adminWindow.visible) {
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                               static_cast<int>(self.adminWidget.bounds.size.height)};
+        const bool locked = adminView->awaitingConfirmation();
         adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        if (locked && loadedSettings.adminPin) // it was not opened yet: still not
+            adminView->requirePin(&adminPin, stoyBeforeAdmin);
         adminView->setVideoShapes(videoFit.videos());
         {
             ww::NativeFileSystem appsFs;

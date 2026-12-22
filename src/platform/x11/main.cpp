@@ -963,7 +963,11 @@ bool stopBuiltin(Cell &cell)
 // still shows that ticker.
 struct Fetch {
     std::weak_ptr<ww::feed::Fetcher> source; // a cell's ticker, Admin View's stream test
-    std::string url;
+    std::string url;      // what was asked for
+    std::string at;       // the address fetched now: url, or where it was redirected
+    std::string keepTo;   // see feed::redirectAllowed
+    int redirects = 0;
+    double started = 0;   // wallSeconds
     pid_t pid = 0;
     int fd = -1;          // curl's stdout, -1 once read to the end
     std::string body;
@@ -997,17 +1001,86 @@ std::string curlProblem(int status)
 
 void drawAdmin(); // below
 
-void finishFetch(Fetch &f)
+// Starts curl for f.at. False (and why) if it cannot.
+bool startCurl(Fetch &f, std::string *error)
+{
+    const int left = ww::feed::kFetchSeconds - static_cast<int>(wallSeconds() - f.started);
+    if (left <= 0) {
+        *error = "timed out";
+        return false;
+    }
+    const std::string seconds = std::to_string(left);
+    int out[2];
+    if (pipe2(out, O_CLOEXEC) != 0) {
+        *error = std::string("pipe: ") + std::strerror(errno);
+        return false;
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(out[1], STDOUT_FILENO);
+        const int null = open("/dev/null", O_WRONLY);
+        if (null >= 0)
+            dup2(null, STDERR_FILENO);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        // Only http(s). curl reads no ~/.curlrc (-q, first), takes [ ] and
+        // { } in the address as they are (-g), and follows no redirect: it
+        // says where one leads, on a last line after the body, and WonderWall
+        // decides (finishFetch).
+        execlp("curl", "curl", "-q", "-g", "-fsS", "--proto", "=http,https", "--max-time", seconds.c_str(),
+               "--max-filesize", "8388608", "-w", "\n%{redirect_url}", "--", f.at.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    close(out[1]);
+    if (pid < 0) {
+        *error = std::string("fork: ") + std::strerror(errno);
+        close(out[0]);
+        return false;
+    }
+    fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+    f.pid = pid;
+    f.fd = out[0];
+    f.body.clear();
+    f.exited = false;
+    f.status = 0;
+    return true;
+}
+
+// True when the fetch goes on: it was redirected.
+bool finishFetch(Fetch &f)
 {
     auto source = f.source.lock();
     if (!source)
-        return;
-    const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
-    source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
-    log("%s %s: %s", source->what(), f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+        return false;
+    std::string problem;
+    if (!WIFEXITED(f.status) || WEXITSTATUS(f.status) != 0) {
+        problem = curlProblem(f.status);
+    } else if (f.body.size() > kMaxFeedBytes) {
+        problem = "the answer is too large";
+    } else {
+        const std::size_t line = f.body.rfind('\n'); // curl's own last line (-w)
+        const std::string to = line == std::string::npos ? std::string() : f.body.substr(line + 1);
+        f.body.resize(line == std::string::npos ? 0 : line);
+        if (!to.empty()) {
+            if (++f.redirects > ww::feed::kMaxRedirects)
+                problem = "too many redirects";
+            else if (!ww::feed::redirectAllowed(f.keepTo, f.at, to))
+                problem = "it was redirected to an address that is not allowed";
+            else {
+                f.at = to;
+                if (startCurl(f, &problem))
+                    return true;
+            }
+        }
+    }
+    const bool ok = problem.empty();
+    source->deliver(f.url, ok, ok ? f.body : std::string(), problem, wallSeconds());
+    log("%s %s: %s", source->what(), f.url.c_str(), ok ? "fetched" : problem.c_str());
     wall.dirty = true;
     if (admin.open && admin.view) // the stream test may have its answer
         drawAdmin();
+    return false;
 }
 
 // Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks for now.
@@ -1029,40 +1102,15 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
             fetcher->deliver(url, false, "", "not a web address", now);
             continue;
         }
-        int out[2];
-        if (pipe2(out, O_CLOEXEC) != 0) {
-            fetcher->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
-            continue;
-        }
-        const pid_t pid = fork();
-        if (pid == 0) {
-            dup2(out[1], STDOUT_FILENO);
-            const int null = open("/dev/null", O_WRONLY);
-            if (null >= 0)
-                dup2(null, STDERR_FILENO);
-            sigset_t none;
-            sigemptyset(&none);
-            sigprocmask(SIG_SETMASK, &none, nullptr);
-            // Only http(s), also after a redirect, and never from https
-            // down to http; curl reads no ~/.curlrc (-q, first).
-            const bool secure = url.rfind("https://", 0) == 0;
-            execlp("curl", "curl", "-q", "-fsSL", "--proto", "=http,https", "--proto-redir",
-                   secure ? "=https" : "=http,https", "--max-redirs", "5", "--max-time", "20",
-                   "--max-filesize", "8388608", "--", url.c_str(), static_cast<char *>(nullptr));
-            _exit(127);
-        }
-        close(out[1]);
-        if (pid < 0) {
-            close(out[0]);
-            fetcher->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
-            continue;
-        }
-        fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
         Fetch f;
         f.source = fetcher;
-        f.url = url;
-        f.pid = pid;
-        f.fd = out[0];
+        f.url = f.at = url;
+        f.keepTo = fetcher->keepTo(url);
+        f.started = now;
+        if (std::string problem; !startCurl(f, &problem)) {
+            fetcher->deliver(url, false, "", problem, now);
+            continue;
+        }
         fetches.push_back(std::move(f));
     }
 }
@@ -1083,7 +1131,7 @@ void readFetches()
     for (Fetch &f : fetches) {
         while (f.fd >= 0) {
             const ssize_t n = read(f.fd, chunk, sizeof chunk);
-            if (n > 0 && f.body.size() < kMaxFeedBytes) {
+            if (n > 0 && f.body.size() <= kMaxFeedBytes) {
                 f.body.append(chunk, static_cast<std::size_t>(n));
                 continue;
             }
@@ -1097,8 +1145,10 @@ void readFetches()
     }
     for (auto it = fetches.begin(); it != fetches.end();) {
         if (it->fd < 0 && it->exited) {
-            finishFetch(*it);
-            it = fetches.erase(it);
+            if (finishFetch(*it))
+                ++it;
+            else
+                it = fetches.erase(it);
         } else {
             ++it;
         }
@@ -2383,6 +2433,9 @@ void initStoy()
     XSetFillStyle(dpy, stoyGc, FillTiled);
 }
 
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
+
 void openAdmin(const char *why)
 {
     if (admin.open)
@@ -2396,7 +2449,10 @@ void openAdmin(const char *why)
         ww::NativeFileSystem fs;
         admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
     }
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(profilePathForSave);
+    if (loadedSettings.adminPin)
+        admin.view->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     XMapRaised(dpy, admin.window);

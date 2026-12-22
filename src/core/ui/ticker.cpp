@@ -322,6 +322,14 @@ std::vector<std::string> TickerSource::due(double now)
     return urls;
 }
 
+std::string TickerSource::keepTo(const std::string &url) const
+{
+    for (const auto &[feedUrl, logo] : logos_)
+        if (logo.pending && logo.candidates[logo.tried] == url)
+            return feedUrl;
+    return {};
+}
+
 void TickerSource::gather()
 {
     items_.clear();

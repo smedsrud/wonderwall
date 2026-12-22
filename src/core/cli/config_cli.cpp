@@ -1,10 +1,13 @@
 #include "core/cli/config_cli.h"
 
+#include "core/admin/admin_pin.h"
 #include "core/admin/profile_edit.h"
 #include "core/image/image.h"
 #include "core/json/json.h"
 #include "core/settings/settings.h"
 
+#include <cstdio>
+#include <iostream>
 #include <algorithm>
 #include <cstdlib>
 
@@ -177,6 +180,8 @@ std::string usage()
            "  check                         check the profile as Save would\n"
            "  logo FILE.png|none            the picture in empty cells (copied to logo.png\n"
            "                                next to the profile), or no picture\n"
+           "  pin                           a new PIN for Admin View (F10); it asks for the four digits\n"
+           "  pin reset                     forget the PIN: the next F10 chooses a new one\n"
            "\n"
            "Changes are checked like Admin View's Save and written at once; a running\n"
            "WonderWall notices the new profile and restarts its apps with it.\n";
@@ -225,6 +230,7 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
            "Files next to the profile:\n"
            "  logo.png                    shown in cells without an app\n" +
            (image::kMaxStoyLook > 0 ? "  scramble-v1.png .. v3.png   scramble pictures; scramble-v4.txt the crawl text\n" : "") +
+           "  admin.pin                   the PIN that opens Admin View, hashed\n"
            "  PROFILE.last-good           the last profile that worked (used if the profile breaks)\n"
            "Next to the settings (the app catalog):\n"
            "  apps/                       applets, run only once approved in Admin View\n"
@@ -234,7 +240,7 @@ std::string programHelp(const std::string &platformOptions, const std::string &e
 }
 
 Result config(const std::vector<std::string> &args, FileSystem &fs, const std::string &profilePath,
-              const std::string &settingsPath)
+              const std::string &settingsPath, std::istream *in)
 {
     if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
         Result r;
@@ -269,6 +275,30 @@ Result config(const std::vector<std::string> &args, FileSystem &fs, const std::s
         r.out = "Logo: " + args[1] + " (" + std::to_string(picture.width) + "x" + std::to_string(picture.height) +
                 ") copied to " + target + ". A running WonderWall shows it within a few seconds.\n";
         r.saved = true;
+        return r;
+    }
+    if (verb == "pin") {
+        if (args.size() > 2 || (args.size() == 2 && args[1] != "reset"))
+            return usageError("usage: pin | pin reset   (the PIN is typed when asked for, not on the command line)");
+        AdminPin pin(fs);
+        pin.useProfile(profilePath);
+        Result r;
+        std::string error;
+        if (args.size() == 2) {
+            if (!fs.remove(AdminPin::pathFor(profilePath), &error))
+                return failed("Cannot remove the PIN: " + error);
+            r.out = "No PIN: the next one to press F10 chooses it.\n";
+            return r;
+        }
+        std::string typed; // not an argument: those show in the list of processes and the shell's history
+        if (!in)
+            (void)std::fputs("The new PIN for Admin View (four digits), then Enter: ", stderr);
+        std::getline(in ? *in : std::cin, typed);
+        if (!typed.empty() && typed.back() == '\r')
+            typed.pop_back();
+        if (!pin.choose(typed, &error))
+            return failed("The PIN was not changed: " + error + ".");
+        r.out = "The PIN is saved. F10 asks for it from now on.\n";
         return r;
     }
     const LoadedSettings settings = loadSettings(fs, settingsPath);

@@ -46,7 +46,7 @@ function CellRect($id) {
 function Rect($title) { (Probe rect $title) -join '' }
 
 foreach ($n in 'one', 'two') { Set-Content -Path (Join-Path $work "pad-$n.txt") -Value $n }
-$settings = [ordered]@{ version = 1; allowCustomCommands = $false; apps = @(
+$settings = [ordered]@{ version = 1; allowCustomCommands = $false; adminPin = $false; apps = @(
     [ordered]@{ id = 'pad1'; name = 'Notepad one'; command = @('notepad.exe', "$work\pad-one.txt") },
     [ordered]@{ id = 'pad2'; name = 'Notepad two'; command = @('notepad.exe', "$work\pad-two.txt") }) }
 # More apps than the panel has room for: the list must scroll.

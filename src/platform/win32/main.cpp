@@ -39,6 +39,7 @@
 #include "core/log/status.h"
 #include "core/log/watchdog.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/hls.h"
 #include "core/feed/rss.h"
 #include "core/ui/builtin.h"
 #include "core/ui/clock.h"
@@ -858,6 +859,7 @@ bool stopBuiltin(Cell &cell)
 struct FeedResult {
     std::weak_ptr<ww::feed::Fetcher> source;
     std::string url;
+    std::string keepTo; // see feed::redirectAllowed
     bool ok = false;
     std::string body;
     std::string error;
@@ -871,8 +873,13 @@ double wallSeconds()
     return std::chrono::duration<double>(ww::Clock::now() - start).count();
 }
 
-std::string winHttpGet(const std::wstring &url, std::string *body)
+// One request, no redirect followed: `redirect` says where one leads.
+std::string winHttpGetOnce(const std::wstring &url, ww::Clock::time_point deadline, std::string *body, std::string *redirect)
 {
+    const auto left = [&] { // milliseconds, at least 1: 0 would be no limit
+        return static_cast<int>(std::max<long long>(
+            1, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - ww::Clock::now()).count()));
+    };
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof parts;
     wchar_t host[256] = {}, path[4096] = {};
@@ -885,26 +892,21 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
     parts.dwExtraInfoLength = 4096;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
         return "not a web address";
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP)
+        return "not a web address";
     std::string error;
     HINTERNET session = WinHttpOpen(L"WonderWall", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
-    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP) {
-        if (session)
-            WinHttpCloseHandle(session);
-        return "not a web address";
-    }
-    if (session) { // never from https down to http after a redirect (also WinHTTP's default)
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
-    }
-    HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+    DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    const bool asIs = session && WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never);
+    HINTERNET connection = asIs ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
     const std::wstring object = std::wstring(path) + extra;
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr,
                                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                         parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                                    : nullptr;
     if (request)
-        WinHttpSetTimeouts(request, 20000, 20000, 20000, 20000);
+        WinHttpSetTimeouts(request, left(), left(), left(), left());
     DWORD status = 0, size = sizeof status;
     if (!request || !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request, nullptr)) {
@@ -914,21 +916,47 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
                 : code == ERROR_WINHTTP_CANNOT_CONNECT ? "cannot connect to the server"
                 : code == ERROR_WINHTTP_SECURE_FAILURE ? "secure connection failed"
                 : "WinHTTP error " + std::to_string(code);
-    } else if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                   WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+    } else if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
                status >= 400) {
         error = "the server answered " + std::to_string(status);
+    } else if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+        wchar_t location[4096] = {};
+        DWORD bytes = sizeof location;
+        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location, &bytes,
+                                WINHTTP_NO_HEADER_INDEX))
+            *redirect = ww::hls::resolve(narrow(url), narrow(location));
+        else
+            error = "the server answered " + std::to_string(status);
     } else {
         char chunk[65536];
-        DWORD got = 0;
-        while (WinHttpReadData(request, chunk, static_cast<DWORD>(sizeof chunk), &got) && got > 0) {
+        while (true) {
+            // What has come so far, not a full chunk: a server that sends a
+            // byte now and then must not keep the fetch past its time.
+            if (ww::Clock::now() >= deadline) {
+                error = "timed out";
+                break;
+            }
+            DWORD timeout = static_cast<DWORD>(left()), ready = 0, got = 0;
+            WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof timeout);
+            if (!WinHttpQueryDataAvailable(request, &ready)) {
+                error = GetLastError() == ERROR_WINHTTP_TIMEOUT ? "timed out" : "the answer was cut off";
+                break;
+            }
+            if (ready == 0)
+                break; // all of it
+            if (!WinHttpReadData(request, chunk, std::min(ready, static_cast<DWORD>(sizeof chunk)), &got) || got == 0) {
+                error = "the answer was cut off";
+                break;
+            }
             if (body->size() + got > kMaxFeedBytes) { // stop: a server must not keep the fetch going
                 error = "the answer is too large";
-                body->clear();
                 break;
             }
             body->append(chunk, got);
         }
+        if (!error.empty())
+            body->clear();
     }
     if (request)
         WinHttpCloseHandle(request);
@@ -939,10 +967,26 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
     return error;
 }
 
+// WonderWall follows redirects itself: where one leads is the server's choice.
+std::string winHttpGet(std::string url, const std::string &keepTo, std::string *body)
+{
+    const auto deadline = ww::Clock::now() + std::chrono::seconds(ww::feed::kFetchSeconds);
+    for (int redirects = 0; redirects <= ww::feed::kMaxRedirects; ++redirects) {
+        std::string to;
+        const std::string error = winHttpGetOnce(widen(url), deadline, body, &to);
+        if (!error.empty() || to.empty())
+            return error;
+        if (!ww::feed::redirectAllowed(keepTo, url, to))
+            return "it was redirected to an address that is not allowed";
+        url = std::move(to);
+    }
+    return "too many redirects";
+}
+
 DWORD WINAPI fetchThread(void *param)
 {
     std::unique_ptr<FeedResult> result(static_cast<FeedResult *>(param));
-    result->error = winHttpGet(widen(result->url), &result->body);
+    result->error = winHttpGet(result->url, result->keepTo, &result->body);
     result->ok = result->error.empty();
     // Handed on to deliverFeed; if the post fails (WonderWall is shutting
     // down) it stays here and is freed.
@@ -993,6 +1037,7 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
         auto result = std::make_unique<FeedResult>();
         result->source = fetcher;
         result->url = url;
+        result->keepTo = fetcher->keepTo(url);
         if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result.get(), 0, nullptr)) {
             result.release(); // the thread owns it now
             CloseHandle(thread);
@@ -1484,6 +1529,9 @@ void closeAdmin()
     }
 }
 
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
+
 void openAdmin(const wchar_t *why)
 {
     if (admin.open)
@@ -1502,7 +1550,10 @@ void openAdmin(const wchar_t *why)
         ww::NativeFileSystem fs;
         admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
     }
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(narrow(profilePathForSave));
+    if (loadedSettings.adminPin)
+        admin.view->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     SetWindowPos(admin.window, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,

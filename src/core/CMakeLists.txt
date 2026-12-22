@@ -22,6 +22,8 @@ add_library(wonderwall_core STATIC
     version.h
     applet/applet.cpp
     applet/applet.h
+    admin/admin_pin.cpp
+    admin/admin_pin.h
     admin/admin_view.cpp
     admin/admin_view.h
     admin/profile_edit.cpp

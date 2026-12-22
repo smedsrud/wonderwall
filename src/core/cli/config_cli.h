@@ -13,6 +13,7 @@
 
 #include "core/storage/profile_store.h"
 
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,7 @@ struct Result
 
 // `args` are the words after "config".
 Result config(const std::vector<std::string> &args, FileSystem &fs, const std::string &profilePath,
-              const std::string &settingsPath);
+              const std::string &settingsPath, std::istream *in = nullptr); // in: the new PIN is read here (null: stdin)
 
 std::string usage();
 

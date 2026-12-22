@@ -77,6 +77,7 @@ private:
     void finish(const Playlist &media, const std::string &mediaUrl);
     void problem(const std::string &line);
     void noteHost(const std::string &url);
+    bool reportMissing();
 
     std::string src_;
     std::vector<std::string> allowed_;
