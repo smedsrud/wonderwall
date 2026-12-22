@@ -49,7 +49,8 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
       dirty (noen har navigert bort: regelen venter til siden er tilbake),
       behold scroll, intervall og fast klokkeslett, ingen refresh mens video
       spilles, HTTP-koder (404, 503 ...) synlige i Admin View, et pause-ikon
-      på veggen når regelen står på vent.
+      på veggen når regelen står på vent. En enkel omstart til faste tider kan
+      komme via Scheduling (se under).
 - [ ] Meldingsbuss mellom applets: **venter på en use case.** Der to applets
       trenger det samme, er én applet over begge cellene enklere og sikrere.
       Skissen med en lyttende port på 127.0.0.1 er forkastet (ny angrepsflate:
@@ -69,7 +70,47 @@ countdown, days without incidents, jordklode (POC) og nyheter (RSS).
       - Prøves først: at Chromium i app-modus gir sidetittelen uendret som
         vindustittel (Linux og Windows) og hvor lang den kan være; at `bus.js`
         ikke hentes fra cache; at om lag ett sekund forsinkelse holder.
-- [ ] Scheduling av celler?
+- [ ] Scheduling av celler: **idé, ikke besluttet.** Notert 2026-12-22.
+      Bruksområder: en fast nyhetssending kl. xx.xx på en kanal, en intern
+      oppdatering fra en intern kilde, videokonferanse.
+      - **Et program låner en celle, det skriver ikke om oppsettet.** «18:00–
+        18:30 viser celle 3 DW», og etterpå kommer det som sto der tilbake.
+        Profilen endres aldri, og ingenting må ryddes opp. Å bytte innhold i en
+        celle gjør vi allerede likt på alle plattformer (stopp og start, som ved
+        Save). Scheduling har derfor ikke paritetsproblemet som refresh har.
+      - **Et menneske vinner over et program.** Bytter noen innhold i cellen
+        mens programmet går, er programmet over for den gangen. Admin View
+        viser et klokkemerke på cellen («DW 18:00–18:30»).
+      - **Programmer hører hjemme i settings.json, ikke i profilen.**
+        Settings.json er katalogen og godkjenningene, altså eierens domene.
+        Profilen er oppsettet, som operatøren endrer. Den som eier katalogen,
+        eier også tidsplanen.
+      - **En celle hører til et bestemt oppsett.** Med Adaptive/Shape Shifter og
+        oppsett med ulikt antall celler er «celle 3» ikke stabilt. Et program
+        peker på en celle i et navngitt oppsett, og hoppes over (og logges) når
+        det oppsettet ikke er aktivt.
+      - TV-appleten startes 20–30 s før tiden, så strømmen har bufret.
+      - Intern oppdatering er ofte en *hendelse* («nå»), ikke et klokkeslett:
+        det dekker `--send`. Programmer dekker de faste tidspunktene.
+      - Videokonferanse er **egen sak** (kamera, mikrofon, innlogging, klikk
+        for å bli med, en helt annen sikkerhetsflate). Den skal ikke styre
+        utformingen av scheduling. Et program kan bare åpne lenken.
+      - **Låsing og tilgangsnivåer, uten passord** (et passord i Admin View blir
+        sikkerhetsteater). Skillet går på filrettigheter:
+        - Eier: en låst settings-fil i en systemmappe der bare administrator kan
+          skrive (`/Library/…`, `%ProgramData%`, `/etc/…`: lik på alle tre,
+          ingen avhengigheter). Den holder godkjenninger, programmer og låste
+          celler, og overstyrer brukerens fil.
+        - Operatør: Admin View som i dag, velger blant godkjent innhold i
+          cellene som ikke er låst. Låste ting vises, men kan ikke endres.
+        - «Fast oppsett», «låst celle» og «flere tilgangsnivåer» blir da én
+          mekanisme, ikke tre. Et program kan ikke slettes av noen som ikke
+          kunne godkjent det heller.
+      - Rekkefølge: (1) programmer som låner en celle, uten låsing; (2) den
+        låste systemfila (eier/operatør); (3) låste celler, som følger av (2).
+      - Gir en del av refresh gratis: en fast omstart av en celle til faste
+        tider er et program som «bytter» cellen til samme kilde. Det er likt på
+        alle plattformer, men uten clean/dirty og scroll (se Refresh over).
 
 # Gjenstår
 
