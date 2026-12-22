@@ -981,7 +981,7 @@ void crawlFrame(const Gray &column, int w, int h, double seconds, std::vector<st
     const double speed = column.width / 20.0;            // column rows a second
     const double cycle = column.height + far + 3 * speed; // then 3 s of stars, and again
     const double s = std::fmod(std::max(0.0, seconds) * speed, cycle);
-    const double gold[3] = {90, 214, 250};               // B, G, R
+    const int gold[3]    = {90, 214, 250};               // B, G, R
     for (int y = static_cast<int>(horizon + tMin * depth); y < h; ++y) {
         const double t = (y + 0.5 - horizon) / depth;
         if (t <= tMin)
@@ -998,20 +998,26 @@ void crawlFrame(const Gray &column, int w, int h, double seconds, std::vector<st
         const int x0 = std::max(0, static_cast<int>(std::ceil(w / 2.0 - (column.width / 2.0) * scale)));
         const int x1 = std::min(w, static_cast<int>(w / 2.0 + (column.width / 2.0 - 1) * scale));
         std::uint8_t *line = out->data() + sz(y) * sz(w) * 4;
-        for (int x = x0; x < x1; ++x) {
-            const double u = column.width / 2.0 + (x + 0.5 - w / 2.0) / scale;
-            if (u < 0 || u >= column.width - 1)
+        // Fixed point, so a pixel costs an addition and not a division: `u`
+        // is the column's x with 32 bits of fraction, the weights are 0 .. 256.
+        constexpr double one = 4294967296.0;
+        std::int64_t u = static_cast<std::int64_t>((column.width / 2.0 + (x0 + 0.5 - w / 2.0) / scale) * one);
+        const std::int64_t step = static_cast<std::int64_t>(one / scale);
+        const int down = static_cast<int>(fy * 256), strength = static_cast<int>(alpha * 256);
+        for (int x = x0; x < x1; ++x, u += step) {
+            const std::int64_t u0 = u >> 32;
+            if (u0 < 0 || u0 >= column.width - 1)
                 continue;
-            const int u0 = static_cast<int>(u);
-            const double fx = u - u0;
-            const double top = row0[u0] + (row0[u0 + 1] - row0[u0]) * fx;
-            const double bottom = row1[u0] + (row1[u0 + 1] - row1[u0]) * fx;
-            const double k = (top + (bottom - top) * fy) / 255.0 * alpha;
-            if (k < 0.01)
-                continue;
+            const int a0 = row0[u0], a1 = row0[u0 + 1], b0 = row1[u0], b1 = row1[u0 + 1];
+            if ((a0 | a1 | b0 | b1) == 0)
+                continue; // no letter here: most of the screen
+            const int right = static_cast<int>((u >> 24) & 255);
+            const int top = a0 * 256 + (a1 - a0) * right, bottom = b0 * 256 + (b1 - b0) * right;
+            const int grey = (top * 256 + (bottom - top) * down) / 255; // 0 .. 65536
+            const int k = static_cast<int>((static_cast<std::int64_t>(grey) * strength) >> 8);
             std::uint8_t *p = line + sz(x) * 4;
             for (int c = 0; c < 3; ++c)
-                p[c] = static_cast<std::uint8_t>(p[c] + (gold[c] - p[c]) * k);
+                p[c] = static_cast<std::uint8_t>(p[c] + (((gold[c] - p[c]) * k) >> 16));
         }
     }
 }
