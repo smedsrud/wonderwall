@@ -15,6 +15,7 @@
 #include "core/applet/applet.h"
 #include "core/version.h"
 #include "core/log/changes.h"
+#include "core/log/status.h"
 #include "core/log/watchdog.h"
 #include "core/ui/truetype.h"
 #include "core/admin/admin_view.h"
@@ -25,6 +26,7 @@
 #include "core/settings/settings.h"
 #include "core/supervisor/supervisor.h"
 #include "core/feed/rss.h"
+#include "core/ui/builtin.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
@@ -57,6 +59,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
 #include <filesystem>
 #include <cerrno>
 #include <charconv>
@@ -110,19 +113,11 @@ bool restartAfterShutdown = false;
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
-struct Cell {
+struct Cell : ww::ui::BuiltinCell { // the built-in tool it shows, if any
     int id = 0;                    // layout cell id from the profile
     pid_t pid = 0;                 // process-group leader while running, else 0
     Window tiled = None;           // primary window shown in the cell
-    bool clock = false;            // the built-in clock is shown (no process)
-    bool clockTenths = false;      // ... with tenths of a second
-    bool countdown = false;        // the built-in countdown is shown (no process)
-    double countdownTarget = 0;    // its target, seconds since 1970
-    double countdownWindow = 0;    // seconds over which its digits turn red
-    bool incidents = false;        // the built-in "days without incidents" sign is shown
     bool builtinStopped = false;   // a built-in app stopped: reported as an exit on the next reap
-    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
-    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
 };
 
 struct Client {
@@ -218,6 +213,7 @@ unsigned stoyFrame = 0;
 ww::LogFile logFile; // --log FILE
 
 void drawWall();
+void drawClocks();
 bool drawTickers();
 bool tickersMoving = false; // a news cell scrolls or slides: redraw about 30 times a second
 
@@ -243,15 +239,6 @@ void log(const char *fmt, ...) // NOLINT(cert-dcl50-cpp)
     va_end(args);
     (void)std::fprintf(stderr, "[wonderwall] %s\n", text);
     logFile.write(text);
-}
-
-std::string quoteFree(std::string text)
-{
-    for (char &c : text) {
-        if (c == '"' || c == '\n' || c == '\r')
-            c = ' ';
-    }
-    return text;
 }
 
 int startupErrorHandler(Display *, XErrorEvent *event)
@@ -962,13 +949,9 @@ std::unique_ptr<ww::Supervisor> supervisor;
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.countdown && !cell.incidents && !cell.ticker && !cell.globe)
+    if (!cell.showsBuiltin())
         return false;
-    cell.clock = false;
-    cell.countdown = false;
-    cell.incidents = false;
-    cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
-    cell.globe.reset();
+    cell.clearBuiltin();
     cell.builtinStopped = true;
     wall.dirty = true;
     return true;
@@ -980,7 +963,11 @@ bool stopBuiltin(Cell &cell)
 // still shows that ticker.
 struct Fetch {
     std::weak_ptr<ww::feed::Fetcher> source; // a cell's ticker, Admin View's stream test
-    std::string url;
+    std::string url;      // what was asked for
+    std::string at;       // the address fetched now: url, or where it was redirected
+    std::string keepTo;   // see feed::redirectAllowed
+    int redirects = 0;
+    double started = 0;   // wallSeconds
     pid_t pid = 0;
     int fd = -1;          // curl's stdout, -1 once read to the end
     std::string body;
@@ -1014,17 +1001,86 @@ std::string curlProblem(int status)
 
 void drawAdmin(); // below
 
-void finishFetch(Fetch &f)
+// Starts curl for f.at. False (and why) if it cannot.
+bool startCurl(Fetch &f, std::string *error)
+{
+    const int left = ww::feed::kFetchSeconds - static_cast<int>(wallSeconds() - f.started);
+    if (left <= 0) {
+        *error = "timed out";
+        return false;
+    }
+    const std::string seconds = std::to_string(left);
+    int out[2];
+    if (pipe2(out, O_CLOEXEC) != 0) {
+        *error = std::string("pipe: ") + std::strerror(errno);
+        return false;
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(out[1], STDOUT_FILENO);
+        const int null = open("/dev/null", O_WRONLY);
+        if (null >= 0)
+            dup2(null, STDERR_FILENO);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        // Only http(s). curl reads no ~/.curlrc (-q, first), takes [ ] and
+        // { } in the address as they are (-g), and follows no redirect: it
+        // says where one leads, on a last line after the body, and WonderWall
+        // decides (finishFetch).
+        execlp("curl", "curl", "-q", "-g", "-fsS", "--proto", "=http,https", "--max-time", seconds.c_str(),
+               "--max-filesize", "8388608", "-w", "\n%{redirect_url}", "--", f.at.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    close(out[1]);
+    if (pid < 0) {
+        *error = std::string("fork: ") + std::strerror(errno);
+        close(out[0]);
+        return false;
+    }
+    fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+    f.pid = pid;
+    f.fd = out[0];
+    f.body.clear();
+    f.exited = false;
+    f.status = 0;
+    return true;
+}
+
+// True when the fetch goes on: it was redirected.
+bool finishFetch(Fetch &f)
 {
     auto source = f.source.lock();
     if (!source)
-        return;
-    const bool ok = WIFEXITED(f.status) && WEXITSTATUS(f.status) == 0;
-    source->deliver(f.url, ok, f.body, ok ? "" : curlProblem(f.status), wallSeconds());
-    log("%s %s: %s", source->what(), f.url.c_str(), ok ? "fetched" : curlProblem(f.status).c_str());
+        return false;
+    std::string problem;
+    if (!WIFEXITED(f.status) || WEXITSTATUS(f.status) != 0) {
+        problem = curlProblem(f.status);
+    } else if (f.body.size() > kMaxFeedBytes) {
+        problem = "the answer is too large";
+    } else {
+        const std::size_t line = f.body.rfind('\n'); // curl's own last line (-w)
+        const std::string to = line == std::string::npos ? std::string() : f.body.substr(line + 1);
+        f.body.resize(line == std::string::npos ? 0 : line);
+        if (!to.empty()) {
+            if (++f.redirects > ww::feed::kMaxRedirects)
+                problem = "too many redirects";
+            else if (!ww::feed::redirectAllowed(f.keepTo, f.at, to))
+                problem = "it was redirected to an address that is not allowed";
+            else {
+                f.at = to;
+                if (startCurl(f, &problem))
+                    return true;
+            }
+        }
+    }
+    const bool ok = problem.empty();
+    source->deliver(f.url, ok, ok ? f.body : std::string(), problem, wallSeconds());
+    log("%s %s: %s", source->what(), f.url.c_str(), ok ? "fetched" : problem.c_str());
     wall.dirty = true;
     if (admin.open && admin.view) // the stream test may have its answer
         drawAdmin();
+    return false;
 }
 
 // Fetch what `fetcher` (a news cell's feeds, Admin View's stream test) asks for now.
@@ -1046,40 +1102,15 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
             fetcher->deliver(url, false, "", "not a web address", now);
             continue;
         }
-        int out[2];
-        if (pipe2(out, O_CLOEXEC) != 0) {
-            fetcher->deliver(url, false, "", std::string("pipe: ") + std::strerror(errno), now);
-            continue;
-        }
-        const pid_t pid = fork();
-        if (pid == 0) {
-            dup2(out[1], STDOUT_FILENO);
-            const int null = open("/dev/null", O_WRONLY);
-            if (null >= 0)
-                dup2(null, STDERR_FILENO);
-            sigset_t none;
-            sigemptyset(&none);
-            sigprocmask(SIG_SETMASK, &none, nullptr);
-            // Only http(s), also after a redirect, and never from https
-            // down to http; curl reads no ~/.curlrc (-q, first).
-            const bool secure = url.rfind("https://", 0) == 0;
-            execlp("curl", "curl", "-q", "-fsSL", "--proto", "=http,https", "--proto-redir",
-                   secure ? "=https" : "=http,https", "--max-redirs", "5", "--max-time", "20",
-                   "--max-filesize", "8388608", "--", url.c_str(), static_cast<char *>(nullptr));
-            _exit(127);
-        }
-        close(out[1]);
-        if (pid < 0) {
-            close(out[0]);
-            fetcher->deliver(url, false, "", std::string("fork: ") + std::strerror(errno), now);
-            continue;
-        }
-        fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
         Fetch f;
         f.source = fetcher;
-        f.url = url;
-        f.pid = pid;
-        f.fd = out[0];
+        f.url = f.at = url;
+        f.keepTo = fetcher->keepTo(url);
+        f.started = now;
+        if (std::string problem; !startCurl(f, &problem)) {
+            fetcher->deliver(url, false, "", problem, now);
+            continue;
+        }
         fetches.push_back(std::move(f));
     }
 }
@@ -1100,7 +1131,7 @@ void readFetches()
     for (Fetch &f : fetches) {
         while (f.fd >= 0) {
             const ssize_t n = read(f.fd, chunk, sizeof chunk);
-            if (n > 0 && f.body.size() < kMaxFeedBytes) {
+            if (n > 0 && f.body.size() <= kMaxFeedBytes) {
                 f.body.append(chunk, static_cast<std::size_t>(n));
                 continue;
             }
@@ -1114,8 +1145,10 @@ void readFetches()
     }
     for (auto it = fetches.begin(); it != fetches.end();) {
         if (it->fd < 0 && it->exited) {
-            finishFetch(*it);
-            it = fetches.erase(it);
+            if (finishFetch(*it))
+                ++it;
+            else
+                it = fetches.erase(it);
         } else {
             ++it;
         }
@@ -1233,8 +1266,10 @@ void runTimers()
             drawStoy(true);
         nextStoy = now + std::chrono::milliseconds(35); // the loop wakes every 40 ms; a little early must not skip a frame
     }
-    if (wall.dirty || (std::time(nullptr) != wall.shown && std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; })))
+    if (wall.dirty)
         drawWall();
+    else if (std::time(nullptr) != wall.shown)
+        drawClocks();
     if (now >= nextFrame) {
         tickersMoving = drawTickers();
         nextFrame = now + std::chrono::milliseconds(33);
@@ -1298,16 +1333,7 @@ void writeStatus()
     const auto rect = [&](const ww::Rect &r) {
         return number(r.x) + " " + number(r.y) + " " + number(r.width) + " " + number(r.height);
     };
-    const std::string problem = quoteFree(profileProblem);
-    std::string text = std::string("profile ") + ww::sourceName(profileSource) +
-                       (problem.empty() ? "" : " error=\"" + problem + "\"") + "\n";
-    text += settingsLine + "\n";
-    text += std::string("scramble ") + (stoyOn ? std::string("on ") + ww::image::stoyStyleName(stoyStyle) : "off") + "\n";
-    std::string scrambled;
-    for (const auto &cell : profile.layout.cells())
-        if (!cell.scramble.empty())
-            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
-    text += "scrambled cells" + (scrambled.empty() ? std::string(" none") : scrambled) + "\n";
+    std::string text = ww::statusHead(profileSource, profileProblem, settingsLine, stoyOn, stoyStyle, profile.layout);
     text += std::string("admin ") + (admin.open ? "open" : "closed") + "\n";
     if (admin.open && admin.view) {
         // Geometry of the Admin View controls, for automated tests and support.
@@ -1321,7 +1347,7 @@ void writeStatus()
                 text += std::string("field ") + names[f] + " " +
                         rect(admin.view->fieldRect(static_cast<ww::AdminView::Field>(f))) + "\n";
         }
-        text += "message " + quoteFree(admin.view->message()) + "\n";
+        text += "message " + ww::quoteFree(admin.view->message()) + "\n";
     }
     for (const auto &cell : cells) {
         char window[32];
@@ -1331,9 +1357,13 @@ void writeStatus()
     }
     for (const auto &cell : cells) {
         if (cell.ticker)
-            text += "ticker " + number(cell.id) + " items=" + std::to_string(cell.ticker->items().size()) +
-                    " status=\"" + quoteFree(cell.ticker->status()) + "\"\n";
+            text += ww::statusTicker(cell.id, *cell.ticker);
     }
+    // The main loop asks after every wake-up: written only when it says
+    // something new, or when somebody removed the file.
+    static std::string shown;
+    if (text == shown && access(path.c_str(), F_OK) == 0)
+        return;
     // Written whole, then put in place in one step: a reader never sees half
     // a status, and a failed write (a full disk) leaves the last one.
     FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
@@ -1341,7 +1371,9 @@ void writeStatus()
         return;
     const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
     if (std::fclose(file) != 0 || !written || std::rename(tmp.c_str(), path.c_str()) != 0)
-        (void)std::remove(tmp.c_str());
+        (void)std::remove(tmp.c_str()); // tried again next time
+    else
+        shown = std::move(text);
 }
 
 bool handleCommand(const std::string &line)
@@ -1761,8 +1793,51 @@ struct Channel
             ++shift;
         max = mask >> shift;
     }
-    unsigned get(unsigned long pixel) const { return max ? static_cast<unsigned>(((pixel >> shift) & max) * 255 / max) : 0; }
-    unsigned long put(unsigned value) const { return max ? ((value * max + 127) / 255) << shift : 0; }
+    unsigned get(unsigned long pixel) const
+    {
+        const unsigned long v = (pixel >> shift) & max;
+        return max == 255 ? static_cast<unsigned>(v) : max ? static_cast<unsigned>(v * 255 / max) : 0; // 255: the usual screen
+    }
+    unsigned long put(unsigned value) const
+    {
+        return max == 255 ? static_cast<unsigned long>(value) << shift : max ? ((value * max + 127) / 255) << shift : 0;
+    }
+};
+
+// An image's pixels. On the usual screen (32 bits a pixel, in this computer's
+// byte order) they are read and written in memory; Xlib's XGetPixel and
+// XPutPixel, a function call each, are for the others.
+struct ImagePixels
+{
+    XImage *img;
+    bool direct;
+    explicit ImagePixels(XImage *image)
+        : img(image), direct(image->bits_per_pixel == 32 &&
+                             image->byte_order == (std::endian::native == std::endian::little ? LSBFirst : MSBFirst))
+    {
+    }
+    std::uint32_t *at(int x, int y) const // bits_per_pixel 32: rows and pixels are 4-byte aligned
+    {
+        return reinterpret_cast<std::uint32_t *>(img->data + static_cast<std::ptrdiff_t>(y) * img->bytes_per_line) + x;
+    }
+    unsigned long get(int x, int y) const { return direct ? *at(x, y) : XGetPixel(img, x, y); }
+    void put(int x, int y, unsigned long pixel) const
+    {
+        if (direct)
+            *at(x, y) = static_cast<std::uint32_t>(pixel);
+        else
+            XPutPixel(img, x, y, pixel);
+    }
+    void fill(unsigned long pixel) const
+    {
+        for (int y = 0; y < img->height; ++y) {
+            if (direct)
+                std::fill_n(at(0, y), img->width, static_cast<std::uint32_t>(pixel));
+            else
+                for (int x = 0; x < img->width; ++x)
+                    XPutPixel(img, x, y, pixel);
+        }
+    }
 };
 
 // Draws text with the TrueType font, blended into what is under it. When
@@ -1799,17 +1874,15 @@ void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, c
                 img = nullptr;
             }
         }
-        if (img) {
-            const unsigned long fill = red.put(background->r) | green.put(background->g) | blue.put(background->b);
-            for (unsigned py = 0; py < h; ++py)
-                for (unsigned px = 0; px < w; ++px)
-                    XPutPixel(img, static_cast<int>(px), static_cast<int>(py), fill);
-        }
+        if (img)
+            ImagePixels(img).fill(red.put(background->r) | green.put(background->g) | blue.put(background->b));
     }
     if (!img)
         img = XGetImage(dpy, target, x0, y0, w, h, AllPlanes, ZPixmap);
     if (!img)
         return;
+    const ImagePixels pixels(img);
+    const unsigned long solid = red.put(color.r) | green.put(color.g) | blue.put(color.b);
     const int baseline = y + textFont.ascent(lineHeight);
     int pen = x;
     for (char32_t cp : text) {
@@ -1824,11 +1897,15 @@ void drawSmoothText(Drawable target, GC gc, int x, int y, ww::ui::Color color, c
                                            static_cast<std::size_t>(gx)];
                 if (!a || px < 0 || px >= img->width)
                     continue;
-                const unsigned long under = XGetPixel(img, px, py);
+                if (a == 255) { // inside a letter: nothing to blend
+                    pixels.put(px, py, solid);
+                    continue;
+                }
+                const unsigned long under = pixels.get(px, py);
                 const auto mix = [&](const Channel &c, unsigned fg) {
                     return c.put((c.get(under) * (255 - a) + fg * a + 127) / 255);
                 };
-                XPutPixel(img, px, py, mix(red, color.r) | mix(green, color.g) | mix(blue, color.b));
+                pixels.put(px, py, mix(red, color.r) | mix(green, color.g) | mix(blue, color.b));
             }
         }
         pen += cw;
@@ -2268,22 +2345,8 @@ void drawWall()
     std::vector<ww::Rect> logoCells;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
         const Cell *cell = findCell(layoutCells[i].id);
-        if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
-                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
-                                ww::ui::utcOffsetMinutes(now), admin.metrics);
-        else if (cell && cell->countdown)
-            ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
-                                    cell->countdownWindow,
-                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
-                                    admin.metrics);
-        else if (cell && cell->incidents)
-            ww::ui::renderIncidents(&list, rects[i], x11Measure);
-        else if (cell && cell->ticker)
-            ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
-                                 x11Measure);
-        else if (cell && cell->globe)
-            ww::ui::renderGlobe(&list, rects[i], cell->globe->options(), cell->globe->pins(), wallSeconds(), x11Measure);
+        if (cell && cell->showsBuiltin())
+            ww::ui::renderBuiltin(&list, rects[i], *cell, wallSeconds(), admin.metrics, x11Measure);
         else if (!profile.appForCell(layoutCells[i].id))
             logoCells.push_back(rects[i]);
     }
@@ -2311,73 +2374,45 @@ void drawWall()
               static_cast<unsigned>(screenH), 0, 0);
 }
 
-// News cells move (a ticker scrolls, a carousel slides): about 30 times a
-// second only those cells are drawn again and copied to the screen. Returns
-// whether any cell is moving, so the main loop wakes up often enough.
+// Draws one built-in tool again, and copies only its cell to the screen.
+void drawBuiltin(const Cell &cell, const ww::Rect &r)
+{
+    ww::ui::DisplayList list;
+    ww::ui::renderBuiltin(&list, r, cell, wallSeconds(), admin.metrics, x11Measure);
+    paintList(list, wall.buffer, wall.gc);
+    XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
+              static_cast<unsigned>(r.height), r.x, r.y);
+}
+
+// A new second: only the clocks that show whole seconds.
+void drawClocks()
+{
+    if (wall.window == None)
+        return;
+    wall.shown = std::time(nullptr);
+    for (const Cell &cell : cells)
+        if (cell.ticksEachSecond())
+            drawBuiltin(cell, profile.layout.cellRect(cell.id, {0, 0, screenW, screenH}));
+}
+
+// Cells that move (a ticker scrolls, tenths run): about 30 times a second
+// only those cells are drawn again and copied to the screen. Returns whether
+// any cell is moving, so the main loop wakes up often enough.
 bool drawTickers()
 {
     beat("drawing the news");
     if (wall.window == None)
         return false;
-    static std::map<int, bool> moving; // cell id -> moved in the last frame
-    const ww::Rect screen{0, 0, screenW, screenH};
-    const auto rects = profile.layout.cellRects(screen);
+    const auto rects = profile.layout.cellRects({0, 0, screenW, screenH});
     const auto &layoutCells = profile.layout.cells();
     const double now = wallSeconds();
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
-        const Cell *cell = findCell(layoutCells[i].id);
-        if (cell && cell->clock && cell->clockTenths) { // the tenths run: a frame each time
-            any = true;
-            const double precise = ww::ui::epochSeconds();
-            const std::time_t whole = static_cast<std::time_t>(precise);
-            ww::ui::DisplayList list;
-            ww::ui::renderClock(&list, rects[i], ww::ui::localClockTenths(precise), ww::ui::utcClockTenths(precise),
-                                ww::ui::utcOffsetMinutes(whole), admin.metrics);
-            paintList(list, wall.buffer, wall.gc);
-            const ww::Rect &r = rects[i];
-            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
-                      static_cast<unsigned>(r.height), r.x, r.y);
+        Cell *cell = findCell(layoutCells[i].id);
+        if (!cell || !ww::ui::nextFrame(cell, rects[i], now))
             continue;
-        }
-        if (cell && cell->countdown) { // the hundredths run: a frame each time, until a little after zero
-            const double remaining = cell->countdownTarget - ww::ui::epochSeconds();
-            if (remaining < -0.5)
-                continue;
-            any = true;
-            ww::ui::DisplayList list;
-            ww::ui::renderCountdown(&list, rects[i], remaining, cell->countdownWindow,
-                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
-                                    admin.metrics);
-            paintList(list, wall.buffer, wall.gc);
-            const ww::Rect &r = rects[i];
-            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
-                      static_cast<unsigned>(r.height), r.x, r.y);
-            continue;
-        }
-        const ww::Rect &r = rects[i];
-        if (cell && cell->globe && cell->globe->animating()) { // it turns, or its pins pulse
-            any = true;
-            ww::ui::DisplayList list;
-            ww::ui::renderGlobe(&list, r, cell->globe->options(), cell->globe->pins(), now, x11Measure);
-            paintList(list, wall.buffer, wall.gc);
-            XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
-                      static_cast<unsigned>(r.height), r.x, r.y);
-            continue;
-        }
-        if (!cell || !cell->ticker)
-            continue;
-        const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
-        bool &was = moving[cell->id];
-        if (!animating && !was)
-            continue;
-        was = animating; // one more frame after the slide, so it ends in place
-        any = any || animating;
-        ww::ui::DisplayList list;
-        ww::ui::renderTicker(&list, r, cell->ticker->items(), cell->ticker->status(), now, x11Measure);
-        paintList(list, wall.buffer, wall.gc);
-        XCopyArea(dpy, wall.buffer, wall.window, wall.gc, r.x, r.y, static_cast<unsigned>(r.width),
-                  static_cast<unsigned>(r.height), r.x, r.y);
+        any = any || cell->moving;
+        drawBuiltin(*cell, rects[i]);
     }
     return any;
 }
@@ -2398,6 +2433,9 @@ void initStoy()
     XSetFillStyle(dpy, stoyGc, FillTiled);
 }
 
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
+
 void openAdmin(const char *why)
 {
     if (admin.open)
@@ -2411,7 +2449,10 @@ void openAdmin(const char *why)
         ww::NativeFileSystem fs;
         admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
     }
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(profilePathForSave);
+    if (loadedSettings.adminPin)
+        admin.view->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     XMapRaised(dpy, admin.window);
@@ -3157,7 +3198,7 @@ void applySettings(const std::string &path)
     if (!loaded.problem.empty()) {
         log("settings: %s (failing closed: nothing outside the catalog starts)",
             loaded.problem.c_str());
-        settingsLine = "settings broken error=\"" + quoteFree(loaded.problem) + "\"";
+        settingsLine = "settings broken error=\"" + ww::quoteFree(loaded.problem) + "\"";
     } else if (loaded.found) {
         settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");

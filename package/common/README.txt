@@ -76,11 +76,11 @@ it again says so.
   Ubuntu:  runs in the desktop (GNOME, Xfce, KDE) by itself, in an Xorg
            session. Needs Ubuntu 22.04 or newer. The clock and the news use
            the DejaVu font that comes with Ubuntu. settings.json also offers
-           Terminal, Files and Maps from GNOME: each is started in a D-Bus
-           session of its own, so it opens a new window in its cell instead
-           of handing over to one already open. Maps needs gnome-maps
-           installed. Take Terminal out of settings.json on a screen others
-           use: it is a shell.
+           Maps from GNOME (gnome-maps): it is started in a D-Bus session
+           of its own, so it opens a new window in its cell instead of
+           handing over to one already open. There is no terminal or file
+           manager in it: on a screen others use, they are a way out of the
+           wall.
 
 
 Keys
@@ -116,9 +116,15 @@ new" makes a copy that runs like the original. Save source writes
 settings.json without restarting the wall; cells that already run a changed
 source restart when you press Save. A source that a cell uses cannot be
 deleted. Esc or "Done editing sources" goes back to choosing apps.
-To keep the catalog file-only, put "allowCatalogEdit": false in
-settings.json; a folder the screen user cannot write to (install.sh) has
-the same effect.
+Edit sources is off until settings.json says "allowCatalogEdit": true, and
+needs a folder the screen user can write to (not after install.sh). Programs
+can only be added in settings.json itself, unless it says
+"allowCustomCommands": true.
+
+F10 asks for a PIN of four digits. The first time, you choose it: do that
+before the wall is left alone. From a terminal: "config pin" (it asks for the
+digits), or "config pin reset" if it is forgotten. After five wrong ones there
+is a wait. "adminPin": false in settings.json: no PIN.
 
 
 From a terminal (also over SSH)

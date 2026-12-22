@@ -21,6 +21,13 @@ public:
     // What came back (`ok` false: `error` says why).
     virtual void deliver(const std::string &url, bool ok, const std::string &body, const std::string &error,
                          double now) = 0;
+    // For feed::redirectAllowed: the feed whose site redirects of `url` must
+    // stay on (a logo's); empty: none in particular.
+    virtual std::string keepTo(const std::string &url) const
+    {
+        (void)url;
+        return {};
+    }
 };
 
 } // namespace ww::feed

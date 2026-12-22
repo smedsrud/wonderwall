@@ -162,8 +162,8 @@ once it is approved:
 2. Admin View → **Edit sources** (beside the Application heading) says which applets in `apps/` are new.
    **+ New source**, **Type: Applet**, write the folder's name (and any
    options), **Approve new source**. For a source that is in the catalog but
-   not approved yet (as the delivered channels are), choose it: its button
-   says **Approve**.
+   not approved yet, choose it: its button says **Approve**. Edit sources
+   needs `"allowCatalogEdit": true` in `settings.json`.
 3. Put it in a cell as any other app, and **Save**. **Done** (in the editor,
    or beside the Application heading) ends Edit sources.
 
@@ -191,8 +191,12 @@ folder (one player, many channels), approving a new version for one of them
 approves it for every other source that had approved the folder before, and
 Admin View says so. A source that was never approved stays unapproved.
 
-`"allowCatalogEdit": false` in `settings.json` removes Edit sources: applets
-can then only be approved by writing the entry (and its hash) into the file.
+The delivered applets are approved in the delivered `settings.json`, exactly
+as delivered (a test keeps the hashes right).
+
+Edit sources is there only with `"allowCatalogEdit": true` in `settings.json`
+(the default is `false`): without it applets can only be approved by writing
+the entry (and its hash) into the file.
 `apps/` lies next to `settings.json` and should be as locked down as it:
 `install.sh` installs both owned by root.
 

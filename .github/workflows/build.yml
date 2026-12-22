@@ -134,7 +134,7 @@ jobs:
           ./build-fuzz/fuzz_truetype font-corpus -max_total_time=60 -max_len=400000 -rss_limit_mb=4096
           # News feeds come from the network; pictures can be put next to the profile.
           mkdir -p rss-corpus png-corpus && cp package/common/*.png png-corpus/ 2>/dev/null || true
-          ./build-fuzz/fuzz_rss rss-corpus -max_total_time=60 -max_len=16384
+          ./build-fuzz/fuzz_rss rss-corpus -max_total_time=60 -max_len=1048576 -timeout=10
           ./build-fuzz/fuzz_png png-corpus -max_total_time=60 -max_len=65536 -rss_limit_mb=2048
 
   # Static analysis of the core and the Ubuntu program (.clang-tidy has the

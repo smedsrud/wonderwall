@@ -106,8 +106,9 @@ std::string Settings::toJson() const
     json::Value root;
     root.set("version", json::Value::number(1));
     root.set("allowCustomCommands", json::Value::boolean(allowCustomCommands));
-    if (!allowCatalogEdit) // the default (true) is not written
-        root.set("allowCatalogEdit", json::Value::boolean(false));
+    root.set("allowCatalogEdit", json::Value::boolean(allowCatalogEdit));
+    if (!adminPin) // the default (true) is not written
+        root.set("adminPin", json::Value::boolean(false));
     json::Value list = json::Value::array();
     for (const auto &app : apps) {
         json::Value item;
@@ -138,10 +139,11 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
         return fail(error, "Unsupported settings version.");
     for (const auto &member : root.asObject()) {
         if (member.first != "version" && member.first != "allowCustomCommands" &&
-            member.first != "allowCatalogEdit" && member.first != "apps")
+            member.first != "allowCatalogEdit" && member.first != "adminPin" && member.first != "apps")
             return fail(error, "Unknown settings field '" + member.first + "'.");
     }
     Settings candidate;
+    candidate.allowCatalogEdit = false; // only when the file says so
     if (const json::Value *allow = root.find("allowCustomCommands")) {
         if (!allow->isBool())
             return fail(error, "'allowCustomCommands' must be true or false.");
@@ -151,6 +153,11 @@ bool Settings::fromJson(const std::string &text, Settings *out, std::string *err
         if (!edit->isBool())
             return fail(error, "'allowCatalogEdit' must be true or false.");
         candidate.allowCatalogEdit = edit->asBool();
+    }
+    if (const json::Value *pin = root.find("adminPin")) {
+        if (!pin->isBool())
+            return fail(error, "'adminPin' must be true or false.");
+        candidate.adminPin = pin->asBool();
     }
     if (const json::Value *apps = root.find("apps")) {
         if (!apps->isArray())
@@ -199,6 +206,8 @@ LoadedSettings loadSettings(FileSystem &fs, const std::string &path)
             result.problem = path + ": " + error;
             result.settings.allowCustomCommands = false; // fail closed
             result.settings.allowCatalogEdit = false;
+        } else {
+            result.settings.adminPin = false; // no settings at all: development
         }
         return result;
     }

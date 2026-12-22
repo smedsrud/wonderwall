@@ -36,9 +36,12 @@
 #include "core/settings/settings.h"
 #include "core/version.h"
 #include "core/log/changes.h"
+#include "core/log/status.h"
 #include "core/log/watchdog.h"
 #include "core/supervisor/supervisor.h"
+#include "core/feed/hls.h"
 #include "core/feed/rss.h"
+#include "core/ui/builtin.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
@@ -79,7 +82,7 @@ constexpr UINT kMsgLook = WM_APP + 3;          // wParam = 0 .. 9 (0 .. 4 are lo
 
 // Platform side of a cell. Lifecycle (state, restarts, back-off, crash loop)
 // lives in the shared ww::Supervisor.
-struct Cell {
+struct Cell : ww::ui::BuiltinCell { // the built-in tool it shows, if any
     int id = 0;                // layout cell id from the profile
     HANDLE job = nullptr;      // every process of the current instance
     DWORD pid = 0;             // leader while running, else 0
@@ -95,15 +98,7 @@ struct Cell {
     HWND host = nullptr;         // embed mode: the window in the wall that holds the app window
     int regionSets = 0;          // how often the region had to be set (diagnostics)
     ULONGLONG refusedSince = 0;  // since when the app has not accepted a correction (0: it has)
-    bool clock = false;        // the built-in clock is shown (no process)
-    bool clockTenths = false;    // ... with tenths of a second
-    bool countdown = false;      // the built-in countdown is shown (no process)
-    double countdownTarget = 0;  // its target, seconds since 1970
-    double countdownWindow = 0;  // seconds over which its digits turn red
-    bool incidents = false;    // the built-in "days without incidents" sign is shown
     bool builtinStopped = false; // a built-in app stopped: reported as an exit on the next tick
-    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
-    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
 };
 
 ww::Profile profile;
@@ -153,6 +148,10 @@ unsigned stoyFrame = 0;
 // the built-in clock.
 struct WallUi {
     HWND window = nullptr;
+    HDC buffer = nullptr;       // what is painted, before it is copied to the window; kept
+    HBITMAP bitmap = nullptr;   // its picture, bufferSize big
+    HGDIOBJ firstBitmap = nullptr; // what a new DC holds: put back before `bitmap` is deleted
+    SIZE bufferSize{};
     ww::image::Rgba logo;
     std::map<std::pair<int, int>, ww::image::Rgba> scaled; // cell size -> composited logo
     std::time_t shown = 0;
@@ -844,13 +843,9 @@ constexpr ULONG_PTR jobKey(int index, unsigned generation)
 
 bool stopBuiltin(Cell &cell)
 {
-    if (!cell.clock && !cell.countdown && !cell.incidents && !cell.ticker && !cell.globe)
+    if (!cell.showsBuiltin())
         return false;
-    cell.clock = false;
-    cell.countdown = false;
-    cell.incidents = false;
-    cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
-    cell.globe.reset();
+    cell.clearBuiltin();
     cell.builtinStopped = true;
     if (wall.window)
         InvalidateRect(wall.window, nullptr, FALSE);
@@ -864,6 +859,7 @@ bool stopBuiltin(Cell &cell)
 struct FeedResult {
     std::weak_ptr<ww::feed::Fetcher> source;
     std::string url;
+    std::string keepTo; // see feed::redirectAllowed
     bool ok = false;
     std::string body;
     std::string error;
@@ -877,8 +873,13 @@ double wallSeconds()
     return std::chrono::duration<double>(ww::Clock::now() - start).count();
 }
 
-std::string winHttpGet(const std::wstring &url, std::string *body)
+// One request, no redirect followed: `redirect` says where one leads.
+std::string winHttpGetOnce(const std::wstring &url, ww::Clock::time_point deadline, std::string *body, std::string *redirect)
 {
+    const auto left = [&] { // milliseconds, at least 1: 0 would be no limit
+        return static_cast<int>(std::max<long long>(
+            1, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - ww::Clock::now()).count()));
+    };
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof parts;
     wchar_t host[256] = {}, path[4096] = {};
@@ -891,26 +892,21 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
     parts.dwExtraInfoLength = 4096;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
         return "not a web address";
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP)
+        return "not a web address";
     std::string error;
     HINTERNET session = WinHttpOpen(L"WonderWall", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
-    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP) {
-        if (session)
-            WinHttpCloseHandle(session);
-        return "not a web address";
-    }
-    if (session) { // never from https down to http after a redirect (also WinHTTP's default)
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
-    }
-    HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+    DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    const bool asIs = session && WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never);
+    HINTERNET connection = asIs ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
     const std::wstring object = std::wstring(path) + extra;
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr,
                                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                         parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                                    : nullptr;
     if (request)
-        WinHttpSetTimeouts(request, 20000, 20000, 20000, 20000);
+        WinHttpSetTimeouts(request, left(), left(), left(), left());
     DWORD status = 0, size = sizeof status;
     if (!request || !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request, nullptr)) {
@@ -920,21 +916,47 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
                 : code == ERROR_WINHTTP_CANNOT_CONNECT ? "cannot connect to the server"
                 : code == ERROR_WINHTTP_SECURE_FAILURE ? "secure connection failed"
                 : "WinHTTP error " + std::to_string(code);
-    } else if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                   WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+    } else if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
                status >= 400) {
         error = "the server answered " + std::to_string(status);
+    } else if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+        wchar_t location[4096] = {};
+        DWORD bytes = sizeof location;
+        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location, &bytes,
+                                WINHTTP_NO_HEADER_INDEX))
+            *redirect = ww::hls::resolve(narrow(url), narrow(location));
+        else
+            error = "the server answered " + std::to_string(status);
     } else {
         char chunk[65536];
-        DWORD got = 0;
-        while (WinHttpReadData(request, chunk, static_cast<DWORD>(sizeof chunk), &got) && got > 0) {
+        while (true) {
+            // What has come so far, not a full chunk: a server that sends a
+            // byte now and then must not keep the fetch past its time.
+            if (ww::Clock::now() >= deadline) {
+                error = "timed out";
+                break;
+            }
+            DWORD timeout = static_cast<DWORD>(left()), ready = 0, got = 0;
+            WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof timeout);
+            if (!WinHttpQueryDataAvailable(request, &ready)) {
+                error = GetLastError() == ERROR_WINHTTP_TIMEOUT ? "timed out" : "the answer was cut off";
+                break;
+            }
+            if (ready == 0)
+                break; // all of it
+            if (!WinHttpReadData(request, chunk, std::min(ready, static_cast<DWORD>(sizeof chunk)), &got) || got == 0) {
+                error = "the answer was cut off";
+                break;
+            }
             if (body->size() + got > kMaxFeedBytes) { // stop: a server must not keep the fetch going
                 error = "the answer is too large";
-                body->clear();
                 break;
             }
             body->append(chunk, got);
         }
+        if (!error.empty())
+            body->clear();
     }
     if (request)
         WinHttpCloseHandle(request);
@@ -945,10 +967,26 @@ std::string winHttpGet(const std::wstring &url, std::string *body)
     return error;
 }
 
+// WonderWall follows redirects itself: where one leads is the server's choice.
+std::string winHttpGet(std::string url, const std::string &keepTo, std::string *body)
+{
+    const auto deadline = ww::Clock::now() + std::chrono::seconds(ww::feed::kFetchSeconds);
+    for (int redirects = 0; redirects <= ww::feed::kMaxRedirects; ++redirects) {
+        std::string to;
+        const std::string error = winHttpGetOnce(widen(url), deadline, body, &to);
+        if (!error.empty() || to.empty())
+            return error;
+        if (!ww::feed::redirectAllowed(keepTo, url, to))
+            return "it was redirected to an address that is not allowed";
+        url = std::move(to);
+    }
+    return "too many redirects";
+}
+
 DWORD WINAPI fetchThread(void *param)
 {
     std::unique_ptr<FeedResult> result(static_cast<FeedResult *>(param));
-    result->error = winHttpGet(widen(result->url), &result->body);
+    result->error = winHttpGet(result->url, result->keepTo, &result->body);
     result->ok = result->error.empty();
     // Handed on to deliverFeed; if the post fails (WonderWall is shutting
     // down) it stays here and is freed.
@@ -999,6 +1037,7 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher)
         auto result = std::make_unique<FeedResult>();
         result->source = fetcher;
         result->url = url;
+        result->keepTo = fetcher->keepTo(url);
         if (HANDLE thread = CreateThread(nullptr, 0, fetchThread, result.get(), 0, nullptr)) {
             result.release(); // the thread owns it now
             CloseHandle(thread);
@@ -1211,15 +1250,6 @@ void onJobMessage(DWORD message, ULONG_PTR key)
     supervisor->onExited(cell.id, ww::Clock::now());
 }
 
-std::string quoteFree(std::string text)
-{
-    for (char &c : text) {
-        if (c == '"' || c == '\n' || c == '\r')
-            c = ' ';
-    }
-    return text;
-}
-
 std::wstring defaultSettingsPath(const std::wstring &profilePath)
 {
     const auto slash = profilePath.find_last_of(L"\\/");
@@ -1246,7 +1276,7 @@ void applySettings(const std::wstring &path)
     if (!loaded.problem.empty()) {
         log(L"settings: %ls (failing closed: nothing outside the catalog starts)",
             widen(loaded.problem).c_str());
-        settingsLine = "settings broken error=\"" + quoteFree(loaded.problem) + "\"";
+        settingsLine = "settings broken error=\"" + ww::quoteFree(loaded.problem) + "\"";
     } else if (loaded.found) {
         settingsLine = "settings ok apps=" + std::to_string(loaded.settings.apps.size()) +
                        (loaded.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
@@ -1275,57 +1305,53 @@ void writeStatus()
 {
     if (statusPath.empty())
         return;
-    const std::wstring tmp = statusPath + L".tmp";
-    FILE *file = nullptr;
-    if (_wfopen_s(&file, tmp.c_str(), L"w") != 0 || !file)
-        return;
-    const std::string problem = quoteFree(profileProblem);
-    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource),
-                 problem.empty() ? "" : " error=\"", problem.c_str(), problem.empty() ? "" : "\"");
-    std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
-    std::string scrambled;
-    for (const auto &cell : profile.layout.cells())
-        if (!cell.scramble.empty())
-            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
-    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
-    std::fprintf(file, "admin %s\n", admin.open ? "open" : "closed");
+    // What it says, built first: the file is written only when that is new.
+    std::string text = ww::statusHead(profileSource, profileProblem, settingsLine, stoyOn, stoyStyle, profile.layout);
+    const auto number = [](long v) { return std::to_string(v); };
+    text += std::string("admin ") + (admin.open ? "open" : "closed") + "\n";
     if (admin.open && admin.view) {
         // Admin View geometry in screen pixels, for automated tests and support.
-        const int ox = admin.monitor.left, oy = admin.monitor.top;
+        const auto rect = [&](const ww::Rect &r) {
+            return number(r.x + admin.monitor.left) + " " + number(r.y + admin.monitor.top) + " " + number(r.width) + " " +
+                   number(r.height);
+        };
         for (const auto &b : admin.view->buttons())
-            std::fprintf(file, "button %s %d %d %d %d enabled=%d\n", b.id.c_str(), b.rect.x + ox,
-                         b.rect.y + oy, b.rect.width, b.rect.height, b.enabled ? 1 : 0);
-        for (const auto &c : admin.view->profile().layout.cells()) {
-            const ww::Rect r = admin.view->previewCellRect(c.id);
-            std::fprintf(file, "cellrect %d %d %d %d %d\n", c.id, r.x + ox, r.y + oy, r.width, r.height);
-        }
+            text += "button " + b.id + " " + rect(b.rect) + " enabled=" + (b.enabled ? "1" : "0") + "\n";
+        for (const auto &c : admin.view->profile().layout.cells())
+            text += "cellrect " + number(c.id) + " " + rect(admin.view->previewCellRect(c.id)) + "\n";
         if (admin.view->editingSource()) {
             static const char *const names[] = {"name", "address", "group"};
-            for (int f = 0; f < 3; ++f) {
-                const ww::Rect r = admin.view->fieldRect(static_cast<ww::AdminView::Field>(f));
-                std::fprintf(file, "field %s %d %d %d %d\n", names[f], r.x + ox, r.y + oy, r.width, r.height);
-            }
+            for (int f = 0; f < 3; ++f)
+                text += std::string("field ") + names[f] + " " +
+                        rect(admin.view->fieldRect(static_cast<ww::AdminView::Field>(f))) + "\n";
         }
-        std::fprintf(file, "message %s\n", quoteFree(admin.view->message()).c_str());
+        text += "message " + ww::quoteFree(admin.view->message()) + "\n";
     }
     for (const auto &cell : cells) {
         char extra[64];
         std::snprintf(extra, sizeof extra, " pid=%lu window=%p", cell.pid,
                       static_cast<void *>(cell.tiled));
-        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+        text += supervisor->statusLine(cell.id, extra) + "\n";
     }
     for (const auto &cell : cells) {
         if (cell.ticker)
-            std::fprintf(file, "ticker %d items=%d status=\"%s\"\n", cell.id, static_cast<int>(cell.ticker->items().size()),
-                         quoteFree(cell.ticker->status()).c_str());
+            text += ww::statusTicker(cell.id, *cell.ticker);
     }
+    static std::string shown;
+    if (text == shown && GetFileAttributesW(statusPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return;
+    const std::wstring tmp = statusPath + L".tmp";
+    FILE *file = nullptr;
+    if (_wfopen_s(&file, tmp.c_str(), L"w") != 0 || !file)
+        return;
     // Put in place only when written whole: a failed write (a full disk)
-    // leaves the last status.
-    const bool written = !std::ferror(file);
+    // leaves the last status, and is tried again next time.
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
     if (std::fclose(file) != 0 || !written ||
         !MoveFileExW(tmp.c_str(), statusPath.c_str(), MOVEFILE_REPLACE_EXISTING)) // atomic
         DeleteFileW(tmp.c_str());
+    else
+        shown = std::move(text);
 }
 
 // Commands from another Windows session (an SSH login cannot reach this
@@ -1373,48 +1399,29 @@ ww::ChangeWatch logoWatch; // a new logo.png is shown without restarting the app
 void reloadLogo();
 int watchTicks = 0;
 
-// News cells move (a ticker scrolls, a carousel slides): about 30 times a
-// second only those cells of the wall are painted again.
+// Has one cell of the wall painted again.
+void redrawCell(const ww::Rect &r)
+{
+    const RECT dirty{r.x, r.y, r.x + r.width, r.y + r.height};
+    if (wall.window)
+        InvalidateRect(wall.window, &dirty, FALSE);
+}
+
+// Cells that move (a ticker scrolls, tenths run): about 30 times a second
+// only those cells of the wall are painted again.
 void animateTickers()
 {
-    static std::map<int, bool> moving; // cell id -> moved in the last frame
-    const ww::Rect screen{0, 0, area.right - area.left, area.bottom - area.top}; // wall window coordinates
-    const auto rects = profile.layout.cellRects(screen);
+    const auto rects = profile.layout.cellRects({0, 0, area.right - area.left, area.bottom - area.top}); // wall window coordinates
     const auto &layoutCells = profile.layout.cells();
     const double now = wallSeconds();
     bool any = false;
     for (std::size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
-        const Cell *cell = findCell(layoutCells[i].id);
-        if (cell && ((cell->clock && cell->clockTenths) || cell->countdown)) { // tenths or hundredths run
-            if (cell->countdown && cell->countdownTarget - ww::ui::epochSeconds() < -0.5)
-                continue;
-            any = true;
-            const ww::Rect &r = rects[i];
-            const RECT dirty{r.x, r.y, r.x + r.width, r.y + r.height};
-            if (wall.window)
-                InvalidateRect(wall.window, &dirty, FALSE);
+        Cell *cell = findCell(layoutCells[i].id);
+        if (!cell)
             continue;
-        }
-        if (cell && cell->globe) {
-            any = true;
-            if (wall.window && cell->globe->animating()) { // it turns, or its pins pulse
-                const ww::Rect &g = rects[i];
-                const RECT dirty{g.x, g.y, g.x + g.width, g.y + g.height};
-                InvalidateRect(wall.window, &dirty, FALSE);
-            }
-            continue;
-        }
-        if (!cell || !cell->ticker)
-            continue;
-        any = true;
-        const ww::Rect &r = rects[i];
-        const bool animating = ww::ui::tickerAnimating(r, cell->ticker->items().size(), now);
-        bool &was = moving[cell->id];
-        if (wall.window && (animating || was)) {
-            const RECT dirty{r.x, r.y, r.x + r.width, r.y + r.height};
-            InvalidateRect(wall.window, &dirty, FALSE);
-        }
-        was = animating; // one more frame after the slide, so it ends in place
+        if (ww::ui::nextFrame(cell, rects[i], now))
+            redrawCell(rects[i]);
+        any = any || ww::ui::mayMove(*cell);
     }
     if (!any)
         KillTimer(controlWindow, kTimerFrame);
@@ -1436,9 +1443,12 @@ void onTick()
             supervisor->onExited(cell.id, ww::Clock::now());
         }
     }
-    if (wall.window && std::time(nullptr) != wall.shown &&
-        std::any_of(cells.begin(), cells.end(), [](const Cell &c) { return c.clock; }))
-        InvalidateRect(wall.window, nullptr, FALSE); // the clock shows seconds
+    if (const std::time_t second = std::time(nullptr); second != wall.shown) { // the clocks show seconds
+        wall.shown = second;
+        for (const Cell &cell : cells)
+            if (cell.ticksEachSecond())
+                redrawCell(profile.layout.cellRect(cell.id, {0, 0, area.right - area.left, area.bottom - area.top}));
+    }
     if (++watchTicks >= 4) { // once a second
         watchTicks = 0;
         ww::NativeFileSystem fs;
@@ -1519,6 +1529,9 @@ void closeAdmin()
     }
 }
 
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
+
 void openAdmin(const wchar_t *why)
 {
     if (admin.open)
@@ -1537,7 +1550,10 @@ void openAdmin(const wchar_t *why)
         ww::NativeFileSystem fs;
         admin.view->setApplets(ww::findApplets(fs, appletsFolder()));
     }
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(narrow(profilePathForSave));
+    if (loadedSettings.adminPin)
+        admin.view->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         admin.view->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     admin.open = true;
     SetWindowPos(admin.window, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
@@ -2293,46 +2309,59 @@ void loadLogo(const std::wstring &path)
     log(L"logo %ls: %dx%d", path.c_str(), wall.logo.width, wall.logo.height);
 }
 
-void paintWall(HDC target)
+// The buffer the wall is painted in, `w` x `h`: made once and kept, not for
+// every frame. False when Windows has no room for it.
+bool wallBuffer(HDC target, int w, int h)
+{
+    if (wall.bitmap && wall.bufferSize.cx == w && wall.bufferSize.cy == h)
+        return true;
+    if (!wall.buffer)
+        wall.buffer = CreateCompatibleDC(target);
+    if (!wall.buffer)
+        return false;
+    if (wall.bitmap) {
+        SelectObject(wall.buffer, wall.firstBitmap);
+        DeleteObject(wall.bitmap);
+    }
+    wall.bitmap = CreateCompatibleBitmap(target, w, h);
+    if (!wall.bitmap)
+        return false;
+    wall.firstBitmap = SelectObject(wall.buffer, wall.bitmap);
+    wall.bufferSize = {w, h};
+    SetBkMode(wall.buffer, TRANSPARENT);
+    return true;
+}
+
+// Paints what Windows asks for (`dirty` is the box around it) and leaves the
+// other cells alone. `target` is clipped to exactly what is asked for, so
+// RectVisible also skips a cell between two that move.
+void paintWall(HDC target, const RECT &dirty)
 {
     beat("drawing the wall (clock, news, logo)");
     const int w = area.right - area.left, h = area.bottom - area.top;
-    HDC dc = CreateCompatibleDC(target);
-    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
-    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    if (w <= 0 || h <= 0 || !wallBuffer(target, w, h))
+        return;
+    const HDC dc = wall.buffer;
     HGDIOBJ oldFont = SelectObject(dc, admin.font);
-    SetBkMode(dc, TRANSPARENT);
-    const std::time_t now = std::time(nullptr);
-    wall.shown = now;
     const ww::Rect screen{0, 0, w, h}; // window coordinates: the wall covers the work area
+    const ww::Rect asked{dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top};
     ww::ui::DisplayList list;
-    list.fill(screen, profile.layout.borders() ? ww::ui::colors::divider : ww::ui::colors::background);
+    list.fill(asked, profile.layout.borders() ? ww::ui::colors::divider : ww::ui::colors::background);
     const auto rects = profile.layout.cellRects(screen);
-    if (profile.layout.borders()) // the gaps between the cells are the borders
-        for (const ww::Rect &r : rects)
-            list.fill(r, ww::ui::colors::background);
     const auto &layoutCells = profile.layout.cells();
     std::vector<ww::Rect> logoCells;
     for (size_t i = 0; i < layoutCells.size() && i < rects.size(); ++i) {
+        const ww::Rect &r = rects[i];
+        const RECT box{r.x, r.y, r.x + r.width, r.y + r.height};
+        if (!RectVisible(target, &box))
+            continue;
+        if (profile.layout.borders()) // the gaps between the cells are the borders
+            list.fill(r, ww::ui::colors::background);
         const Cell *cell = findCell(layoutCells[i].id);
-        if (cell && cell->clock)
-            ww::ui::renderClock(&list, rects[i], cell->clockTenths ? ww::ui::localClockTenths(ww::ui::epochSeconds()) : ww::ui::localClock(now),
-                                cell->clockTenths ? ww::ui::utcClockTenths(ww::ui::epochSeconds()) : ww::ui::utcClock(now),
-                                ww::ui::utcOffsetMinutes(now), admin.metrics);
-        else if (cell && cell->countdown)
-            ww::ui::renderCountdown(&list, rects[i], cell->countdownTarget - ww::ui::epochSeconds(),
-                                    cell->countdownWindow,
-                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(cell->countdownTarget)),
-                                    admin.metrics);
-        else if (cell && cell->incidents)
-            ww::ui::renderIncidents(&list, rects[i], winMeasure);
-        else if (cell && cell->ticker)
-            ww::ui::renderTicker(&list, rects[i], cell->ticker->items(), cell->ticker->status(), wallSeconds(),
-                                 winMeasure);
-        else if (cell && cell->globe)
-            ww::ui::renderGlobe(&list, rects[i], cell->globe->options(), cell->globe->pins(), wallSeconds(), winMeasure);
+        if (cell && cell->showsBuiltin())
+            ww::ui::renderBuiltin(&list, r, *cell, wallSeconds(), admin.metrics, winMeasure);
         else if (!profile.appForCell(layoutCells[i].id))
-            logoCells.push_back(rects[i]);
+            logoCells.push_back(r);
     }
     paintList(dc, list);
     if (wall.logo.width > 0) {
@@ -2353,11 +2382,8 @@ void paintWall(HDC target)
                               static_cast<UINT>(img.height), img.pixels.data(), &info, DIB_RGB_COLORS);
         }
     }
-    BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    BitBlt(target, asked.x, asked.y, asked.width, asked.height, dc, asked.x, asked.y, SRCCOPY);
     SelectObject(dc, oldFont);
-    SelectObject(dc, oldBitmap);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
 }
 
 // The wall (clock, news, logo, empty cells) lies directly under the cell
@@ -2457,7 +2483,7 @@ LRESULT CALLBACK wallProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
-        paintWall(dc);
+        paintWall(dc, ps.rcPaint);
         EndPaint(hwnd, &ps);
         return 0;
     }

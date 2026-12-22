@@ -313,8 +313,9 @@ void StreamCheck::problem(const std::string &line)
 
 void StreamCheck::noteHost(const std::string &url)
 {
+    constexpr std::size_t kMaxHosts = 32; // more than any stream needs: the list is shown, and searched each time
     const std::string host = addressHost(url);
-    if (!host.empty() && std::find(hosts_.begin(), hosts_.end(), host) == hosts_.end())
+    if (!host.empty() && hosts_.size() < kMaxHosts && std::find(hosts_.begin(), hosts_.end(), host) == hosts_.end())
         hosts_.push_back(host);
 }
 
@@ -362,7 +363,29 @@ void StreamCheck::deliver(const std::string &url, bool ok, const std::string &bo
             if (!best || variant.bandwidth > best->bandwidth)
                 best = &variant;
     chosen_ = *best;
-    next_ = resolve(url, chosen_.uri);
+    const std::string variant = resolve(url, chosen_.uri), host = addressHost(variant);
+    // Only where the applet may go too: the playlist's server does not get to
+    // send the wall to other machines.
+    if (host.empty() || (host != addressHost(src_) && !hostAllowed(host, allowed_))) {
+        if (!reportMissing())
+            problem("The variant it would play has an address that cannot be used.");
+        return;
+    }
+    next_ = variant;
+}
+
+// Says which hosts the applet would need; false when there are none.
+bool StreamCheck::reportMissing()
+{
+    std::vector<std::string> missing;
+    for (const auto &host : hosts_)
+        if (!hostAllowed(host, allowed_))
+            missing.push_back(host);
+    if (missing.empty())
+        return false;
+    problem("It sends the player on to " + join(missing, ", ") + ", which this source does not let it reach: add hosts=" +
+            join(missing, ",") + ".");
+    return true;
 }
 
 void StreamCheck::finish(const Playlist &media, const std::string &mediaUrl)
@@ -394,13 +417,7 @@ void StreamCheck::finish(const Playlist &media, const std::string &mediaUrl)
     if (startsWith(media.keyMethod, "SAMPLE-AES") || media.keyMethod == "ISO-23001-7")
         problem("It is encrypted (" + media.keyMethod + "): a wall cannot play it.");
 
-    std::vector<std::string> missing;
-    for (const auto &host : hosts_)
-        if (!hostAllowed(host, allowed_))
-            missing.push_back(host);
-    if (!missing.empty())
-        problem("It sends the player on to " + join(missing, ", ") + ", which this source does not let it reach: add hosts=" +
-                join(missing, ",") + ".");
+    reportMissing();
     if (state_ == State::Checking)
         state_ = State::Fine;
 }

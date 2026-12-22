@@ -59,7 +59,9 @@ Where the files are depends on how WonderWall is started:
 
 `"group"` is optional: with groups, Admin View shows a tab per group above its app list (apps without a group under *Other*). A list longer than the panel scrolls with the mouse wheel (or two fingers on a Mac trackpad); selecting a cell scrolls to its app.
 
-The catalog can also be edited in Admin View, one source at a time: **Edit sources** (beside the Application heading) turns the app list (same tabs and scrolling) into the way into the catalog. A click on a source opens it in an editor over the layout preview, where its **name**, its **address** (a web page's URL, a feed's URL or URLs, a program's path) and its **group** (its tab) can be changed (**Cmd+V** on the Mac, **Ctrl+V** on Windows and Linux pastes into a field, line breaks as spaces); a new source (**+ New source**, in place of *(none)*) also gets its **type**: web page, news feed, program or clock. The ID and the command are WonderWall's: the ID is made from the name once and never changes, and the command is built from the address — an edit changes only the address in it (a program keeps its wrappers such as `env` and its arguments), and a new web page gets the browser and flags of the catalog's first web page, with its own `--user-data-dir`. **Save source** writes `settings.json` atomically without restarting the wall; cells running a changed source restart on the next **Save**. Sources in use cannot be deleted. `"allowCatalogEdit": false` removes the button, so the catalog stays a file-only allowlist; a broken settings file also turns it off.
+Admin View (**F10**) opens with a **PIN** of four digits, chosen the first time (or with `wonderwall --profile P config pin`; `config pin reset` forgets it; `"adminPin": false` in `settings.json` turns it off).
+
+With `"allowCatalogEdit": true` in `settings.json` (off by default) the catalog can also be edited in Admin View, one source at a time: **Edit sources** (beside the Application heading) turns the app list (same tabs and scrolling) into the way into the catalog. A click on a source opens it in an editor over the layout preview, where its **name**, its **address** (a web page's URL, a feed's URL or URLs, a program's path) and its **group** (its tab) can be changed (**Cmd+V** on the Mac, **Ctrl+V** on Windows and Linux pastes into a field, line breaks as spaces); a new source (**+ New source**, in place of *(none)*) also gets its **type**: web page, news feed, program or clock. The ID and the command are WonderWall's: the ID is made from the name once and never changes, and the command is built from the address — an edit changes only the address in it (a program keeps its wrappers such as `env` and its arguments), and a new web page gets the browser and flags of the catalog's first web page, with its own `--user-data-dir`. **Save source** writes `settings.json` atomically without restarting the wall; cells running a changed source restart on the next **Save**. Sources in use cannot be deleted. `"allowCatalogEdit": false` removes the button, so the catalog stays a file-only allowlist; a broken settings file also turns it off.
 
 **Scramble** (privacy mask), two ways:
 
@@ -109,6 +111,8 @@ cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+This is an optimised (Release) build; for debugging, add `-DCMAKE_BUILD_TYPE=Debug` to the first line. With Visual Studio, choose it when building: `cmake --build build --config Release`.
 
 End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](docs/platform-windows.md).
 

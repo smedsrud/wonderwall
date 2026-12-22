@@ -41,6 +41,7 @@ wonderwall --profile $P config text-size 28             # the wall's body text i
 wonderwall --profile $P config scramble 2 v4            # cover cell 2, always: static, v1, v2, v3 or v4 (off to show it)
 wonderwall --profile $P config check                    # is the profile valid, as Save would see it?
 wonderwall --profile $P config logo /path/to/our-logo.png  # the picture in empty cells (logo none: no picture)
+wonderwall --profile $P config pin                      # a new PIN for Admin View: asks for the four digits (pin reset: forget it)
 wonderwall config help
 ```
 

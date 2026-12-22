@@ -28,6 +28,7 @@
 // writes settings.json. While editing, the keyboard types into the focused
 // field; Tab/Enter go to the next field, Esc leaves edit mode.
 
+#include "core/admin/admin_pin.h"
 #include "core/profile/profile.h"
 #include "core/applet/applet.h"
 #include "core/feed/hls.h"
@@ -87,9 +88,15 @@ public:
     // scrambled" closes it again. The platform turns the scramble back on
     // when Admin View closes, either way.
     void requireConfirmation(std::string question);
+    // Admin View opens with the PIN: nothing of it shows, and nothing in it
+    // can be done, before the right one is typed (or the first one chosen).
+    // Esc closes it. `pin` outlives the view, so the wait after wrong PINs
+    // goes on when it is closed and opened again. `scrambled`: the screen was,
+    // and is again afterwards (instead of requireConfirmation).
+    void requirePin(AdminPin *pin, bool scrambled);
     // The window changed size: lay the view out again, keeping every edit.
     void setScreen(Rect screen);
-    bool awaitingConfirmation() const noexcept { return !gate_.empty(); }
+    bool awaitingConfirmation() const noexcept { return pin_ || !gate_.empty(); }
     // A notice from the platform, shown in the message bar (e.g. a missing permission).
     void setMessage(std::string message) { message_ = std::move(message); }
     // The wall changed the sizes of rows and columns while it ran (a cell
@@ -226,6 +233,13 @@ private:
     };
     mutable ListArea list_; // where the app list was laid out last, for the wheel and its bar
     std::string gate_; // the question asked before Admin View opens; empty: open
+    AdminPin *pin_ = nullptr;  // asked for before Admin View opens; null: open
+    bool pinScrambled_ = false;
+    std::string pinTyped_, pinFirst_; // pinFirst_: the new PIN, to be typed once more
+    std::string pinNote_;
+    Action handlePin(const ui::InputEvent &event);
+    void pinComplete();
+    std::string pinQuestion() const;
     std::string message_;
     SourceEditor src_;
     std::vector<AppletInfo> applets_;

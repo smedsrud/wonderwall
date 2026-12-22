@@ -19,6 +19,7 @@
 #include "core/applet/applet.h"
 #include "core/version.h"
 #include "core/log/changes.h"
+#include "core/log/status.h"
 #include "core/log/watchdog.h"
 #include "core/admin/admin_view.h"
 #include "core/cli/config_cli.h"
@@ -29,6 +30,7 @@
 #include "core/storage/profile_store.h"
 #include "core/supervisor/supervisor.h"
 #include "core/ui/audio_focus.h"
+#include "core/ui/builtin.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
@@ -78,15 +80,6 @@ void log(const char *fmt, ...)
     va_end(args);
 }
 
-std::string quoteFree(std::string text)
-{
-    for (char &c : text) {
-        if (c == '"' || c == '\n' || c == '\r')
-            c = ' ';
-    }
-    return text;
-}
-
 // ---- state ---------------------------------------------------------------
 
 ww::Profile profile;
@@ -95,6 +88,8 @@ std::string profileProblem;
 std::string settingsLine = "settings missing";
 ww::Settings loadedSettings;
 std::string profilePath;
+ww::NativeFileSystem pinFiles;
+ww::AdminPin adminPin{pinFiles}; // the wait after wrong PINs lasts while WonderWall runs
 std::string settingsPath;
 
 // apps/ next to settings.json, the allowlist: the HTML applets (core/applet/applet.h).
@@ -115,7 +110,7 @@ ww::image::StoyStyle stoyStyle = ww::image::StoyStyle::Static; // "scramble on v
 bool selfTest = false;
 bool keepOtherApps = false; // --keep-other-apps: do not hide other apps
 
-struct WallCell {
+struct WallCell : ww::ui::BuiltinCell { // the built-in tool it shows, if any
     int id = 0;
     pid_t pid = 0;       // process (group leader, or the app's pid) while running
     bool placed = false; // window moved into the cell at least once
@@ -125,14 +120,6 @@ struct WallCell {
     bool webExited = false;          // web cell stopped or its page process died
     NSButton *soundButton = nil;     // web cell: the speaker in its top left corner
     std::map<std::string, bool> soundFrames; // web cell: which of its frames plays sound
-    bool clock = false;              // the built-in clock ("wonderwall:clock") is shown
-    bool clockTenths = false;        // ... with tenths of a second ("wonderwall:clock", "tenths")
-    bool countdown = false;          // the built-in countdown ("wonderwall:countdown", TARGET) is shown
-    double countdownTarget = 0;      // its target, seconds since 1970
-    double countdownWindow = 0;      // seconds over which its digits turn red
-    bool incidents = false;          // the built-in sign ("wonderwall:incidents") is shown
-    std::shared_ptr<ww::ui::TickerSource> ticker; // the built-in news app ("wonderwall:rss", URL...)
-    std::shared_ptr<ww::ui::GlobeSource> globe;   // the built-in globe ("wonderwall:globe", OPTION...)
     bool builtinExited = false;        // the clock was stopped: reported like an exit
     std::chrono::steady_clock::time_point startedAt{}; // native apps: when Launch Services started it
     std::string webAddress;            // web cell: the source's address (where its video was is kept by it)
@@ -297,6 +284,7 @@ public:
             cell->builtinExited = false;
             cell->pid = 0;
             cell->placed = true;
+            [wallHost setNeedsDisplay:YES];
             log("cell %d: counting down to %s", cellId, ww::ui::countdownTargetLabel(target).c_str());
             return true;
         }
@@ -315,6 +303,7 @@ public:
             cell->builtinExited = false;
             cell->pid = 0;
             cell->placed = true;
+            [wallHost setNeedsDisplay:YES];
             log("cell %d: showing the clock", cellId);
             return true;
         }
@@ -332,6 +321,7 @@ public:
             cell->builtinExited = false;
             cell->pid = 0;
             cell->placed = true;
+            [wallHost setNeedsDisplay:YES];
             log("cell %d: showing news from %zu feed(s)", cellId, command.size() - 1);
             return true;
         }
@@ -433,7 +423,7 @@ public:
         WallCell *cell = findCell(cellId);
         if (!cell)
             return;
-        if (cell->clock || cell->countdown || cell->incidents || cell->ticker || cell->globe)
+        if (cell->showsBuiltin())
             stopBuiltin(*cell);
         else if (cell->web)
             stopWeb(*cell);
@@ -445,11 +435,8 @@ public:
 
     static void stopBuiltin(WallCell &cell)
     {
-        cell.clock = false;
-        cell.countdown = false;
-        cell.incidents = false;
-        cell.ticker.reset(); // a fetch still under way finds no ticker and is dropped
-        cell.globe.reset();
+        cell.clearBuiltin();
+        [wallHost setNeedsDisplay:YES];
         cell.builtinExited = true;
     }
 
@@ -496,6 +483,68 @@ bool playsSound(const WallCell &cell)
     return false;
 }
 } // namespace
+
+// One fetch of a feed, a logo or a playlist: gathers the answer, stops one
+// that is too large while it comes, and follows only allowed redirects.
+@interface FeedFetch : NSObject <NSURLSessionDataDelegate>
+{
+@public
+    std::string keepTo; // see feed::redirectAllowed
+    void (^answer)(const std::string &body, const std::string &why);
+@private
+    std::string body;
+    std::string problem;
+    int redirects;
+}
+@end
+
+@implementation FeedFetch
+
+- (void)URLSession:(NSURLSession *)session
+                          task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+                    newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest *))follow
+{
+    (void)session;
+    const char *from = response.URL.absoluteString.UTF8String, *to = request.URL.absoluteString.UTF8String;
+    if (++redirects > ww::feed::kMaxRedirects)
+        problem = "too many redirects";
+    else if (!from || !to || !ww::feed::redirectAllowed(keepTo, from, to))
+        problem = "it was redirected to an address that is not allowed";
+    follow(problem.empty() ? request : nil);
+    if (!problem.empty())
+        [task cancel];
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data
+{
+    (void)session;
+    if (!problem.empty())
+        return;
+    if (body.size() + data.length > (8u << 20)) { // as curl's --max-filesize
+        problem = "the answer is too large";
+        body.clear();
+        [task cancel];
+        return;
+    }
+    body.append(static_cast<const char *>(data.bytes), data.length);
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)failure
+{
+    (void)session;
+    if (problem.empty() && failure)
+        problem = failure.localizedDescription.UTF8String;
+    if (problem.empty() && [task.response isKindOfClass:NSHTTPURLResponse.class]) {
+        const NSInteger status = static_cast<NSHTTPURLResponse *>(task.response).statusCode;
+        if (status >= 400)
+            problem = "HTTP " + std::to_string(status);
+    }
+    answer(problem.empty() ? body : std::string(), problem);
+}
+
+@end
 
 // Follows one web cell: links that open a new window load in the cell,
 // and a crashed page process counts as an exit (the supervisor restarts it).
@@ -1164,30 +1213,25 @@ void fetchFor(const std::shared_ptr<ww::feed::Fetcher> &fetcher, const std::stri
                                                  cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                              timeoutInterval:20];
         const std::string fetchUrl = url, label = who; // blocks capture references as references: copy them
-        NSURLSessionDataTask *task = [[NSURLSession sharedSession]
-            dataTaskWithRequest:request
-              completionHandler:^(NSData *data, NSURLResponse *response, NSError *failure) {
-                  const bool tooLarge = data && data.length > (8u << 20); // as curl's --max-filesize
-                  std::string body = data && !tooLarge
-                                         ? std::string(static_cast<const char *>(data.bytes), data.length)
-                                         : std::string();
-                  std::string why = failure ? std::string(failure.localizedDescription.UTF8String)
-                                    : tooLarge ? std::string("the answer is too large")
-                                               : std::string();
-                  if (!failure && [response isKindOfClass:[NSHTTPURLResponse class]]) {
-                      const NSInteger status = static_cast<NSHTTPURLResponse *>(response).statusCode;
-                      if (status >= 400)
-                          why = "HTTP " + std::to_string(status);
-                  }
-                  dispatch_async(dispatch_get_main_queue(), ^{
-                      if (const auto source = weak.lock()) {
-                          source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
-                          log("%s%s %s: %s", label.c_str(), source->what(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
-                          done();
-                      }
-                  });
-              }];
+        FeedFetch *fetch = [[FeedFetch alloc] init];
+        fetch->keepTo = fetcher->keepTo(url);
+        fetch->answer = ^(const std::string &body, const std::string &why) {
+            if (const auto source = weak.lock()) {
+                source->deliver(fetchUrl, why.empty(), body, why, wallSeconds());
+                log("%s%s %s: %s", label.c_str(), source->what(), fetchUrl.c_str(), why.empty() ? "fetched" : why.c_str());
+                done();
+            }
+        };
+        // Its own session: no cookies or cache, one time limit for all of it,
+        // and the delegate decides on redirects and size, on the main thread.
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForResource = ww::feed::kFetchSeconds;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:config
+                                                              delegate:fetch
+                                                         delegateQueue:[NSOperationQueue mainQueue]];
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
         [task resume];
+        [session finishTasksAndInvalidate]; // it lets go of the delegate when the task is done
     }
 }
 
@@ -1310,7 +1354,7 @@ void loadEverything()
     const ww::LoadedSettings settings = ww::loadSettings(fs, settingsPath);
     if (!settings.problem.empty()) {
         log("settings: %s (failing closed)", settings.problem.c_str());
-        settingsLine = "settings broken error=\"" + quoteFree(settings.problem) + "\"";
+        settingsLine = "settings broken error=\"" + ww::quoteFree(settings.problem) + "\"";
     } else if (settings.found) {
         settingsLine = "settings ok apps=" + std::to_string(settings.settings.apps.size()) +
                        (settings.settings.allowCustomCommands ? " custom=allowed" : " custom=denied");
@@ -1510,9 +1554,13 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 @interface WallView : NSView
 @property(nonatomic, strong) NSFont *font;
 @property(nonatomic, strong) NSFont *bigFont;
+- (void)redrawCell:(const ww::Rect &)r;
+- (void)redrawIfChanged;
 @end
 
-@implementation WallView
+@implementation WallView {
+    ww::ui::DisplayList shown_; // the cells without a built-in tool, as last drawn (see redrawIfChanged)
+}
 
 - (BOOL)isFlipped
 {
@@ -1525,12 +1573,31 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     showOnlyWall();
 }
 
-- (void)drawRect:(NSRect)dirty
+- (void)redrawCell:(const ww::Rect &)r
 {
-    (void)dirty;
+    [self setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+}
+
+// The built-in tools say themselves when they move, and what starts, stops
+// or loads them asks for a redraw. What is left is the state of the other
+// cells ("starting", "failed: ..."): drawn again when it reads differently.
+- (void)redrawIfChanged
+{
+    ww::ui::DisplayList now;
+    [self list:&now builtins:NO];
+    if (now == shown_)
+        return;
+    shown_ = std::move(now);
+    [self setNeedsDisplay:YES];
+}
+
+// The wall as a display list. With `builtins`, what is being drawn now:
+// cells outside it are left out. Without, all but the built-in tools.
+- (void)list:(ww::ui::DisplayList *)out builtins:(BOOL)builtins
+{
+    ww::ui::DisplayList &list = *out;
     namespace c = ww::ui::colors;
     const ww::Rect area{0, 0, static_cast<int>(self.bounds.size.width), static_cast<int>(self.bounds.size.height)};
-    ww::ui::DisplayList list;
     list.fill(area, profile.layout.borders() ? c::divider : c::background); // the gaps are the borders
     const auto rects = profile.layout.cellRects(area);
     if (profile.layout.borders())
@@ -1541,38 +1608,18 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
     for (std::size_t i = 0; i < layoutCells.size(); ++i) {
         const ww::Rect r = rects[i];
         const int id = layoutCells[i].id;
+        if (builtins && ![self needsToDrawRect:NSMakeRect(r.x, r.y, r.width, r.height)])
+            continue;
         const ww::AppSpec *app = profile.appForCell(id);
         const std::string state = cellState(id);
         const std::string word = state.substr(0, state.find(':'));
-        if (const WallCell *wc = findCell(id); wc && wc->clock) {
-            const std::time_t now = std::time(nullptr);
+        if (const WallCell *wc = findCell(id); wc && wc->showsBuiltin()) {
+            if (!builtins)
+                continue;
             ww::ui::FontMetrics metrics;
             metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
             metrics.lineHeight = line;
-            const double precise = ww::ui::epochSeconds();
-            ww::ui::renderClock(&list, r, wc->clockTenths ? ww::ui::localClockTenths(precise) : ww::ui::localClock(now),
-                                wc->clockTenths ? ww::ui::utcClockTenths(precise) : ww::ui::utcClock(now),
-                                ww::ui::utcOffsetMinutes(now), metrics);
-            continue;
-        }
-        if (const WallCell *wc = findCell(id); wc && wc->countdown) {
-            ww::ui::FontMetrics metrics;
-            metrics.charWidth = static_cast<int>(std::ceil([@"M" sizeWithAttributes:@{NSFontAttributeName : self.font}].width));
-            metrics.lineHeight = line;
-            ww::ui::renderCountdown(&list, r, wc->countdownTarget - ww::ui::epochSeconds(), wc->countdownWindow,
-                                    ww::ui::countdownTargetLabel(static_cast<std::time_t>(wc->countdownTarget)), metrics);
-            continue;
-        }
-        if (const WallCell *wc = findCell(id); wc && wc->ticker) {
-            ww::ui::renderTicker(&list, r, wc->ticker->items(), wc->ticker->status(), wallSeconds(), macMeasure);
-            continue;
-        }
-        if (const WallCell *wc = findCell(id); wc && wc->incidents) {
-            ww::ui::renderIncidents(&list, r, macMeasure);
-            continue;
-        }
-        if (const WallCell *wc = findCell(id); wc && wc->globe) {
-            ww::ui::renderGlobe(&list, r, wc->globe->options(), wc->globe->pins(), wallSeconds(), macMeasure);
+            ww::ui::renderBuiltin(&list, r, *wc, wallSeconds(), metrics, macMeasure);
             continue;
         }
         if (!app && wallLogo)
@@ -1592,16 +1639,26 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
         if (!app)
             list.text(x, y, c::textDim, "Cmd+, opens Admin View to choose an app");
     }
+}
+
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty; // the box around what is drawn: needsToDrawRect knows the parts
+    const ww::Rect area{0, 0, static_cast<int>(self.bounds.size.width), static_cast<int>(self.bounds.size.height)};
+    const auto rects = profile.layout.cellRects(area);
+    const auto &layoutCells = profile.layout.cells();
+    ww::ui::DisplayList list;
+    [self list:&list builtins:YES];
     paint(list, self.font);
 
     // Empty cells: the logo, centred, at most 60 % of the cell, aspect kept.
     if (wallLogo && wallLogo.size.width > 0 && wallLogo.size.height > 0) {
         for (std::size_t i = 0; i < layoutCells.size(); ++i) {
             const WallCell *wc = findCell(layoutCells[i].id);
-            if (profile.appForCell(layoutCells[i].id) ||
-                (wc && (wc->clock || wc->countdown || wc->incidents || wc->ticker || wc->globe)))
-                continue;
             const ww::Rect r = rects[i];
+            if (profile.appForCell(layoutCells[i].id) || (wc && wc->showsBuiltin()) ||
+                ![self needsToDrawRect:NSMakeRect(r.x, r.y, r.width, r.height)])
+                continue;
             const double scale = std::min(r.width * 0.6 / wallLogo.size.width, r.height * 0.6 / wallLogo.size.height);
             const double w = wallLogo.size.width * scale, h = wallLogo.size.height * scale;
             [wallLogo drawInRect:NSMakeRect(r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h)
@@ -1623,6 +1680,7 @@ static void paint(const ww::ui::DisplayList &list, NSFont *font)
 @property(nonatomic, strong) NSFont *font;
 @property(nonatomic) CGFloat ascent;
 - (void)send:(const ww::ui::InputEvent &)event;
+- (void)redrawIfChanged;
 @end
 
 @interface WonderWallDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -1882,7 +1940,9 @@ static void makeCrawlText()
 
 @end
 
-@implementation AdminViewWidget
+@implementation AdminViewWidget {
+    ww::ui::DisplayList shown_; // what redrawIfChanged last asked to have drawn
+}
 
 - (BOOL)isFlipped
 {
@@ -1902,6 +1962,19 @@ static void makeCrawlText()
     ww::ui::DisplayList list;
     self.admin->render(&list, cellState);
     paint(list, self.font);
+}
+
+// Four times a second: the cells' states and what was fetched may be new.
+- (void)redrawIfChanged
+{
+    if (!self.admin)
+        return;
+    ww::ui::DisplayList now;
+    self.admin->render(&now, cellState);
+    if (now == shown_)
+        return;
+    shown_ = std::move(now);
+    [self setNeedsDisplay:YES];
 }
 
 - (void)send:(const ww::ui::InputEvent &)event
@@ -2451,18 +2524,12 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
                         static_cast<int>(self.wallView.bounds.size.height)};
     const double now = wallSeconds();
-    for (const auto &cell : cells) {
-        if ((cell.clock && cell.clockTenths) ||
-            (cell.countdown && cell.countdownTarget - ww::ui::epochSeconds() > -0.5)) { // tenths or hundredths run
-            const ww::Rect r = profile.layout.cellRect(cell.id, area);
-            [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
-            continue;
-        }
-        if (!cell.ticker && !(cell.globe && cell.globe->animating()))
-            continue;
+    for (auto &cell : cells) {
+        if (!ww::ui::mayMove(cell) && !cell.moving)
+            continue; // most cells: no layout to work out
         const ww::Rect r = profile.layout.cellRect(cell.id, area);
-        if (cell.globe || ww::ui::tickerAnimating(r, cell.ticker->items().size(), now))
-            [self.wallView setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+        if (ww::ui::nextFrame(&cell, r, now))
+            [self.wallView redrawCell:r];
     }
 }
 
@@ -2512,8 +2579,18 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         }
     }
     [self writeStatus];
-    [self.adminWidget setNeedsDisplay:YES];
-    [self.wallView setNeedsDisplay:YES];
+    if (self.adminWindow.visible)
+        [self.adminWidget redrawIfChanged];
+    static std::time_t second = 0;
+    if (const std::time_t now = std::time(nullptr); now != second) { // the clocks show seconds
+        second = now;
+        const ww::Rect area{0, 0, static_cast<int>(self.wallView.bounds.size.width),
+                            static_cast<int>(self.wallView.bounds.size.height)};
+        for (const auto &cell : cells)
+            if (cell.ticksEachSecond())
+                [self.wallView redrawCell:profile.layout.cellRect(cell.id, area)];
+    }
+    [self.wallView redrawIfChanged];
 }
 
 - (ww::ui::FontMetrics)adminMetrics
@@ -2549,7 +2626,10 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     }
     if (layoutBeforeFit)
         adminView->offerLayout(profile.layout, "The wall fitted cells to their video. Save keeps it, Discard goes back.");
-    if (stoyBeforeAdmin)
+    adminPin.useProfile(profilePath);
+    if (loadedSettings.adminPin)
+        adminView->requirePin(&adminPin, stoyBeforeAdmin);
+    else if (stoyBeforeAdmin)
         adminView->requireConfirmation("Admin View shows the layout and the apps. Open it? (Enter opens, Esc keeps it scrambled)");
     self.adminWidget.admin = adminView.get();
     [self.adminWindow makeKeyAndOrderFront:nil];
@@ -2801,7 +2881,10 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
     if (adminView && self.adminWindow.visible) {
         const ww::Rect bounds{0, 0, static_cast<int>(self.adminWidget.bounds.size.width),
                               static_cast<int>(self.adminWidget.bounds.size.height)};
+        const bool locked = adminView->awaitingConfirmation();
         adminView = std::make_unique<ww::AdminView>(profile, loadedSettings, bounds, [self adminMetrics]);
+        if (locked && loadedSettings.adminPin) // it was not opened yet: still not
+            adminView->requirePin(&adminPin, stoyBeforeAdmin);
         adminView->setVideoShapes(videoFit.videos());
         {
             ww::NativeFileSystem appsFs;
@@ -2882,35 +2965,30 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         return;
     const std::string path = controlPath + ".status";
     const std::string tmp = path + ".tmp";
-    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
-    if (!file)
-        return;
-    const std::string problem = quoteFree(profileProblem);
-    std::fprintf(file, "profile %s%s%s%s\n", ww::sourceName(profileSource), problem.empty() ? "" : " error=\"",
-                 problem.c_str(), problem.empty() ? "" : "\"");
-    std::fprintf(file, "%s\n", settingsLine.c_str());
-    std::fprintf(file, "scramble %s%s%s\n", stoyOn ? "on" : "off", stoyOn ? " " : "", stoyOn ? ww::image::stoyStyleName(stoyStyle) : "");
-    std::string scrambled;
-    for (const auto &cell : profile.layout.cells())
-        if (!cell.scramble.empty())
-            scrambled += " " + std::to_string(cell.id) + ":" + cell.scramble;
-    std::fprintf(file, "scrambled cells%s\n", scrambled.empty() ? " none" : scrambled.c_str());
-    std::fprintf(file, "admin %s\n", self.adminWindow.visible ? "open" : "closed");
-    std::fprintf(file, "accessibility %s\n", AXIsProcessTrusted() ? "granted" : "missing");
+    std::string text = ww::statusHead(profileSource, profileProblem, settingsLine, stoyOn, stoyStyle, profile.layout);
+    text += std::string("admin ") + (self.adminWindow.visible ? "open" : "closed") + "\n";
+    text += std::string("accessibility ") + (AXIsProcessTrusted() ? "granted" : "missing") + "\n";
     for (const auto &cell : cells) {
         if (cell.ticker)
-            std::fprintf(file, "ticker %d items=%zu status=\"%s\"\n", cell.id, cell.ticker->items().size(),
-                         quoteFree(cell.ticker->status()).c_str());
+            text += ww::statusTicker(cell.id, *cell.ticker);
     }
     for (const auto &cell : cells) {
         const std::string extra = " pid=" + std::to_string(cell.pid) + (cell.placed ? " placed=1" : " placed=0");
-        std::fprintf(file, "%s\n", supervisor->statusLine(cell.id, extra).c_str());
+        text += supervisor->statusLine(cell.id, extra) + "\n";
     }
+    static std::string shown; // written only when it says something new, or somebody removed the file
+    if (text == shown && access(path.c_str(), F_OK) == 0)
+        return;
+    FILE *file = ww::openPrivateFile(tmp, false); // often in /tmp: no links, only for this user
+    if (!file)
+        return;
     // Put in place only when written whole: a failed write (a full disk)
-    // leaves the last status.
-    const bool written = !std::ferror(file);
+    // leaves the last status, and is tried again next time.
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
     if (std::fclose(file) != 0 || !written || std::rename(tmp.c_str(), path.c_str()) != 0)
         (void)std::remove(tmp.c_str());
+    else
+        shown = std::move(text);
 }
 
 // --self-test: used by CI on the macOS runner. Drives Admin View through its
@@ -3184,9 +3262,9 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         const ww::Rect r = profile.layout.cellRect(
             2, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
         const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
-        int bright = 0;
-        for (int y = r.y; y < r.y + r.height; y += 2)
-            for (int x = r.x; x < r.x + r.width; x += 2) {
+        int bright = 0; // every pixel: in a small cell few are lit, and how many depends on the time
+        for (int y = r.y; y < r.y + r.height; ++y)
+            for (int x = r.x; x < r.x + r.width; ++x) {
                 NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
                     colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
                 bright += px && px.greenComponent > 0.7 ? 1 : 0;

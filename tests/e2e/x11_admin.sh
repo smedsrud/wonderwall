@@ -67,7 +67,7 @@ XVFB_PID=$!
 wait_for Xvfb 10 xwininfo -root
 
 cat > "$WORK/settings.json" <<JSON
-{"version": 1, "allowCustomCommands": false, "apps": [
+{"version": 1, "allowCustomCommands": false, "allowCatalogEdit": true, "adminPin": false, "apps": [
   {"id": "term1", "name": "Terminal one", "command": ["xterm", "-T", "termOne", "-e", "sleep", "600"]},
   {"id": "term2", "name": "Terminal two", "command": ["xterm", "-T", "termTwo", "-e", "sleep", "600"]}$(
   for i in $(seq 1 25); do printf ',\n  {"id": "filler-%d", "name": "Filler %d", "command": ["true"]}' "$i" "$i"; done)]}
@@ -209,8 +209,7 @@ grep -q '^button src-new' "$STATUS" && pass "while editing, the app list starts 
     || fail "while editing, the app list starts with + New source"
 click button src-new
 xdotool type --delay 20 "Klokke tre"           # Name; the ID comes from it
-click button src-kind                          # Type: Web page -> News feed -> Program -> Clock
-click button src-kind
+click button src-kind                          # Type: Web page -> News feed -> Clock
 click button src-kind
 click field group
 xdotool type --delay 20 "Klokker"              # Group: a new tab
@@ -233,6 +232,25 @@ wait_for "edit mode left" 5 bash -c "grep -q '^button app: ' '$STATUS'" && pass 
 status_has '^admin open' || fail "Admin View stays open after edit mode"
 xdotool key Escape
 wait_for "admin closed" 5 status_has '^admin closed'
+echo quit > "$CONTROL"
+sleep 1
+
+echo "--- the PIN"
+mkdir -p "$WORK/pin"
+cp "$WORK/profile.json" "$WORK/pin/profile.json"
+sed 's/"adminPin": false, //' "$WORK/settings.json" > "$WORK/pin/settings.json"
+echo 1234 | "$WW" --profile "$WORK/pin/profile.json" config pin >/dev/null 2>&1 && [[ $(stat -c %a "$WORK/pin/admin.pin") == 600 ]] \
+    && ! grep -q 1234 "$WORK/pin/admin.pin" && pass "config pin sets the PIN" || fail "config pin sets the PIN"
+start_ww "$WORK/pin/profile.json"
+wait_for "termOne" 15 is_viewable termOne
+xdotool key F10
+wait_for "asks for the PIN" 10 status_has '^button gate-back' && ! status_has '^button save' \
+    && pass "F10 asks for the PIN" || fail "F10 asks for the PIN"
+xdotool type --delay 50 9999
+sleep 0.5
+status_has '^button save' && fail "a wrong PIN keeps Admin View closed" || pass "a wrong PIN keeps Admin View closed"
+xdotool type --delay 50 1234
+wait_for "opened" 5 status_has '^button save' && pass "the PIN opens Admin View" || fail "the PIN opens Admin View"
 echo quit > "$CONTROL"
 sleep 1
 

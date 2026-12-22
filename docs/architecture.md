@@ -17,7 +17,7 @@
   - `supervisor`: start, stop and restart of every cell, back-off, crash-loop guard, the live-command protocol; `process`: command lines (Windows quoting).
   - `applet`: HTML applets in `apps/`, their approval hash, the copy that runs and the browser flags that isolate it (no network, or only the hosts the source names).
   - `admin`: Admin View, drawn as a display list; `cli`: `wonderwall config` for SSH.
-  - `feed`: RSS/Atom parser, HLS playlists and the stream test (`hls`), and `Fetcher`, what the platform fetches for (the news, the stream test); `image`: PNG decoder and the scramble looks; `ui`: the built-in tools (clock, countdown, incidents, globe, news), the wall's typography and a TrueType rasterizer.
+  - `feed`: RSS/Atom parser, HLS playlists and the stream test (`hls`), and `Fetcher`, what the platform fetches for (the news, the stream test); `image`: PNG decoder and the scramble looks; `ui`: the built-in tools (clock, countdown, incidents, globe, news), which of them a cell shows and when it is drawn again (`builtin`), the wall's typography and a TrueType rasterizer.
   - `log`: the log file, change log and watchdog.
 - **File access** (`src/platform/fs`): atomic writes and safe reads, POSIX or Win32.
 - **Platform shells** (`src/platform`): `x11` (window manager of the screen, or a window holding its cells inside a desktop), `win32` (cells as child windows, Job Objects), `macos` (development platform: Accessibility placement, WebKit for web cells).

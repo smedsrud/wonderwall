@@ -6,16 +6,21 @@
 // {
 //   "version": 1,
 //   "allowCustomCommands": false,
-//   "allowCatalogEdit": true,
+//   "allowCatalogEdit": false,
+//   "adminPin": true,
 //   "apps": [ { "id": "browser", "name": "Browser",
 //               "command": ["firefox", "--kiosk", "--profile", "/var/lib/ww/ff1"] } ]
 // }
 //
 // Profiles refer to catalog apps by id ({"cell": 1, "app": "browser"}). With
 // allowCustomCommands false, a profile may not carry its own "command".
-// allowCatalogEdit (default true) lets Admin View edit the catalog itself
+// allowCatalogEdit (default false) lets Admin View edit the catalog itself
 // ("Edit sources": name, address and group; WonderWall makes the ID and the
-// command); set it to false to keep the catalog a file-only allowlist.
+// command, and programs only with allowCustomCommands); without it the
+// catalog is a file-only allowlist. adminPin (default true): Admin View opens
+// with a PIN (core/admin/admin_pin.h).
+// Without a settings.json at all (development) everything is allowed, and
+// there is no PIN.
 
 #include "core/profile/profile.h"
 #include "core/storage/profile_store.h"
@@ -39,6 +44,7 @@ struct Settings
 {
     bool allowCustomCommands = true;
     bool allowCatalogEdit = true;
+    bool adminPin = true;
     std::vector<CatalogApp> apps;
 
     const CatalogApp *find(const std::string &id) const noexcept;

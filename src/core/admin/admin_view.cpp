@@ -419,10 +419,12 @@ const LayoutCell *AdminView::neighbour(int dx, int dy) const
 
 std::vector<AdminView::Button> AdminView::buttons() const
 {
-    if (!gate_.empty()) {
+    if (awaitingConfirmation()) {
         const int w = std::min(screen_.width - 40, 520), h = metrics_.lineHeight + 16;
         const int x = screen_.x + (screen_.width - w) / 2, y = screen_.y + screen_.height / 2 + metrics_.lineHeight;
         const int half = (w - 12) / 2;
+        if (pin_)
+            return {{"gate-back", pinScrambled_ ? "Keep scrambled" : "Close", {x, y, w, h}, true}};
         return {{"gate-open", "Open Admin View", {x, y, half, h}, true},
                 {"gate-back", "Keep scrambled", {x + half + 12, y, half, h}, true, true}};
     }
@@ -780,6 +782,89 @@ void AdminView::requireConfirmation(std::string question)
     gate_ = std::move(question);
 }
 
+void AdminView::requirePin(AdminPin *pin, bool scrambled)
+{
+    pin_ = pin;
+    pinScrambled_ = scrambled;
+    pinTyped_.clear();
+    pinFirst_.clear();
+    pinNote_.clear();
+}
+
+std::string AdminView::pinQuestion() const
+{
+    switch (pin_->state()) {
+    case AdminPin::State::Set: return "Type the PIN to open Admin View (Esc closes)";
+    case AdminPin::State::NotChosen:
+        return pinFirst_.empty() ? "Choose a PIN for Admin View: four digits" : "Type the new PIN once more";
+    case AdminPin::State::Broken: break;
+    }
+    return "admin.pin cannot be read. In a terminal: wonderwall config pin reset";
+}
+
+void AdminView::pinComplete()
+{
+    const std::string typed = std::move(pinTyped_);
+    pinTyped_.clear();
+    const auto now = AdminPin::Clock::now();
+    const AdminPin::State state = pin_->state();
+    if (state == AdminPin::State::Broken)
+        return;
+    if (state == AdminPin::State::NotChosen) {
+        if (pinFirst_.empty()) {
+            pinFirst_ = typed;
+            pinNote_.clear();
+            return;
+        }
+        const bool same = pinFirst_ == typed;
+        pinFirst_.clear();
+        std::string error;
+        if (!same) {
+            pinNote_ = "They were not the same. Choose again.";
+            return;
+        }
+        if (!pin_->choose(typed, &error)) {
+            pinNote_ = "The PIN could not be saved: " + error;
+            return;
+        }
+        message_ = "The PIN is saved. F10 asks for it from now on.";
+    } else if (!pin_->check(typed, now)) {
+        const int wait = pin_->wait(now);
+        pinNote_ = wait > 0 ? "Wrong PIN. Wait " + std::to_string(wait) + " seconds before the next try." : "Wrong PIN.";
+        return;
+    } else if (pinScrambled_) {
+        message_ = "Scramble is off while Admin View is open; it comes back when you close it.";
+    }
+    pin_ = nullptr;
+    pinNote_.clear();
+}
+
+AdminView::Action AdminView::handlePin(const ui::InputEvent &event)
+{
+    using Kind = ui::InputEvent::Kind;
+    if (event.kind == Kind::MouseDown) {
+        for (const auto &button : buttons())
+            if (contains(button.rect, event.x, event.y))
+                return press(button);
+    } else if (event.kind == Kind::KeyDown) {
+        if (event.key == ui::Key::Escape || event.key == ui::Key::F10)
+            return press(buttons().back());
+        if (event.key == ui::Key::Backspace && !pinTyped_.empty())
+            pinTyped_.pop_back();
+    } else if (event.kind == Kind::Text && event.text.size() == 1 && event.text[0] >= '0' && event.text[0] <= '9') {
+        // One key at a time: a PIN is typed, not pasted.
+        if (const int wait = pin_->wait(AdminPin::Clock::now()); wait > 0) {
+            pinTyped_.clear();
+            pinNote_ = "Wait " + std::to_string(wait) + " seconds before the next try.";
+            return {};
+        }
+        pinTyped_ += event.text;
+        if (pinTyped_.size() == AdminPin::kDigits)
+            pinComplete();
+    }
+    return {};
+}
+
 AdminView::Action AdminView::press(const Button &button)
 {
     Action action;
@@ -1022,13 +1107,15 @@ AdminView::Action AdminView::pressSource(const Button &button)
         message_ = "New source" + (tab_.empty() ? std::string() : " in " + tab_) +
                    ": a name, its type and its address, then Save new source.";
     } else if (id == "src-kind") {
-        static const SourceKind kinds[] = {SourceKind::Web,       SourceKind::Feed,      SourceKind::Program,
-                                           SourceKind::Clock,     SourceKind::Countdown, SourceKind::Incidents,
-                                           SourceKind::Globe,     SourceKind::Applet};
+        std::vector<SourceKind> kinds = {SourceKind::Web,       SourceKind::Feed,      SourceKind::Clock,
+                                         SourceKind::Countdown, SourceKind::Incidents, SourceKind::Globe,
+                                         SourceKind::Applet};
+        if (settings_.allowCustomCommands) // else which programs may run is decided in settings.json only
+            kinds.push_back(SourceKind::Program);
         std::size_t next = 0;
-        for (std::size_t i = 0; i < std::size(kinds); ++i)
+        for (std::size_t i = 0; i < kinds.size(); ++i)
             if (kinds[i] == src_.draft.kind)
-                next = (i + 1) % std::size(kinds);
+                next = (i + 1) % kinds.size();
         src_.draft.kind = kinds[next];
         if (!sourceHasAddress(src_.draft.kind) && src_.field == Field::Address)
             src_.field = Field::Name;
@@ -1098,6 +1185,13 @@ AdminView::Action AdminView::pressSource(const Button &button)
         app.id = isNew ? newSourceId(app.name, settings_) : src_.originalId;
         const CatalogApp *base = src_.baseId.empty() ? nullptr : settings_.find(src_.baseId);
         std::string error;
+        // Which programs may run is the file's to say, unless any may: a
+        // program's name and group can be changed here, not what it starts.
+        if (src_.draft.kind == SourceKind::Program && !settings_.allowCustomCommands &&
+            (!base || trim(src_.draft.address) != sourceAddress(base->command))) {
+            message_ = "Cannot save the source: programs can only be added or changed in settings.json (allowCustomCommands is false).";
+            return action;
+        }
         if (!sourceCommand(settings_, src_.draft.kind, app.id, src_.draft.address, base ? &base->command : nullptr,
                            src_.baseId, &app.command, &error)) {
             src_.field = Field::Address;
@@ -1214,6 +1308,8 @@ AdminView::Action AdminView::handleSourceKey(const ui::InputEvent &event)
 AdminView::Action AdminView::handle(const ui::InputEvent &event)
 {
     using Kind = ui::InputEvent::Kind;
+    if (pin_)
+        return handlePin(event);
     if (!gate_.empty()) { // only the question: open, or keep scrambled
         if (event.kind == Kind::MouseDown) {
             for (const auto &button : buttons())
@@ -1507,7 +1603,7 @@ void AdminView::renderSource(ui::DisplayList *out) const
 
 void AdminView::render(ui::DisplayList *out, const StatusText &status) const
 {
-    if (!gate_.empty()) { // only the question: nothing of the layout or the apps is shown
+    if (awaitingConfirmation()) { // only the question: nothing of the layout or the apps is shown
         namespace c = ui::colors;
         out->fill(screen_, c::background);
         const ui::FontMetrics &gm = metrics_;
@@ -1517,8 +1613,21 @@ void AdminView::render(ui::DisplayList *out, const StatusText &status) const
         const Rect box{bx - 20, first.y - 3 * gm.lineHeight - 36, bw + 40, 4 * gm.lineHeight + 64};
         out->fill(box, c::panel);
         out->frame(box, c::selection, 2);
-        out->text(bx, box.y + 16, c::text, fit("WonderWall is scrambled", bw, gm));
-        out->text(bx, box.y + 16 + gm.lineHeight + 6, c::textDim, fit(gate_, bw, gm));
+        const int line2 = box.y + 16 + gm.lineHeight + 6;
+        if (pin_) {
+            std::string dots; // how many are typed, never which
+            for (std::size_t i = 0; i < AdminPin::kDigits; ++i)
+                dots += i < pinTyped_.size() ? "* " : "_ ";
+            out->text(bx, box.y + 16, c::text, fit(pinQuestion(), bw, gm));
+            out->text(bx, line2, c::text, dots);
+            if (!pinNote_.empty()) {
+                const int used = (ui::textLength(dots) + 1) * gm.charWidth;
+                out->text(bx + used, line2, c::problem, fit(pinNote_, bw - used, gm));
+            }
+        } else {
+            out->text(bx, box.y + 16, c::text, fit("WonderWall is scrambled", bw, gm));
+            out->text(bx, line2, c::textDim, fit(gate_, bw, gm));
+        }
         for (const auto &button : buttonsNow) {
             out->fill(button.rect, button.active ? c::buttonActive : c::button);
             out->text(button.rect.x + 8, button.rect.y + (button.rect.height - gm.lineHeight) / 2, c::text,

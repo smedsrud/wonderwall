@@ -21,7 +21,7 @@ Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 | Who or what | Can do | Trusted for |
 |---|---|---|
 | Administrator (writes `settings.json` and `apps/`) | Decides which programs, web pages, feeds and applets may run at all | Everything: the catalog is the allowlist |
-| Operator at the screen (keyboard and mouse) | Admin View (F10): layout, which catalog app runs in which cell, restart, scramble, quit; with `"allowCatalogEdit": true` also editing and approving catalog entries | Choosing among approved apps. Admin View has **no password**: physical access to the keyboard is access to Admin View |
+| Operator at the screen (keyboard and mouse) | Without the PIN: scramble (F9), and use the apps in the cells. With it, Admin View (F10): layout, which catalog app runs in which cell, restart, scramble, quit; with `"allowCatalogEdit": true` also editing and approving catalog entries, but programs only with `"allowCustomCommands": true` | Choosing among approved apps |
 | The user account WonderWall runs as | Can change the profile, send live commands, read the log and the browser profiles | Same as WonderWall itself: there is no boundary between WonderWall and other programs of the same user |
 | Other local users | Nothing, if the files are placed as recommended below | Nothing |
 | News feeds and their servers | Deliver text and pictures that WonderWall parses and draws | Nothing: untrusted input |
@@ -35,9 +35,10 @@ Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 | `settings.json` (catalog) | Administrator | Strict JSON parser (no comments, duplicate keys or unknown fields; size and depth limits). A broken file **fails closed**: empty catalog, no custom commands, no catalog editing. |
 | `profile.json` (layout) | Admin View, `wonderwall config`, the user | Strict JSON, validated like Admin View's Save (geometry, unique cells, length limits). A cell can only name a catalog app; its own `"command"` is refused unless the catalog says `"allowCustomCommands": true`. A broken profile falls back to the last good one. |
 | Applets | `apps/` next to `settings.json` | Run only when approved: the catalog entry holds the SHA-256 of the folder (every file's path, size and bytes). Hashed again at every start; a changed, added or removed file stops the cell until approved again. The checked copy is what runs. Limits: 2000 files, 64 MB, 8 folder levels; links are not followed. See [applets.md](applets.md). |
-| News feeds (RSS, Atom) | Network | Fetched by `curl` (Ubuntu), WinHTTP (Windows), NSURLSession (Mac): http and https only, also after redirects; https never redirects down to http; at most 8 MiB and 20 seconds. Parsed by WonderWall's own parser into plain text (markup removed, no scripts, nothing rendered as HTML). Fuzzed. |
-| A feed's logo address | Network (inside the feed) | Fetched only from the feed's own site or domain, over https when the feed is https, never from `file://` (unless the feed itself is a local file chosen by the administrator). A feed cannot make the wall read its files or ask other machines on its network. |
-| Stream playlists (HLS, `.m3u8`) | Network, while Admin View edits a TV source | Fetched like the news feeds (http and https, at most 8 MiB and 20 seconds), parsed by WonderWall's own parser (at most 2 MB), only to report on them: nothing in them is run or shown as HTML, and the wall's own fetching never follows a playlist to its video. |
+| News feeds (RSS, Atom) | Network | Fetched by `curl` (Ubuntu), WinHTTP (Windows), NSURLSession (Mac): http and https only, also after redirects; https never redirects down to http; at most 8 MiB and 20 seconds in all. Parsed, in time proportional to its size, by WonderWall's own parser into plain text (markup removed, no scripts, nothing rendered as HTML). Fuzzed. |
+| A feed's logo address | Network (inside the feed) | Fetched only from the feed's own site or domain, also after a redirect, over https when the feed is https, never from `file://` (unless the feed itself is a local file chosen by the administrator). |
+| Redirects | Whoever serves a feed, logo or playlist | WonderWall checks every step itself, at most 5: never to `file://`, down to http, or to another machine by IP address or local name (`localhost`, `nas.local`, `intranet`). A public name whose DNS points into the network is not detected. |
+| Stream playlists (HLS, `.m3u8`) | Network, while Admin View edits a TV source | Fetched like the news feeds (http and https, at most 8 MiB and 20 seconds), parsed by WonderWall's own parser (at most 2 MB), only to report on them: nothing in them is run or shown as HTML, a variant is fetched only from the stream's own host or one in `hosts=`, and the wall's own fetching never follows a playlist to its video. |
 | Pictures (`logo.png`, `scramble-v1..3.png`, feed logos) | Files next to the profile, network | WonderWall's own PNG decoder with size limits (8192 px per side, 1024 px for feed logos). Fuzzed. |
 | Fonts | TrueType files already on the system | WonderWall's own rasterizer with bounds checks. Fuzzed. |
 | Live commands | `wonderwall --send`, the `--control` FIFO | A fixed, small command set (`start`, `stop`, `restart`, `scramble`, `status`, `quit`): no paths, no programs, no configuration. See below. |
@@ -118,6 +119,7 @@ not untrusted code.
 - Reads take ordinary files only (no FIFOs or devices that could block),
   at most 32 MiB.
 - Folder listings do not follow links.
+- The log is made 0600 and never opened through a link (Ubuntu and the Mac).
 - The log (`wonderwall.log`) records starts, stops, failures and every change
   to the profile and catalog. It contains no passwords (WonderWall has none),
   but it names the configured programs and addresses.
@@ -135,8 +137,10 @@ not untrusted code.
    layout and the live-command inbox. Not on a shared or world-writable
    drive. A USB stick is for delivery: copy the folder to the machine.
 4. **Set the catalog's switches explicitly:** `"allowCustomCommands": false`
-   (the delivered catalogs do), and `"allowCatalogEdit": false` where the
-   catalog may only change by editing the file. Without a `settings.json`
+   and `"allowCatalogEdit": false` (the delivered catalogs do; the second is
+   also the default), so the catalog only changes by editing the file. A
+   terminal or file manager in the catalog is a way out of the wall: the
+   delivered catalogs have none. Without a `settings.json`
    at all, WonderWall runs in development mode and allows custom commands.
 5. **Browser profiles under `{data}`**, as in the delivered catalogs.
 6. **Restrict outgoing traffic** to the sites and feeds the wall shows, if
@@ -144,8 +148,10 @@ not untrusted code.
    the way.
 7. **Remote administration over SSH with keys** (Ubuntu) or RDP/SSH as the
    organization requires. WonderWall adds no remote access of its own.
-8. **Physical access is access to Admin View** (F10, no password). Place the
-   keyboard accordingly, or remove it.
+8. **Choose the PIN before the wall is left alone**: until there is one, the
+   first to press F10 chooses it. `wonderwall config pin` sets it from a
+   terminal. The keyboard still reaches the apps in the cells, so place it
+   accordingly, or remove it.
 
 ## Build and supply chain
 
@@ -174,8 +180,12 @@ not untrusted code.
 Stated so a reviewer can weigh them; they follow from what WonderWall is,
 not from errors in it.
 
-- **Admin View has no authentication.** Whoever has the keyboard can change
-  the layout among approved apps, restart and quit.
+- **The PIN is four digits**, against somebody at the keyboard: five tries,
+  then a wait of 30 seconds, doubling to 5 minutes (counted again when
+  WonderWall restarts). It is stored hashed in `admin.pin` next to the
+  profile, but whoever can read that file can try all 10 000, and whoever can
+  write it can replace it. It guards Admin View only, not the browsers' own
+  shortcuts or, on the Mac, Cmd+Q.
 - **The scramble is a visual mask**, not a security boundary: the apps keep
   running under it (they get no keys while it is on).
 - **No boundary against the wall's own user account.** Any program running

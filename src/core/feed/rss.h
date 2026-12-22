@@ -53,4 +53,16 @@ std::string filePathOf(const std::string &url);
 // machines on its network.
 bool logoAllowed(const std::string &feedUrl, const std::string &logo);
 
+// May the wall follow a redirect from `from` to `to` (an absolute address)?
+// Asked by the platform for every step, since where it leads is decided by
+// the server, not the administrator. http(s) only, never from https down to
+// http. With `keepTo` (a feed's address, for its logo) only where
+// logoAllowed lets that feed's logo be. Else any public host, but not another
+// machine by its number or a name of the local network. It judges the address
+// as written: a public name that leads to a local machine is not seen here.
+bool redirectAllowed(const std::string &keepTo, const std::string &from, const std::string &to);
+
+constexpr int kMaxRedirects = 5;
+constexpr int kFetchSeconds = 20; // for the whole fetch, redirects included
+
 } // namespace ww::feed
