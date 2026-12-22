@@ -4,118 +4,129 @@
   "layout": {
     "version": 1,
     "rowWeights": [
-      1,
-      1,
-      1
+      273.2078035657235,
+      269.27856644241746,
+      407.5136299918591
     ],
     "columnWeights": [
-      1,
-      1,
-      1
+      289.00000000000006,
+      297.00000000000006,
+      454.00000000000017,
+      471.99999999999983
     ],
-    "borders": true,
     "cells": [
       {
-        "id": 1,
-        "row": 0,
-        "column": 0,
-        "rowSpan": 1,
-        "columnSpan": 1
-      },
-      {
-        "id": 2,
-        "row": 0,
-        "column": 1,
-        "rowSpan": 1,
-        "columnSpan": 1
-      },
-      {
-        "id": 3,
-        "row": 0,
-        "column": 2,
-        "rowSpan": 1,
-        "columnSpan": 1
-      },
-      {
         "id": 4,
-        "row": 1,
+        "row": 0,
         "column": 0,
         "rowSpan": 1,
-        "columnSpan": 1
+        "columnSpan": 2
       },
       {
         "id": 5,
         "row": 1,
-        "column": 1,
+        "column": 0,
         "rowSpan": 1,
-        "columnSpan": 1
+        "columnSpan": 2
       },
       {
         "id": 6,
-        "row": 1,
-        "column": 2,
+        "row": 2,
+        "column": 0,
         "rowSpan": 1,
-        "columnSpan": 1
+        "columnSpan": 2
       },
       {
         "id": 7,
-        "row": 2,
-        "column": 0,
+        "row": 0,
+        "column": 2,
         "rowSpan": 1,
         "columnSpan": 1
       },
       {
         "id": 8,
-        "row": 2,
-        "column": 1,
+        "row": 1,
+        "column": 2,
         "rowSpan": 1,
         "columnSpan": 1
       },
       {
         "id": 9,
+        "row": 0,
+        "column": 3,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 10,
+        "row": 1,
+        "column": 3,
+        "rowSpan": 1,
+        "columnSpan": 1
+      },
+      {
+        "id": 11,
         "row": 2,
         "column": 2,
         "rowSpan": 1,
         "columnSpan": 1
+      },
+      {
+        "id": 12,
+        "row": 2,
+        "column": 3,
+        "rowSpan": 1,
+        "columnSpan": 1
       }
-    ]
+    ],
+    "borders": true,
+    "wall": "shapeshifter"
   },
   "apps": [
     {
-      "cell": 1,
-      "app": "test-kvadrat"
-    },
-    {
-      "cell": 2,
-      "app": "test-vidformat"
-    },
-    {
-      "cell": 3,
-      "app": "clock"
-    },
-    {
       "cell": 4,
-      "app": "test-linjer"
+      "name": "NRK1 direkte",
+      "app": "nrk1"
     },
     {
       "cell": 5,
-      "app": "test-typografi"
+      "name": "CGTN",
+      "app": "cgtn"
     },
     {
       "cell": 6,
-      "app": "news"
+      "name": "Euronews",
+      "app": "euronews"
     },
     {
       "cell": 7,
-      "app": "test-canvas"
+      "name": "DW News",
+      "app": "dwnews"
     },
     {
       "cell": 8,
-      "app": "test-nett-av"
+      "name": "NRK2 direkte",
+      "app": "nrk2"
     },
     {
       "cell": 9,
-      "app": "test-spenn"
+      "name": "Al Jazeera English",
+      "app": "aljazeera"
+    },
+    {
+      "cell": 10,
+      "name": "Sky News",
+      "app": "skynews"
+    },
+    {
+      "cell": 11,
+      "name": "Bloomberg",
+      "app": "bloomberg"
+    },
+    {
+      "cell": 12,
+      "name": "NHK World",
+      "app": "nhkworld"
     }
   ]
 }
