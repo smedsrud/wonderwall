@@ -93,6 +93,7 @@ bool AdminPin::check(const std::string &pin, Clock::time_point now)
     bool missing = false;
     if (valid(pin) && readPin(fs_, path_, &salt, &hash, &missing) && hashOf(salt, pin) == hash) {
         wrong_ = 0;
+        next_ = {};
         return true;
     }
     if (++wrong_ >= kFreeTries)
