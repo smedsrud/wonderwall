@@ -3262,9 +3262,9 @@ void glideTo(const ww::fitting::VideoFit::Change &change)
         const ww::Rect r = profile.layout.cellRect(
             2, {0, 0, static_cast<int>(self.wallView.bounds.size.width), static_cast<int>(self.wallView.bounds.size.height)});
         const double sx = wall.pixelsWide / self.wallView.bounds.size.width;
-        int bright = 0;
-        for (int y = r.y; y < r.y + r.height; y += 2)
-            for (int x = r.x; x < r.x + r.width; x += 2) {
+        int bright = 0; // every pixel: in a small cell few are lit, and how many depends on the time
+        for (int y = r.y; y < r.y + r.height; ++y)
+            for (int x = r.x; x < r.x + r.width; ++x) {
                 NSColor *px = [[wall colorAtX:static_cast<NSInteger>(x * sx) y:static_cast<NSInteger>(y * sx)]
                     colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
                 bright += px && px.greenComponent > 0.7 ? 1 : 0;
