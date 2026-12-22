@@ -2335,6 +2335,27 @@ void paintWall(HDC target, const RECT &dirty)
     SelectObject(dc, oldFont);
 }
 
+// The wall (clock, news, logo, empty cells) lies directly under the cell
+// windows, so no other window can come between: not the desktop icons
+// (Windows 11 keeps them in a full-screen WorkerW), not a File Explorer or
+// console window left open on a development machine. As the shell there is
+// nothing else anyway. With no cell window yet, the wall goes to the top of
+// the ordinary (not topmost) windows.
+BOOL CALLBACK findLowestCellWindow(HWND hwnd, LPARAM lparam)
+{
+    if (IsWindowVisible(hwnd) &&
+        std::any_of(cells.begin(), cells.end(), [hwnd](const Cell &c) { return c.tiled == hwnd; }))
+        *reinterpret_cast<HWND *>(lparam) = hwnd; // top to bottom: the last one found is the lowest
+    return TRUE;
+}
+
+HWND wallInsertAfter()
+{
+    HWND lowest = nullptr;
+    EnumWindows(findLowestCellWindow, reinterpret_cast<LPARAM>(&lowest));
+    return lowest ? lowest : HWND_TOP;
+}
+
 // True when nothing but cell windows (and topmost windows) lie above the wall.
 bool wallInPlace()
 {
