@@ -17,6 +17,8 @@
 #include "core/feed/hls.h"
 #include "core/feed/rss.h"
 #include "core/ui/audio_focus.h"
+#include "core/ui/builtin.h"
+#include "core/log/status.h"
 #include "core/ui/clock.h"
 #include "core/ui/globe.h"
 #include "core/ui/incidents.h"
@@ -2953,19 +2955,23 @@ void testClock()
     DisplayList list;
     const Rect area{100, 50, 600, 400};
     renderClock(&list, area, ClockTime{2026, 12, 16, 10, 24, 5}, z, 60);
-    int fills = 0;
+    int segments = 0;
     bool inside = true;
     std::string texts;
     for (const auto &c : list.commands()) {
-        if (c.kind == DrawCommand::Kind::Fill) {
-            ++fills;
+        if (c.kind == DrawCommand::Kind::Shape) {
+            ++segments;
+            for (const Point &p : c.points) // edges: a point may be on the far side of the cell
+                inside = inside && p.x >= area.x && p.y >= area.y && p.x <= area.x + area.width && p.y <= area.y + area.height;
+        } else if (c.kind == DrawCommand::Kind::Fill) {
             inside = inside && c.rect.x >= area.x && c.rect.y >= area.y && c.rect.x + c.rect.width <= area.x + area.width &&
                      c.rect.y + c.rect.height <= area.y + area.height && c.rect.width > 0 && c.rect.height > 0;
         } else if (c.kind == DrawCommand::Kind::Text) {
             texts += c.text + "|";
         }
     }
-    require(fills > 40 && inside, "clock: the face is drawn inside its cell");
+    require(segments > 60 && inside, "clock: the face is drawn inside its cell");
+    require(list.commands().size() < 200, "clock: a segment is one shape, however big the clock is");
     require(texts.find("LOCAL  UTC+01:00") != std::string::npos &&
                 texts.find("ZULU  UTC") != std::string::npos,
             "clock: local and Zulu labels");
@@ -3015,7 +3021,7 @@ void testClockTenths()
         renderClock(&list, Rect{0, 0, 1200, 500}, local, utc, 0, testMeasure(14));
         int right = 0;
         for (const auto &c : list.commands())
-            if (c.kind == DrawCommand::Kind::Fill && c.color.r == colors::text.r && c.color.g == colors::text.g)
+            if (c.kind == DrawCommand::Kind::Shape && c.color.r == colors::text.r && c.color.g == colors::text.g)
                 right = std::max(right, c.rect.x + c.rect.width);
         return right;
     };
@@ -3027,6 +3033,45 @@ void testClockTenths()
     std::vector<std::string> out;
     require(sourceCommand(settings, SourceKind::Clock, "klokke", "", &tenths, "klokke", &out) && out == tenths,
             "clock: an edited clock with tenths keeps them");
+}
+
+void testBuiltinCell()
+{
+    using namespace ww::ui;
+    const Rect strip{0, 0, 800, 60};
+    const auto draws = [&](const BuiltinCell &cell) {
+        DisplayList list;
+        renderBuiltin(&list, strip, cell, 1, testMeasure(14), testMeasure);
+        return !list.commands().empty();
+    };
+    BuiltinCell cell;
+    require(!cell.showsBuiltin() && !mayMove(cell) && !nextFrame(&cell, strip, 1) && !draws(cell),
+            "built-in: a cell without a tool draws nothing");
+    cell.clock = true;
+    require(cell.showsBuiltin() && cell.ticksEachSecond() && !mayMove(cell) && !nextFrame(&cell, strip, 1) && draws(cell),
+            "built-in: a clock is drawn once a second, not every frame");
+    cell.clockTenths = true;
+    require(!cell.ticksEachSecond() && mayMove(cell) && nextFrame(&cell, strip, 1), "built-in: tenths run every frame");
+    cell.clearBuiltin();
+    require(!cell.showsBuiltin() && !cell.clockTenths && !cell.moving, "built-in: a stopped tool leaves nothing");
+    cell.countdown = true;
+    cell.countdownTarget = epochSeconds() + 60;
+    require(mayMove(cell) && nextFrame(&cell, strip, 1) && draws(cell), "built-in: a countdown runs every frame");
+    cell.countdownTarget = epochSeconds() - 60;
+    require(!mayMove(cell) && nextFrame(&cell, strip, 1) && !nextFrame(&cell, strip, 1),
+            "built-in: one more frame after the movement, then none");
+    cell.clearBuiltin();
+    cell.ticker = std::make_shared<TickerSource>(std::vector<std::string>{"https://example.test/feed"});
+    require(mayMove(cell) && !nextFrame(&cell, strip, 1) && draws(cell), "built-in: news stand still until there are stories");
+    cell.ticker->due(0);
+    cell.ticker->deliver("https://example.test/feed", true,
+                         "<rss version=\"2.0\"><channel><title>N</title><item><title>One</title></item></channel></rss>", "", 0);
+    require(nextFrame(&cell, strip, 1), "built-in: a ticker with stories scrolls");
+    require(statusTicker(3, *cell.ticker).rfind("ticker 3 items=1 status=\"", 0) == 0, "status: a news cell's line");
+    require(statusHead(ProfileSource::Profile, "a \"b\"\nc", "settings ok", false, image::StoyStyle::Static, LayoutModel()) ==
+                std::string("profile ") + sourceName(ProfileSource::Profile) +
+                    " error=\"a  b  c\"\nsettings ok\nscramble off\nscrambled cells none\n",
+            "status: the lines every platform has");
 }
 
 void testCountdown()
@@ -3079,7 +3124,7 @@ void testCountdown()
     int lit = 0;
     for (const auto &c : list.commands()) {
         label = label || (c.kind == DrawCommand::Kind::Text && c.text == "TO  24.12.2026 18:00");
-        lit += c.kind == DrawCommand::Kind::Fill && c.color.r != colors::background.r ? 1 : 0;
+        lit += c.kind == DrawCommand::Kind::Shape ? 1 : 0;
     }
     require(label && lit > 20, "countdown: digits and what they count down to");
     DisplayList tiny;
@@ -3727,6 +3772,7 @@ int main()
     testImageScaleAndNoise();
     testLogFile();
     testClock();
+    testBuiltinCell();
     testCountdown();
     testClockTenths();
     testIncidentsSign();

@@ -43,24 +43,28 @@ int stroke(int height)
     return std::max(1, height / 11);
 }
 
-// One segment with pointed ends (a long hexagon), drawn as one-pixel rows
-// (horizontal) or columns (vertical) whose length shrinks towards the edges.
+// One segment with pointed ends: a long hexagon, whose ends are cut at 45
+// degrees (with an odd thickness the point is one pixel wide).
 void horizontalSegment(DisplayList *out, int x, int y, int length, int t, Color color)
 {
-    for (int k = 0; k < t; ++k) {
-        const int inset = std::abs(2 * k - (t - 1)) / 2;
-        if (length - 2 * inset > 0)
-            out->fill({x + inset, y + k, length - 2 * inset, 1}, color);
-    }
+    if (length <= 0)
+        return;
+    const int inset = std::min((t - 1) / 2, (length - 1) / 2);
+    const int upper = y + t / 2, lower = y + t - t / 2;
+    out->shape({{x + inset, y}, {x + length - inset, y}, {x + length, upper}, {x + length, lower},
+                {x + length - inset, y + t}, {x + inset, y + t}, {x, lower}, {x, upper}},
+               color);
 }
 
 void verticalSegment(DisplayList *out, int x, int y, int length, int t, Color color)
 {
-    for (int k = 0; k < t; ++k) {
-        const int inset = std::abs(2 * k - (t - 1)) / 2;
-        if (length - 2 * inset > 0)
-            out->fill({x + k, y + inset, 1, length - 2 * inset}, color);
-    }
+    if (length <= 0)
+        return;
+    const int inset = std::min((t - 1) / 2, (length - 1) / 2);
+    const int left = x + t / 2, right = x + t - t / 2;
+    out->shape({{left, y}, {right, y}, {x + t, y + inset}, {x + t, y + length - inset},
+                {right, y + length}, {left, y + length}, {x, y + length - inset}, {x, y + inset}},
+               color);
 }
 }
 

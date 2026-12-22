@@ -33,6 +33,8 @@ add_library(wonderwall_core STATIC
     log/changes.cpp
     log/changes.h
     log/log_file.cpp
+    log/status.cpp
+    log/status.h
     log/watchdog.cpp
     log/watchdog.h
     log/log_file.h
@@ -41,6 +43,8 @@ add_library(wonderwall_core STATIC
     feed/hls.h
     feed/rss.cpp
     feed/rss.h
+    ui/builtin.cpp
+    ui/builtin.h
     ui/clock.cpp
     ui/clock.h
     ui/display_list.h

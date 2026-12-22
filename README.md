@@ -110,6 +110,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+This is an optimised (Release) build; for debugging, add `-DCMAKE_BUILD_TYPE=Debug` to the first line. With Visual Studio, choose it when building: `cmake --build build --config Release`.
+
 End-to-end tests per platform: see [Ubuntu](docs/platform-x11.md) and [Windows](docs/platform-windows.md).
 
 ## Delivery (USB stick)

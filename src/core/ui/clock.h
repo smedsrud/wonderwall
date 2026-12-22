@@ -3,7 +3,7 @@
 // The built-in clock app (catalog command ["wonderwall:clock"]): date, local
 // time with its UTC offset, and Zulu time (UTC), drawn by WonderWall itself
 // in the cell, so it is frameless on every platform. Digits are seven-segment
-// shapes made of filled rectangles: they scale to any cell without a font.
+// shapes made of filled polygons: they scale to any cell without a font.
 
 #include "core/ui/display_list.h"
 
