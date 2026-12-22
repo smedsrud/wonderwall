@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "videos": [
+    {
+      "address": "https://www.dw.com/en/live-tv/channel-english",
+      "time": 1788.3,
+      "duration": 1806,
+      "when": 1797885265
+    },
+    {
+      "address": "https://news.sky.com/watch-live",
+      "time": 1926.1,
+      "duration": 1948.8,
+      "when": 1797882416
+    },
+    {
+      "address": "https://www3.nhk.or.jp/nhkworld/en/live/",
+      "time": 137.2,
+      "duration": 156.2,
+      "when": 1797882415
+    },
+    {
+      "address": "https://www.aljazeera.com/live",
+      "time": 46917.9,
+      "duration": 50390.1,
+      "when": 1797882273
+    }
+  ]
+}
